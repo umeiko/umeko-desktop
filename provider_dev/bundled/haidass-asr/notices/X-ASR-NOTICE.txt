@@ -1,0 +1,4 @@
+X-ASR-zh-en by Gilgamesh-J and the X-ASR contributors. Apache-2.0.
+Model source: https://huggingface.co/GilgameshWind/X-ASR-zh-en/tree/689ff18c584d29910da37b6fe904db0c1489c9d1
+ONNX INT8 export distributed by sherpa-onnx: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05.tar.bz2
+The selected model files are repackaged byte-for-byte.

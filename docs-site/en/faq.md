@@ -38,4 +38,4 @@ Configuration and native sessions are stored locally. Messages, tool results or 
 
 ## Why does the documentation differ from my app? {#why-does-the-documentation-differ-from-my-app}
 
-These docs follow main, and stable Releases follow a little later. Check the version, commit and platform in **Settings → About**, then compare [Releases](https://github.com/umeiko/umeko-desktop/releases) or [C++ Releases](https://github.com/umeiko/umeko-desktop-cpp/releases). Pages also note differences between editions.
+These docs follow main, and stable Releases follow a little later. Check the version, commit and platform in **Settings → About**, then compare [Releases](https://github.com/umeiko/umeko-desktop/releases).

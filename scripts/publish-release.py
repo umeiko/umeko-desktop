@@ -9,7 +9,7 @@ import subprocess
 import time
 from release_downloads import release_notes, refresh_readmes
 from release_platforms import ALL_PLATFORMS, asset_count, select_platforms, require_verified_jobs
-from preview_release import checked_git_bash
+from preview_release import checked_git_bash, checked_ora_plugin, checked_windows_installer
 
 REPO=os.environ['GITHUB_REPOSITORY']
 RUN=os.environ['RELEASE_BUILD_RUN']
@@ -39,7 +39,7 @@ publish.mkdir(parents=True,exist_ok=True)
 artifact_names = ['Umeko-'+target for target in sorted(platforms)] + ['Umeko-provider-development']
 download_args = [arg for name in artifact_names for arg in ('--name', name)]
 gh('run','download',RUN,'--repo',REPO,'--dir',incoming,*download_args)
-seen=set();sizes=[];git_bash_assets=0
+seen=set();sizes=[];component_asset_count=0
 for metadata in incoming.rglob('build.json'):
     report=json.loads(metadata.read_text(encoding='utf-8'))
     target=report['platform'];assert target in ALL_PLATFORMS
@@ -59,11 +59,15 @@ for metadata in incoming.rglob('build.json'):
     assert digest==report['sha256'] and checksum.read_text().split()[0]==digest
     shutil.copy2(metadata,publish/('Umeko-'+TAG+'-'+target+'.json'))
     for file in [archive,checksum]:shutil.copy2(file,publish/file.name)
-    component_files = checked_git_bash(metadata.parent, report)
+    component_files = checked_git_bash(metadata.parent, report) + checked_ora_plugin(metadata.parent, report)
     for file in component_files:
         shutil.copy2(file, publish/file.name)
-    git_bash_assets += len(component_files)
+    component_asset_count += len(component_files)
     sizes.append((target,archive.stat().st_size))
+    if target=='windows-x64':
+        installer,check = checked_windows_installer(metadata.parent, report)
+        for file in (installer,check):shutil.copy2(file,publish/file.name)
+        sizes.append((target+' (MSI)',installer.stat().st_size))
     if target.startswith('macos-'):
         image = report['diskImage']
         assert image['name'] == archive.name.removesuffix('.zip')+'.dmg'
@@ -78,7 +82,7 @@ for name in ['umeko-provider-sdk-0.2.1.zip','develop-umeko-provider.zip']:
     matches=list(incoming.rglob(name));assert len(matches)==1
     shutil.copy2(matches[0],publish/name)
 files=sorted(publish.iterdir(),key=lambda p:p.name.casefold())
-assert len(files)==asset_count(platforms)-1+git_bash_assets
+assert len(files)==asset_count(platforms)-1+component_asset_count
 (publish/'SHA256SUMS.txt').write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.name+'\n' for p in files),encoding='ascii',newline='\n')
 files=sorted(publish.iterdir(),key=lambda p:p.stat().st_size)
 releases=api('releases')
@@ -146,9 +150,9 @@ assert api('git/ref/tags/'+TAG)['object']['sha']==commit
 refresh_readmes(REPO, TAG, published['assets'], api, gh, platforms=platforms)
 from release_retention import prune_releases
 if platforms == select_platforms('all', version):
-    prune_releases(REPO, TAG, api, gh)
+    prune_releases(REPO, TAG, api, gh, verified_assets={row['name']: row['digest'] for row in actual['assets']})
 else:
-    print('Retaining older platform releases while publishing Windows first',flush=True)
+    print('Retaining older releases for platforms outside this build',flush=True)
 print('Published:',published['html_url'],flush=True)
 with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as out:
     out.write('Published ['+TAG+']('+published['html_url']+') from verified build ['+RUN+'](https://github.com/'+REPO+'/actions/runs/'+RUN+f'). All {len(files)} server-side asset digests verified.\n')

@@ -37,6 +37,12 @@ the circle and choose **Compact context**. The action is available while the
 current conversation is idle. It uses Pi’s compaction and keeps the composer
 draft. The Agent can also run native commands through `umeko_desktop` with operation `pi.run`.
 
+**Choose compaction model** in the same menu sets the summarizer for this
+conversation only. **Follow main chat** is the default. A specific choice
+persists across restarts and chat model changes. Manual, automatic and background
+compaction send the history to that model starting with the next summary.
+The main model still determines the context window and compaction threshold.
+
 Automatic and manual compaction create a muted, collapsible event at their
 chronological position in history. The event updates from progress to success
 or failure. Expand it to inspect the summary, errors and before/after token
@@ -65,6 +71,10 @@ newly added messages are spliced cleanly at the bottom, and displays a muted
 
 悬停输入框底部的上下文圆环可查看用量，点击后选择“压缩上下文”。该操作在当前会话
 空闲时可用，输入框草稿保持不变。Agent 也可以通过 `umeko_desktop` 的 `pi.run` 使用原生命令。
+
+同一菜单的“选择压缩模型”默认“跟随主会话”。单独选择后，从下一次压缩起，手动、自动和
+后台压缩都会将待压缩的历史消息发送给所选模型。设置只保存在当前会话中，更换聊天模型或
+重启后仍然有效。上下文窗口和触发阈值仍由主模型决定。再次选择“跟随主会话”即可恢复默认。
 
 自动和手动压缩均在历史中显示可展开事件，从进行中更新为成功或失败；展开可查看
 摘要、错误和压缩前后 token 估计值。这些事件只在本地显示，模型收不到；重开会话和

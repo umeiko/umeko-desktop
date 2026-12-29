@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 os.environ.setdefault("UMEKO_LANGUAGE", "zh")
 os.environ["UMEKO_DATA_DIR"] = tempfile.mkdtemp(prefix="umeko-side-chat-ui-")
-from PySide6.QtCore import QMimeData, QObject, QPoint, QPointF, Qt, QUrl
+from PySide6.QtCore import QMetaObject, QMimeData, QObject, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtTest import QTest
 from app.message_attachments import split_attachments
@@ -75,12 +75,13 @@ try:
     QTest.qWait(300)
     window.setWidth(1500)
     window.setHeight(950)
+    main_model = "main-fixture-with-an-intentionally-long-model-alias-128k"
     assert backend.saveProvider("", "Preview models", "openai", "http://127.0.0.1:1/v1", "fixture-only",
                                 json.dumps([{"upstream": model, "alias": model, "reasoningLevels": ["low", "high"],
                                              "reasoningLevelsAuto": False, "reasoningFormatAuto": False}
-                                            for model in ("main-fixture", "side-fixture")]))
+                                            for model in (main_model, "side-fixture")]))
     provider = next(row["id"] for row in backend.config["providers"] if row["name"] == "Preview models")
-    backend.selectModel(provider, "main-fixture")
+    backend.selectModel(provider, main_model)
     record = backend._view
     session = Path(os.environ["UMEKO_DATA_DIR"]) / "2026-12-01_side.jsonl"
     session.write_text(json.dumps({"type": "session", "id": "side-ui"}) + "\n")
@@ -91,6 +92,11 @@ try:
     wait(lambda: backend.messageCount == 2, "No main transcript")
     with patch.object(backend, "_write_pi") as write:
         window.setProperty("page", "chat")
+        selector = find("modelSelector")
+        provider_label = selector.findChild(QObject, "composerProviderName")
+        model_label = selector.findChild(QObject, "composerModelName")
+        wait(lambda: provider_label.isVisible() and model_label.property("text") == main_model,
+             "The wide model selector did not show the provider and model")
         find("promptInput").forceActiveFocus()
         assert any(row["id"] == "side-chat" and row["sessionEnabled"] for row in backend.desktopPlugins.sessionPlugins)
         click("desktopPluginMenuButton")
@@ -110,8 +116,17 @@ try:
         wait(lambda: popup.property("desiredOpen") and not popup.property("animating"), "Side model popup did not open")
         click("modelOption_" + provider + "_side-fixture")
         wait(lambda: backend.sideChat.state["model"]["alias"] == "side-fixture", "Side model choice was not applied")
-        assert backend.config["selectedModel"] == "main-fixture"
+        assert backend.config["selectedModel"] == main_model
         wait(lambda: find("sidePromptInput").hasActiveFocus(), "Model picker did not restore side input focus")
+        if app.platformName() == "offscreen":
+            app.clipboard().setText("侧聊" * 1100)
+            QTest.keyClick(window, Qt.Key_V, Qt.ControlModifier)
+            wait(lambda: backend.sideChat.state["attachments"], "Long paste did not create a side attachment")
+            pasted = Path(backend.sideChat.state["attachments"][0]["path"])
+            assert pasted.read_text(encoding="utf-8") == "侧聊" * 1100
+            assert not backend.attachments and not find("sidePromptInput").property("text")
+            click("removeComposerAttachment")
+            app.clipboard().clear()
         attachment = Path(os.environ["UMEKO_DATA_DIR"]) / "侧聊资料.txt"
         attachment.write_text("The entry point is main.py.", encoding="utf-8")
         drop_side_file(attachment)
@@ -147,12 +162,17 @@ try:
         window.setProperty("webPreferredWidth", 2000)
         wait(lambda: abs(find("chatPage").width() - 320) < 2 and pane("side"), "Chat cannot be squeezed to 320")
         permission = find("composerPermissionStatus")
-        selector = find("modelSelector")
-        compact_label = selector.findChild(QObject, "composerProviderName")
-        compact_model = selector.findChild(QObject, "composerModelName")
         assert permission.property("text") == "" and permission.property("glyph") == "lock"
-        assert compact_label.property("text") == "Models" and compact_label.isVisible() and not compact_model.isVisible()
-        assert selector.width() >= compact_label.width() + 24
+        assert not provider_label.isVisible()
+        assert model_label.isVisible() and model_label.property("text") == main_model
+        assert model_label.width() > 0 and model_label.property("truncated") and main_model in selector.property("hint")
+        utility = find("composerUtilityControls")
+        trailing = find("composerSendControls")
+        chevron = selector.findChild(QObject, "composerModelChevron")
+        assert QMetaObject.invokeMethod(chevron.parentItem(), "forceLayout", Qt.DirectConnection)
+        assert chevron.mapToItem(selector, QPointF(chevron.width(), 0)).x() <= selector.width() + .5
+        assert selector.x() + selector.width() <= trailing.x()
+        assert utility.y() + utility.height() <= selector.y() or utility.x() + utility.width() <= selector.x()
         assert window.grabWindow().save(str(output / "side-chat-compact.png"))
         window.setProperty("webPreferredWidth", 0)
         # Hiding the pane keeps the question running; its answer is then unread.
@@ -179,8 +199,94 @@ try:
         QTest.keyClick(window, Qt.Key_Return)
         wait(lambda: write.call_args.args[0].get("question") == "现在在做什么", "/btw from the main input was not sent")
         wait(lambda: pane("side"), "/btw did not open the side pane")
+        running = write.call_args.args[0]["id"]
+        backend.sideChat.handle(record, {"type": "side_delta", "id": running, "text": "尚未写完的上下文"})
+        wait(lambda: find("sendSideQuestionButton").property("glyph") == "stop",
+             "Running side chat did not reuse Send as Stop")
+
+        def submit_side(text, key=Qt.Key_Return, modifier=Qt.NoModifier):
+            field = find("sidePromptInput")
+            field.setProperty("text", text)
+            field.forceActiveFocus()
+            QTest.keyClick(window, key, modifier)
+
+        write.reset_mock()
+        def current_question():
+            return next(call.args[0] for call in reversed(write.call_args_list) if call.args[0]["type"] == "side_question")
+
+        submit_side("普通排队")
+        drop_side_file(attachment)
+        submit_side("可以编辑的附件消息")
+        wait(lambda: find("sideQueuedMessages").isVisible() and len(backend.sideChat.queuedMessages) == 2,
+             "Side follow-ups did not enter the queue")
+        write.assert_not_called()
+        click("side_editQueued_1")
+        wait(lambda: find("sidePromptInput").property("text") == "可以编辑的附件消息"
+             and len(backend.sideChat.state["attachments"]) == 1, "Editing did not restore the draft and attachment")
+        click("removeComposerAttachment")
+        submit_side("")
+        submit_side("", Qt.Key_S, Qt.ControlModifier)
+        assert write.call_args.args[0] == {"type": "side_cancel", "ids": [running]}
+        backend.sideChat.handle(record, {"type": "side_done", "id": running, "state": "cancelled"})
+        assert current_question()["question"] == "普通排队"
+        assert current_question()["history"][-1]["question"] == "现在在做什么"
+        assert "尚未写完的上下文" in current_question()["history"][-1]["answer"]
+        running = current_question()["id"]
+        submit_side("后续消息")
+        submit_side("现在优先处理", Qt.Key_S, Qt.ControlModifier)
+        assert write.call_args.args[0] == {"type": "side_cancel", "ids": [running]}
+        backend.sideChat.handle(record, {"type": "side_done", "id": running, "state": "cancelled"})
+        assert current_question()["question"] == "现在优先处理"
+        running = current_question()["id"]
+        click("side_removeQueued_0")
+        assert not backend.sideChat.queuedMessages and not backend.attachments
+
+        backend.sideChat.handle(record, {"type": "side_retry", "id": running, "active": True, "waiting": True,
+                                         "attempt": 1, "maxAttempts": 3, "delayMs": 5000, "continuation": True})
+        wait(lambda: find("sideNetworkRetry").isVisible(), "Retry indicator was not shown")
+        report = "00000000-0000-4000-8000-000000000001"
+        backend.sideChat.handle(record, {"type": "side_done", "id": running, "state": "error",
+                                         "error": "Provider request failed [Umeko:" + report + "]"})
+        assert not find("sideNetworkRetry").isVisible()
+        assert any(row.get("diagnosticId") == report for row in backend.sideChat.presentation.model.rows)
+        submit_side("展示这个文件")
+        running = write.call_args.args[0]["id"]
+        document = attachment.with_suffix(".md")
+        document.write_text("# Side deliverable", encoding="utf-8")
+        backend.store.data["desktop"]["autoOpenSubmissions"] = False
+        backend.sideChat.handle(record, {"type": "side_tool", "id": running, "tool": {
+            "id": "side-delivery", "name": "submit_to_chatbox", "state": "done",
+            "media": [{"kind": "markdown", "name": document.name, "path": str(document)}]}})
+        backend.sideChat.handle(record, {"type": "side_done", "id": running, "state": "done"})
+        wait(lambda: find("chatboxCard_side-delivery_0", required=False), "Chatbox media card did not appear")
+        click("openChatbox_side-delivery_0")
+        wait(lambda: pane("document"), "The side chat media card did not open its preview")
+        click("backDocumentPreviewButton")
+        wait(lambda: pane("side"), "Closing the preview did not return to the originating side chat")
+        wait(lambda: find("openChatbox_side-delivery_0", required=False), "The delivered card was not restored")
+        card = find("openChatbox_side-delivery_0")
+        QTest.mouseClick(window, Qt.RightButton, Qt.NoModifier, card.mapToScene(card.boundingRect().center()).toPoint())
+        wait(lambda: find("attachChatbox_side-delivery_0", required=False), "The delivery menu did not open")
+        menu = find("attachChatbox_side-delivery_0").parent()
+        wait(lambda: menu.property("desiredOpen") and not menu.property("animating"), "The delivery menu did not settle")
+        click("attachChatbox_side-delivery_0")
+        wait(lambda: [item["path"] for item in backend.sideChat.state["attachments"]] == [str(document.resolve())],
+             "The delivered file did not attach to the side composer")
+        assert not backend.attachments
+        submit_side("试试自动打开")
+        running = current_question()["id"]
+        backend.setConversationVisible(True)
+        backend.store.data["desktop"]["autoOpenSubmissions"] = True
+        backend.sideChat.handle(record, {"type": "side_tool", "id": running, "tool": {
+            "id": "side-auto-delivery", "name": "submit_to_chatbox", "state": "done",
+            "media": [{"kind": "markdown", "name": document.name, "path": str(document)}]}})
+        wait(lambda: pane("document"), "The existing auto-open setting was not applied")
+        backend.sideChat.handle(record, {"type": "side_done", "id": running, "state": "done"})
+        click("backDocumentPreviewButton")
+        wait(lambda: pane("side"), "Automatic preview lost its originating side chat")
+        assert backend.messageCount == 2, "Side queue or Chatbox made changes to the main history"
     assert not [line for line in warnings if "Side" in line or "side" in line], "\n".join(warnings)
-    print("SIDE_CHAT_UI_OK: Widget entry, shared model picker, 320px split, file drops, context ring, draft insertion, unread mark, Ctrl+; and /btw")
+    print("SIDE_CHAT_UI_OK: Widget entry, model picker, file drop, draft insertion, unread, /btw, queue, Ctrl+S, retry, failure details and Chatbox preview")
 finally:
     backend._view.process = None
     backend.close()

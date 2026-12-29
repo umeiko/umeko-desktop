@@ -1,0 +1,32 @@
+{
+  "kind": "umeko-plugin",
+  "apiVersion": 1,
+  "id": "custom-starter",
+  "version": "1.0.0",
+  "name": "自定义热重载示例",
+  "description": "展示多文件 QML、主题 token 与实时热重载开发工作流的自定义 Widget 模板。",
+  "summary": "可热重载自定义面板示例",
+  "author": "Umeko",
+  "icon": "bulb",
+  "lifecycle": "session",
+  "entrypoint": "scripts/plugin.py:create_plugin",
+  "page": "qml/Main.qml",
+  "readme": "README.md",
+  "config": "config.json",
+  "configSchema": "config.schema.json",
+  "liveConfig": true,
+  "permissions": ["workspace.read"],
+  "agent": {
+    "document": "AGENT.md",
+    "methods": {
+      "status": {
+        "description": "Return starter greeting, workspace summary, and call counter.",
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

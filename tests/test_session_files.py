@@ -16,6 +16,8 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from app.controller import Controller
 from app.storage import Store
+from app.terminal_client import TerminalClient
+from app.terminal_host import TerminalHost
 
 _APP = None
 ROOT = Path(__file__).resolve().parents[1]
@@ -86,11 +88,43 @@ class SessionFilesTests(unittest.TestCase):
         self.assertTrue(Path(a['file']).exists());self.assertTrue(Path(b['file']).exists())
         live.subagents_active=False
 
+    def test_terminal_delete_checks_activity_and_removes_only_the_requested_session(self):
+        target = self.session('target')
+        other = self.session('other')
+        live = self.b._new_view(str(self.workspace))
+        live.id = target['id']
+        live.subagents_active = True
+        self.b._pool.touch(live)
+        host = TerminalHost(self.b)
+        self.addCleanup(host.close)
+        client = TerminalClient(start=False)
+        self.addCleanup(client.close)
+
+        try:
+            with self.assertRaises(ValueError):
+                client.call('delete-session', session=target['id'])
+            self.assertTrue(Path(target['file']).is_file())
+        finally:
+            live.subagents_active = False
+
+        self.assertEqual(client.call('delete-session', session=target['id']), {})
+        self.assertFalse(Path(target['file']).exists())
+        self.assertTrue(Path(other['file']).is_file())
+        self.assertEqual([row['id'] for row in client.call('sessions')], ['other'])
+        with self.assertRaisesRegex(ValueError, 'No matching Umeko Pi session'):
+            client.call('attach', cwd=str(self.workspace), session=target['id'], protocol='acp')
+        self.assertEqual(client.call('delete-session', session=target['id']), {})
+
     def test_failed_deletion_keeps_the_project_and_failed_session_reachable(self):
         row=self.session('external');external=self.workspace/'external.jsonl';external.write_text('user source file');row['file']=str(external)
+        view = self.b._view
+        view.id = row['id']
+        self.b._subagents.merge(view, {'id': 'child', 'status': 'completed'})
+        self.assertIsNotNone(self.b._subagents.rowForId('child'))
         self.b.removeProject(self.project['id']);self.finished()
         self.assertTrue(self.files.failure);self.assertIn(row,self.b._sessions)
         self.assertIn(self.project,self.b.store.data['projects']);self.assertEqual(external.read_text(),'user source file')
+        self.assertEqual(self.b._subagents.rowForId('child').fields['status'], 'completed')
 
     def test_archiving_a_project_hides_its_entry_and_restoring_reveals_it(self):
         self.session('chat');self.b.archiveProject(self.project['id'],True)
@@ -170,6 +204,59 @@ class SessionFilesTests(unittest.TestCase):
         self.assertFalse(self.files.failure,self.files.failure)
         gaps=[b-a for a,b in zip(ticks,ticks[1:])];self.assertLess(max(gaps,default=0),.25)
         print('IMPORT_RESPONSIVENESS',{'bytes':source.stat().st_size,'dispatchMs':round(elapsed*1000,2),'ticks':len(ticks),'maxGapMs':round(max(gaps,default=0)*1000,2)})
+
+    def test_database_draft_state_survives_pending_uuid_promotion(self):
+        record = self.b._new_view(str(self.workspace))
+        record.id = 'pending-' + record.key
+        record.database_enabled = False
+        record.data_qa_id = 'a' * 16
+        self.b.store.data['sessionMeta'][record.id] = {
+            'databaseEnabled': False, 'dataQaId': record.data_qa_id,
+        }
+        transcript = self.profile / 'pi/sessions/promoted.jsonl'
+        record.action = 'prompt'
+        self.b._record_info(record, {
+            'id': 'promoted', 'file': str(transcript), 'title': 'Promoted',
+            'workspace': str(self.workspace),
+        })
+        metadata = self.b.store.data['sessionMeta']
+        self.assertNotIn('pending-' + record.key, metadata)
+        self.assertEqual(metadata['promoted']['databaseEnabled'], False)
+        self.assertEqual(metadata['promoted']['dataQaId'], 'a' * 16)
+        self.assertEqual(record.database_enabled, False)
+        self.assertEqual(record.data_qa_id, 'a' * 16)
+
+    def test_database_changed_emits_when_selected_chat_changes(self):
+        events = []
+        self.b.database.changed.connect(lambda: events.append(True))
+        record = self.b._new_view(str(self.workspace))
+        self.b._activate(record)
+        self.assertTrue(events)
+
+    def test_database_workspace_move_rebinds_loaded_record_scope(self):
+        source = self.session('database-move')
+        destination = self.root / 'destination-project'
+        destination.mkdir()
+        project = self.b._ensure_project(str(destination), reopen=False)
+        record = self.b._new_view(str(self.workspace))
+        record.id = source['id']
+        self.b._pool.touch(record)
+        updated = {**source, 'workspace': str(destination)}
+        self.files._complete_transfer('move', {
+            'session': dict(source), 'project': project['id'],
+        }, {'session': updated})
+        self.assertEqual(next(row for row in self.b._sessions if row['id'] == source['id'])['workspace'], str(destination))
+        self.assertEqual(record.workspace, str(destination))
+
+    def test_database_trace_and_private_home_are_purged_with_session(self):
+        row = self.session('database-delete')
+        self.b.store.data['sessionMeta'][row['id']] = {'dataQaId': 'b' * 16}
+        trace = Path(row['file']).with_name(Path(row['file']).stem + '.database-traces.json')
+        trace.write_text(json.dumps([{'sql': 'select 1'}]), encoding='utf-8')
+        self.b.sessionFiles.deleteSession(row['id'])
+        self.finished()
+        self.assertFalse(trace.exists())
+        self.assertNotIn(row['id'], self.b.store.data['sessionMeta'])
 
 def load_tests(loader, tests, pattern):
     if __name__ == '__main__': return tests

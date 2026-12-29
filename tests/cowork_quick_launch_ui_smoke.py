@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from xml.sax.saxutils import escape
 from zipfile import ZipFile
 
@@ -15,8 +16,9 @@ sys.path.insert(0, str(ROOT))
 os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software',
                   UMEKO_LANGUAGE='zh', XDG_CACHE_HOME='/tmp/umeko-cowork-cache')
 
-from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+from PySide6.QtCore import QMimeData, QObject, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+from PySide6.QtQml import QQmlEngine, QQmlExpression
 from PySide6.QtTest import QTest
 from app.storage import Store
 from main import create_application
@@ -39,7 +41,7 @@ def workbook(path, rows):
 def run(output):
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='umeko-cowork-launch-') as temp:
-        home = Path(temp); work = home / '季度复盘'; work.mkdir()
+        home = Path(temp).resolve(); work = home / '季度复盘'; work.mkdir()
         original = work / '销售明细.xlsx'
         artifact = work / '区域销售汇总.xlsx'
         workbook(original, [('区域', '销售额 / 元'), ('华东', 128000), ('华南', 96000), ('华北', 72000)])
@@ -110,6 +112,7 @@ def run(output):
         store.data['selectedProvider'], store.data['selectedModel'] = 'fixture','fixture-model'
         store.save()
         app, engine, backend = create_application()
+        assert backend.saveDesktopSettings('{"composerSuggestions":false}')
         window = engine.rootObjects()[0]
         warnings = []
         engine.warnings.connect(lambda ws: warnings.extend(x.toString() for x in ws))
@@ -149,6 +152,17 @@ def run(output):
         def prop(name,key):
             item = wait(lambda:vis(name), name)
             return item.property(key)
+        def configure_instance(name):
+            title = wait(lambda:vis('coworkInstanceTitle'), 'configure Coworker instance')
+            assert title.property('text') == name
+            dialog = window.findChild(QObject, 'coworkSessionDialog')
+            folder = QQmlExpression(QQmlEngine.contextForObject(dialog), dialog,
+                                     f'chooseFolder({json.dumps(work.as_uri())})')
+            folder.evaluate()
+            assert not folder.hasError(), folder.error().toString()
+            click('coworkInstanceConfirm')
+            wait(lambda:backend.cowork.activeRole and prop('promptInput','activeFocus'), 'instance chat focus')
+            assert backend.cowork.role['workspace'] == str(work)
 
         text = '按区域汇总销售额，生成一份表格。'
         try:
@@ -157,10 +171,33 @@ def run(output):
             backend.saveSidebarLayout(220, False)
             QTest.qWait(400)
             click('openCoworkButton')
-            wait(lambda:backend.cowork.active and not backend.cowork.activeRole and prop('promptInput','activeFocus'), 'focused home')
-            backend.cowork.selectLaunchFolder(str(work))
+            wait(lambda:backend.cowork.active and not backend.cowork.activeRole and prop('coworkHome','activeFocus'), 'focused home')
+            assert not vis('promptInput')
             assert not backend.cowork.profiles and not requests
             capture('01-Cowork-首页-实测.png')
+            key(Qt.Key_K, Qt.ControlModifier)
+            wait(lambda:vis('coworkLauncherInput') and prop('coworkLauncherInput','activeFocus'), 'launcher keyboard focus')
+            vis('coworkLauncherInput').setProperty('text','表格')
+            wait(lambda:vis('coworkLaunch_data'), 'search finds data role')
+            capture('02-Cowork-快捷入口-实测.png')
+            key(Qt.Key_Escape)
+            wait(lambda:not vis('coworkLauncherInput') and prop('coworkHome','activeFocus'), 'Escape restores home focus')
+            assert not backend.cowork.profiles and not requests
+            key(Qt.Key_K, Qt.ControlModifier)
+            wait(lambda:vis('coworkLauncherInput') and prop('coworkLauncherInput','activeFocus'), 'reopen search')
+            vis('coworkLauncherInput').setProperty('text','表格')
+            wait(lambda:vis('coworkLaunch_data'), 'data row')
+            key(Qt.Key_Return)
+            # Since issue #432 a capability starts like the feature row's plus button:
+            # with no instance it opens a conversation in the default folder, using the
+            # quick-start instance rule, without the new-instance dialog.
+            wait(lambda:backend.cowork.activeRole and prop('promptInput','activeFocus'), 'capability starts a conversation')
+            assert not vis('coworkInstanceTitle')
+            identifier = backend.cowork.activeRole
+            default_folder = backend.cowork.default_folder()
+            assert backend.cowork.role['workspace'] == default_folder
+            assert identifier == 'custom-' + uuid.uuid5(uuid.NAMESPACE_URL, 'umeko:cowork:quick:data\n' + default_folder).hex
+            assert backend.cowork.role['typeId'] == 'data'
             point = vis('promptInput').mapToScene(vis('promptInput').boundingRect().center()).toPoint()
             mime = QMimeData()
             mime.setUrls([QUrl.fromLocalFile(str(original))])
@@ -172,29 +209,19 @@ def run(output):
             wait(lambda:len(backend.attachments) == 1, 'native Qt dropped file')
             prop('promptInput','activeFocus')
             vis('promptInput').setProperty('text',text)
-            key(Qt.Key_K, Qt.ControlModifier)
-            wait(lambda:vis('coworkLauncherInput') and prop('coworkLauncherInput','activeFocus'), 'launcher keyboard focus')
-            vis('coworkLauncherInput').setProperty('text','表格')
-            wait(lambda:vis('coworkLaunch_data'), 'search finds data role')
-            capture('02-Cowork-快捷入口-实测.png')
-            key(Qt.Key_Escape)
-            wait(lambda:not vis('coworkLauncherInput') and prop('promptInput','activeFocus'), 'Escape restores focus')
-            assert backend._view.draft == text and len(backend.attachments) == 1
-            key(Qt.Key_K, Qt.ControlModifier)
-            wait(lambda:vis('coworkLauncherInput') and prop('coworkLauncherInput','activeFocus'), 'reopen search')
-            vis('coworkLauncherInput').setProperty('text','表格')
-            wait(lambda:vis('coworkLaunch_data'), 'data row')
-            key(Qt.Key_Return)
-            wait(lambda:backend.cowork.launchType == 'data' and prop('promptInput','activeFocus'), 'Enter chooses capability')
-            assert backend._view.draft == text and len(backend.attachments) == 1 and not requests
             click('openCoworkButton')
             wait(lambda:not backend.cowork.active, 'back to coding')
             key(Qt.Key_K, Qt.ControlModifier)
             wait(lambda:vis('conversationSearchInput') and prop('conversationSearchInput','activeFocus'), 'Coding search unchanged')
             key(Qt.Key_Escape)
             click('openCoworkButton')
-            wait(lambda:backend.cowork.active and prop('promptInput','activeFocus'), 'return to Cowork')
-            assert backend._view.draft == text and len(backend.attachments) == 1
+            wait(lambda:backend.cowork.activeRole == identifier, 'restore last Cowork view')
+            click('newChatButton')
+            wait(lambda:backend.cowork.active and vis('coworkHome'), 'return to Cowork home')
+            capture('Cowork-首页-已有实例.png')
+            click('coworkInstanceCard_' + identifier)
+            wait(lambda:backend.cowork.activeRole == identifier and prop('promptInput','activeFocus'), 'resume instance draft')
+            assert backend._view.draft == text and len(backend.attachments) == 1 and not requests
             key(Qt.Key_Return)
             wait(lambda:backend.running and len(requests) == 1, 'real Pi first send', secs=35)
             assert backend.cowork.role['typeId'] == 'data'
@@ -207,7 +234,9 @@ def run(output):
             def find_card():
                 return next((x for x in items() if x.isVisible() and x.objectName().startswith('openChatbox_')),None)
             card = wait(find_card, 'genuine artifact card')
-            assert not vis('documentSurfaceLoader'), 'No automatic Cowork preview'
+            # The study sidebar can contain a visible, inactive document Loader.
+            surface = vis('documentSurfaceLoader')
+            assert not surface or not surface.property('active'), 'No automatic Cowork preview'
             click(card)
             wait(lambda:vis('workbookPreview') and backend.documentPreview.state.get('sheetRows'), 'xlsx opened manually')
             rows = backend.documentPreview.state['sheetRows']
@@ -222,19 +251,32 @@ def run(output):
             click('openCoworkButton')
             wait(lambda:not backend.cowork.active, 'narrow returns to coding')
             click('openCoworkButton')
-            wait(lambda:backend.cowork.active and prop('promptInput','activeFocus'), 'narrow home')
+            wait(lambda:backend.cowork.activeRole == identifier, 'restore last Cowork view at narrow width')
+            click('newChatButton')
+            wait(lambda:backend.cowork.active and vis('coworkHome'), 'narrow home')
             backend.setFontScale(1.5)
             QTest.qWait(300)
-            assert vis('composer').width() <= 600 and vis('composer').width() > 280
-            assert vis('coworkLaunchDirectory').mapRectToScene(vis('coworkLaunchDirectory').boundingRect()).bottom() < window.height()
+            create = vis('coworkHomeNewType')
+            assert create.mapRectToScene(create.boundingRect()).right() < window.width()
+            assert not vis('coworkCard_general')
+            office_settings = backend.cowork.typeDetails('office')
+            office_settings['disabledInheritedTools'] = ['grep']
+            assert backend.cowork.saveType(json.dumps(office_settings)) == 'office'
+            click('coworkCard_office')
+            configure_instance('文档生成')
             vis('promptInput').setProperty('text', '停止用例')
             key(Qt.Key_Return)
-            wait(lambda:backend.running and len(requests) == 3, 'general work does not require selecting capability')
-            assert backend.cowork.role['typeId'] == 'general'
+            wait(lambda:backend.running and len(requests) == 3, 'document instance starts from its chat')
+            assert backend.cowork.role['typeId'] == 'office'
+            tools = {tool['function']['name'] for tool in requests[-1]['tools']}
+            assert {'bash', 'read', 'edit', 'find', 'codemode', 'tool_search', 'umeko_desktop'} <= tools, tools
+            assert 'grep' not in tools
+            system = '\n'.join(str(row['content']) for row in requests[-1]['messages'] if row['role'] == 'system')
+            assert 'office-artifacts' in system and 'frontend-slides' in system
             click('sendArea')
             wait(lambda:not backend.busy and backend.turnStatus.get('state') == 'stopped', 'actual cancellation', secs=25)
             assert not errors and not [x for x in warnings if 'Binding loop' in x or 'TypeError' in x], warnings
-            print('PASS: real Qt and Pi 1.5.2; home focus, text+file survival, search/locale, one explicit dispatch, running Stop, genuine artifact, manual workbook preview and Widget, minimum width and 150% fonts, real Stop.')
+            print('PASS: real Qt and Pi 1.5.2; Cowork home and search, new and existing instances, draft and file survival, artifact and Widget, minimum width and 150% fonts, actual cancellation.')
         finally:
             run_gate.set(); stop_gate.set()
             backend.close(); window.close(); QTest.qWait(130)

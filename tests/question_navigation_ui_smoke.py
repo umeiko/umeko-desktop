@@ -84,14 +84,17 @@ try:
     first_source = None
     QTest.mouseMove(window, point(view, view.width()/2, view.height()/2))
     QTest.qWait(350)
-    assert not nav.property('expanded') and rail.property('opacity') == 0
+    assert not nav.property('expanded') and rail.property('opacity') > 0.5, rail.property('opacity')
+    chat_page = find('chatPage')
+    assert nav.mapToItem(chat_page, QPointF()).x() < chat_page.width() / 4, 'Navigator should be on the left edge'
     QTest.mouseMove(window, point(nav, 12, nav.height()/2))
     QTest.qWait(250)
-    assert nav.property('expanded'), 'Right edge did not reveal the navigator'
+    assert nav.property('expanded'), 'Left edge did not reveal the navigator'
     QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point(nav, 12, nav.height()/2))
     QTest.qWait(100)
     assert nav.property('expanded'), 'Clicking the navigation edge closed it'
     listing = find('questionNavigationList')
+    assert listing.mapToItem(chat_page, QPointF()).x() > nav.mapToItem(chat_page, QPointF()).x(), 'Popup should open to the right of left rail'
     QTest.mouseMove(window, point(listing, listing.width()/2, listing.height()/2))
     QTest.qWait(250)
     assert nav.property('expanded'), 'Crossing from the edge into the panel closed it'

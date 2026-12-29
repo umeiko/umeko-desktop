@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software', UMEKO_LANGUAGE='zh')
 from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
 from PySide6.QtQml import QQmlEngine, QQmlExpression
+from PySide6.QtTest import QTest
 from app.storage import Store
 from main import create_application
 
@@ -28,8 +28,8 @@ def run(output):
                 latest = str(users[-1] if users else '')
                 child_context = any('notify_parent' in str(row.get('content', ''))
                                     for row in raw.get('messages', []) if row.get('role') in ('system', 'developer'))
-                child = re.search(r'CHILD_(?:[ADEU][0-9]+|B|WARM|COLD)\b', latest) if child_context else None
-                job = re.search(r'PARENT_([ABCDEU])\b', latest)
+                child = re.search(r'CHILD_(?:[ADESTU][0-9]+|B|WARM|COLD)\b', latest) if child_context else None
+                job = re.search(r'PARENT_([ABCDESTU])\b', latest)
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/event-stream')
                 self.end_headers()
@@ -39,18 +39,25 @@ def run(output):
                     self.wfile.write(('data: '+json.dumps(body)+'\n\n').encode()); self.wfile.flush()
                 emit({'role':'assistant'})
                 reason = 'stop'
-                if child:
+                if child and child[0] == 'CHILD_T0':
+                    if raw['messages'][-1]['role'] == 'tool':
+                        emit({'content':'子执行已获授权'})
+                    else:
+                        emit({'tool_calls':[{'index':0,'id':'child-write','type':'function','function':{
+                            'name':'write','arguments':json.dumps({'path':'approved.txt','content':'approved'})}}]})
+                        reason = 'tool_calls'
+                elif child:
                     tag = child[0]
                     gate = gates.setdefault(tag, Event())
                     begun.append(tag)
                     assert gate.wait(150), tag
                     emit({'content':'合成子执行完成 '+tag})
-                elif job and job[1] not in launched and job[1] in 'ABDEU':
+                elif job and job[1] not in launched and job[1] in 'ABDESTU':
                     group = job[1]; launched.add(group)
-                    tags=['CHILD_B'] if group=='B' else [f'CHILD_{group}{i}' for i in range({'A':11, 'D':5, 'E':8, 'U':11}[group])]
+                    tags=['CHILD_B'] if group=='B' else [f'CHILD_{group}{i}' for i in range({'A':11, 'D':5, 'E':8, 'S':2, 'T':1, 'U':11}[group])]
                     emit({'tool_calls':[{'index':i,'id':'call-'+tag,'type':'function','function':{
                         'name':'subagent','arguments':json.dumps({'prompt':tag,'subagent_type':'general-purpose',
-                          'description':'合成并发任务 '+str(i+1),'run_in_background':group!='B'})}} for i,tag in enumerate(tags)]})
+                          'description':'合成并发任务 '+str(i+1),'run_in_background':tag not in ('CHILD_B','CHILD_S1','CHILD_T0')})}} for i,tag in enumerate(tags)]})
                     reason = 'tool_calls'
                 else:
                     emit({'content':'独立会话正常回复' if job and job[1]=='C' else '协调回复已完成'})
@@ -88,6 +95,14 @@ def run(output):
                     pending.extend(item.childItems())
             def click(name):
                 item=wait(lambda:find(name),name); window.grabWindow()
+                scroll = find('settingsScroll')
+                if scroll and name.startswith('desktopSubagent'):
+                    center = item.mapToItem(scroll, item.boundingRect().center()).y()
+                    if not 0 <= center < scroll.height():
+                        flick = scroll.property('contentItem')
+                        target = flick.property('contentY') + center - scroll.height() / 2
+                        flick.setProperty('contentY', max(0, min(target, flick.property('contentHeight') - flick.height())))
+                        QTest.qWait(100)
                 QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,item.mapToScene(item.boundingRect().center()).toPoint())
             def screen(name):
                 if output:
@@ -106,9 +121,8 @@ def run(output):
             try:
                 assert backend.desktopSettings['subagentConcurrency'] is None and broker.limit is None
                 def open_limit_settings():
-                    expression(window, 'settings(3)')
-                    click('openUmekoDesktopSettingsButton')
-                    return wait(lambda: find('desktopSubagentLimitEnabled'), 'concurrency checkbox in Umeko Desktop')
+                    expression(window, 'settings(11)')
+                    return wait(lambda: find('desktopSubagentLimitEnabled'), 'concurrency checkbox in Local & Environment')
 
                 checkbox = open_limit_settings()
                 assert not checkbox.property('checked') and not find('desktopSubagentConcurrency')
@@ -165,7 +179,7 @@ def run(output):
                     print('command-reply', record is a, event, flush=True)
                     if event.get('type') == 'subagent_command' else None)
                 with patch.object(backend._pool,'write',wraps=backend._pool.write) as outgoing, patch.object(broker,'event',side_effect=trace):
-                    click('stopSubagentButton')
+                    click('sendSubagentButton')
                     QTest.qWait(500)
                     assert any(call.args[1].get('action') == 'stop' and call.args[1].get('id') == row_a['id'] for call in outgoing.call_args_list), outgoing.call_args_list
                     print('stop trace',calls,flush=True)
@@ -206,8 +220,10 @@ def run(output):
                     wait(lambda:backend.subagents.owner is record and backend.subagents.selected.get('id')==row['id']
                          and not backend.subagents.context.get('loading') and find('subagentPromptInput')
                          and not find('webPane').property('moving'), 'child composer loaded')
-                    find('subagentPromptInput').setProperty('text', tag)
-                    expression(find('subagentComposer'), 'send(false)')
+                    child_input = find('subagentPromptInput')
+                    child_input.forceActiveFocus()
+                    child_input.setProperty('text', tag)
+                    QTest.keyClick(window, Qt.Key_Return)
                 def wait_child_queue(tag):
                     wait(lambda:a.subagents[warm['id']]['status']=='queued' and
                          '补充已排队' in a.subagents[warm['id']].get('activity','') and len(broker.waiting)==1,
@@ -258,8 +274,8 @@ def run(output):
                 assert len(local_waiters)==2 and all('并发名额' not in row.get('activity','') for row in local_waiters)
                 cancelled=local_waiters[0]
                 backend.subagents.open(cancelled['id'])
-                wait(lambda:find('stopSubagentButton') and not find('webPane').property('moving'),'locally queued child can be stopped')
-                click('stopSubagentButton')
+                wait(lambda:find('sendSubagentButton') and not find('webPane').property('moving'),'locally queued child can be stopped')
+                click('sendSubagentButton')
                 wait(lambda:d.subagents[cancelled['id']]['status'] in ('stopped','aborted'),'locally queued cancellation')
                 e=parent('E')
                 wait(lambda:len(matching('CHILD_E'))==7 and queued(e),'another project can use all seven remaining shared slots')
@@ -271,6 +287,34 @@ def run(output):
                 assert cancelled['task'] not in begun
                 for gate in gates.values(): gate.set()
                 wait(lambda:not broker.active and not broker.waiting,'legacy-limit regression drains')
+                # Stop only the main turn, even when it is awaiting a foreground child.
+                s = parent('S')
+                wait(lambda: all(tag in begun for tag in ('CHILD_S0','CHILD_S1')), 'both kinds of child started')
+                assert s.busy and len(s.subagents) == 2
+                assert {row['isBackground'] for row in s.subagents.values()} == {True,False}
+                worker = s.process
+                click('sendArea')
+                wait(lambda: not s.busy, 'main stop completes without waiting for children', 6)
+                assert s.process is worker and s.cancelled and s.stop_state == 'stopped', s.stop_state
+                assert all(row['status'] == 'running' for row in s.subagents.values()), [
+                    (row['task'], row['status']) for row in s.subagents.values()]
+                for tag in ('CHILD_S0','CHILD_S1'):
+                    gates[tag].set()
+                wait(lambda: all(row['status'] == 'completed' for row in s.subagents.values()), 'children completed after main stop')
+                assert all(row['task'] in row['result'] for row in s.subagents.values())
+                QTest.qWait(300)
+                assert not s.busy and s.cancelled and not broker.active, 'a child restarted the stopped parent'
+                backend.setToolPermissionMode('ask')
+                t = parent('T')
+                approval = wait(lambda: t.approval, 'child approval')
+                assert approval.get('subagent') and t.busy
+                backend.stop()
+                wait(lambda: not t.busy, 'main stop during child approval', 6)
+                proof = paths['T']/'approved.txt'
+                assert t.approval == approval and not proof.exists()
+                backend.respondApproval(True)
+                wait(lambda: not t.subagents_active and proof.is_file(), 'child continued after explicit approval')
+                assert proof.read_text() == 'approved' and not t.approval
                 print('SUBAGENT_ADMISSION_QT_OK unlimited default; opt-in settings; cross-process FIFO; foreground mode preserved; queued cancel; warm/cold continuation')
             finally:
                 for gate in gates.values(): gate.set()

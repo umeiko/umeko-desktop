@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Example topic</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --paper: #f5f7fc;
+  --surface: #fff;
+  --ink: #1f2b44;
+  --muted: #65738e;
+  --line: #cad4e9;
+  --accent: #315dd9;
+  --gap: 22px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #171c27;
+    --surface: #222a38;
+    --ink: #e9efff;
+    --muted: #b7c2dc;
+    --line: #4c5970;
+    --accent: #8aabff;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0,1fr); font: 14px/1.45 system-ui,sans-serif; background: var(--paper); color: var(--ink); }
+header { padding: 9px 12px; background: var(--surface); border-bottom: 1px solid var(--line); display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
+header p { margin: 0; font-size: 12px; color: var(--muted); }
+nav { display: flex; gap: 5px; }
+button { border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: inherit; min-width: 30px; padding: 4px 8px; cursor: pointer; font: inherit; }
+button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[data-step="0"] { min-width: 6ch; font-variant-numeric: tabular-nums; }
+.canvas { position: relative; overflow: clip; cursor: grab; touch-action: none; }
+.canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.canvas.is-pressed, .canvas.is-pressed * { -webkit-user-select: none; user-select: none; }
+.canvas.is-dragging, .canvas.is-dragging * { cursor: grabbing; }
+.map { position: absolute; top: 0; left: 0; display: flex; width: max-content; align-items: center; padding: 18px; transform-origin: 0 0; }
+.root { border: 1px solid var(--accent); border-radius: 12px; padding: 10px 15px; max-width: 210px; margin: 0; font-size: 15px; background: var(--surface); color: var(--accent); overflow-wrap: anywhere; }
+ul { list-style: none; padding: 0; margin: 0; }
+.children { display: grid; gap: 8px; padding-inline-start: var(--gap); position: relative; }
+.children::before { content: ""; position: absolute; inset-inline-start: calc(var(--gap) / 2); inset-block: 10px; border-inline-start: 1px solid var(--line); }
+.children::after { content: ""; position: absolute; inset-inline-start: 0; top: 15px; width: calc(var(--gap) / 2); border-top: 1px solid var(--line); }
+.side.children::after { top: 50%; }
+.children > li { position: relative; }
+.children > li::before { content: ""; position: absolute; top: 15px; inset-inline-start: calc(-1 * var(--gap) / 2); width: calc(var(--gap) / 2); border-top: 1px solid var(--line); }
+.side.left { direction: rtl; }
+.side.left .root, .side.left summary, .side.left span.card { direction: ltr; }
+details[open] { display: grid; grid-template-columns: max-content max-content; align-items: start; }
+details[open] > summary { grid-column: 1; }
+.card, summary { display: block; width: max-content; max-width: 200px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow-wrap: anywhere; }
+summary { cursor: pointer; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: "+"; padding-inline-end: 5px; color: var(--accent); font-weight: 600; }
+details[open] > summary::before { content: "−"; }
+</style>
+<body>
+<header>
+  <p id="map-controls">Drag or use arrow keys to pan · Scroll or use +/− to zoom · Shift-drag to select text</p>
+  <nav aria-label="Zoom">
+    <button data-step="-0.15" aria-label="Zoom out">−</button>
+    <button data-step="0" aria-label="Fit map in view" title="Fit map in view">100%</button>
+    <button data-step="0.15" aria-label="Zoom in">+</button>
+  </nav>
+</header>
+<div class="canvas" tabindex="0" aria-label="Mind map" aria-describedby="map-controls">
+  <main class="map">
+    <ul class="children side left">
+      <li><span class="card">Related idea</span></li>
+    </ul>
+    <h1 class="root">Example topic</h1>
+    <ul class="children side right">
+      <li>
+        <details open>
+          <summary>Main idea</summary>
+          <ul class="children">
+            <li><span class="card">Example</span></li>
+            <li><span class="card">Application</span></li>
+          </ul>
+        </details>
+      </li>
+    </ul>
+  </main>
+</div>
+<script>
+const canvas = document.querySelector(".canvas");
+const map = canvas.querySelector(".map");
+const fit = document.querySelector('[data-step="0"]');
+let x = 0, y = 0, scale = 1, frame = 0;
+let pointer = null, suppressClick = false, autoFit = true;
+const maximumScale = 3;
+
+function fittedScale() {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const inset = Math.min(28, width / 4, height / 4);
+  return Math.min(1, (width - inset) / map.offsetWidth, (height - inset) / map.offsetHeight);
+}
+
+function paint() {
+  if (frame) return;
+  frame = requestAnimationFrame(() => {
+    frame = 0;
+    map.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
+    fit.textContent = Math.round(scale * 100) + "%";
+  });
+}
+
+function fitMap() {
+  if (!canvas.clientWidth || !canvas.clientHeight) return;
+  scale = fittedScale();
+  x = (canvas.clientWidth - map.offsetWidth * scale) / 2;
+  y = (canvas.clientHeight - map.offsetHeight * scale) / 2;
+  autoFit = true;
+  paint();
+}
+
+function zoomAt(factor, anchorX, anchorY) {
+  const minimumScale = Math.min(0.22, fittedScale() || scale, scale);
+  const next = Math.max(minimumScale, Math.min(maximumScale, scale * factor));
+  if (next === scale) return;
+  const ratio = next / scale;
+  x = anchorX - (anchorX - x) * ratio;
+  y = anchorY - (anchorY - y) * ratio;
+  scale = next;
+  autoFit = false;
+  paint();
+}
+
+function panBy(dx, dy) {
+  x += dx;
+  y += dy;
+  autoFit = false;
+  paint();
+}
+
+canvas.addEventListener("pointerdown", event => {
+  if (event.button !== 0 || !event.isPrimary || pointer) return;
+  suppressClick = false;
+  if (event.shiftKey || event.target.closest("a,button,input,textarea")) return;
+  pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, dragging: false };
+  canvas.classList.add("is-pressed");
+});
+window.addEventListener("pointermove", event => {
+  if (event.pointerId !== pointer?.id) return;
+  if (!(event.buttons & 1)) {
+    endPan(event);
+    return;
+  }
+  const dx = event.clientX - pointer.x;
+  const dy = event.clientY - pointer.y;
+  if (!pointer.dragging) {
+    if (Math.hypot(dx, dy) < 4) return;
+    pointer.dragging = true;
+    suppressClick = true;
+    canvas.setPointerCapture(event.pointerId);
+    canvas.classList.add("is-dragging");
+  }
+  pointer.x = event.clientX;
+  pointer.y = event.clientY;
+  panBy(dx, dy);
+}, { passive: true });
+function endPan(event) {
+  if (!pointer || (event.type !== "blur" && event.pointerId !== pointer.id)) return;
+  const id = pointer.id;
+  pointer = null;
+  if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+  canvas.classList.remove("is-pressed", "is-dragging");
+}
+window.addEventListener("pointerup", endPan);
+window.addEventListener("pointercancel", endPan);
+window.addEventListener("blur", endPan);
+canvas.addEventListener("lostpointercapture", event => {
+  if (event.target === canvas) endPan(event);
+});
+canvas.addEventListener("click", event => {
+  if (event.detail && (suppressClick || (event.shiftKey && !window.getSelection()?.isCollapsed))) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  suppressClick = false;
+}, true);
+canvas.addEventListener("wheel", event => {
+  if (!event.deltaY) return;
+  event.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+  const delta = Math.max(-180, Math.min(180, event.deltaY * units));
+  zoomAt(Math.exp(-delta * 0.003), event.clientX - rect.left, event.clientY - rect.top);
+}, { passive: false });
+
+canvas.addEventListener("keydown", event => {
+  if (event.target !== canvas || event.metaKey || event.ctrlKey || event.altKey) return;
+  const distance = 40;
+  switch (event.key) {
+    case "ArrowLeft": panBy(distance, 0); break;
+    case "ArrowRight": panBy(-distance, 0); break;
+    case "ArrowUp": panBy(0, distance); break;
+    case "ArrowDown": panBy(0, -distance); break;
+    case "+": case "=": zoomAt(1.15, canvas.clientWidth / 2, canvas.clientHeight / 2); break;
+    case "-": zoomAt(1 / 1.15, canvas.clientWidth / 2, canvas.clientHeight / 2); break;
+    case "Home": fitMap(); break;
+    default: return;
+  }
+  event.preventDefault();
+});
+
+canvas.addEventListener("focusin", event => {
+  if (!event.target.matches("summary:focus-visible")) return;
+  const view = canvas.getBoundingClientRect();
+  const card = event.target.getBoundingClientRect();
+  const inset = 8;
+  const dx = card.left < view.left + inset ? view.left + inset - card.left
+    : Math.min(0, view.right - inset - card.right);
+  const dy = card.top < view.top + inset ? view.top + inset - card.top
+    : Math.min(0, view.bottom - inset - card.bottom);
+  if (dx || dy) panBy(dx, dy);
+});
+
+document.querySelectorAll("[data-step]").forEach(button => {
+  button.addEventListener("click", () => {
+    const step = Number(button.dataset.step);
+    if (step) zoomAt(1 + step, canvas.clientWidth / 2, canvas.clientHeight / 2);
+    else fitMap();
+  });
+});
+new ResizeObserver(() => { if (autoFit) fitMap(); }).observe(canvas);
+map.addEventListener("toggle", () => { if (autoFit) fitMap(); }, true);
+fitMap();
+</script>
+</body>
+</html>

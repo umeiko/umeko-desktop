@@ -35,7 +35,12 @@ client.task_finished('visible-long','Long task',True,True);assert len(native.sen
 native.events += ['clicked:'+native.sent[-1][0]];QTest.qWait(170);assert opened==['B','A','visible-long']
 client.task_finished('visible-long-error','Long failed task',False,True)
 assert len(native.sent)==5 and 'needs attention' in native.sent[-1][1]
-client.close();client.task_finished('closed','Ignore after shutdown',True,True);assert len(native.sent)==5
+reminders=[];client.reminderActivated.connect(reminders.append)
+client.reminders_due([{'id':'item-one','title':'Reminder title'}])
+assert native.sent[-1][1:] == ('Umeko · Reminder','Reminder title')
+native.events += ['clicked:'+native.sent[-1][0]];QTest.qWait(170)
+assert reminders == ['item-one'] and opened == ['B','A','visible-long']
+client.close();client.task_finished('closed','Ignore after shutdown',True,True);assert len(native.sent)==6
 with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ,{'UMEKO_DATA_DIR':temp}):
     backend=Controller(ROOT);events=[];backend.taskFinished.connect(lambda *args:events.append(args))
     record=backend._view;record.id='notification-fixture';record.title='Local task';record.ready=True;record.action='prompt';record.phase='running'

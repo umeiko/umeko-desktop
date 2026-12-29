@@ -48,8 +48,42 @@ class PreferencesTests(unittest.TestCase):
                 path.write_text(json.dumps({'ui': ui, 'server': {'keys': []},
                                            'agent': {'outputLimitDefaultVersion': 1}}), encoding='utf-8')
                 store = Store(Path(temp))
-                self.assertEqual(store.data['ui'], {**ui, 'sidebarCollapsed': False, 'lineSpacing': 'standard', 'sessionCacheSize': 3})
+                self.assertEqual(store.data['ui'], {**ui, 'sidebarCollapsed': False, 'lineSpacing': 'standard', 'sessionCacheSize': 3,
+                                                   'iconStyle': 'line', 'coworkSidebarView': 'feature', 'coworkCollapsed': []})
                 self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['ui']['lineSpacing'], 'standard')
+
+    def test_icon_style_defaults_switches_and_persists(self):
+        from app.controller import Controller
+
+        class AppearanceController(Controller):
+            def __init__(self, store):
+                QObject.__init__(self)
+                self.store = store
+                self._appearance_save = Mock()
+
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            store = Store(directory)
+            self.assertEqual(store.data['ui']['iconStyle'], 'line')
+            store.data['ui']['iconStyle'] = 'invalid'
+            store.save()
+            controller = AppearanceController(Store(directory))
+            self.assertEqual(controller.iconStyle, 'line')
+            changes = []
+            controller.appearanceChanged.connect(lambda: changes.append(controller.iconStyle))
+            for style in ('color', 'line'):
+                controller.setIconStyle(style)
+                controller.setIconStyle(style)
+                controller.setIconStyle('invalid')
+                self.assertEqual(controller.iconStyle, style)
+                controller.store.save()
+                self.assertEqual(Store(directory).data['ui']['iconStyle'], style)
+            self.assertEqual(changes, ['color', 'line'])
+            self.assertEqual(controller._appearance_save.start.call_count, 2)
+            # Existing saved color preference is preserved without forced migration.
+            (directory / 'settings.json').write_text(
+                json.dumps({'ui': {'iconStyle': 'color'}, 'server': {'keys': []}}), encoding='utf-8')
+            self.assertEqual(Store(directory).data['ui']['iconStyle'], 'color')
 
     def test_line_spacing_updates_immediately_and_round_trips(self):
         from app.controller import Controller

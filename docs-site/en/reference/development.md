@@ -1,11 +1,8 @@
 # Development & SDKs {#development-sdks}
 
-The user guide covers both editions; source code remains in separate repositories.
-
 | Resource | Link |
 | --- | --- |
-| Python / Qt source | [umeko-desktop](https://github.com/umeiko/umeko-desktop) |
-| C++ / Qt source and builds | [umeko-desktop-cpp](https://github.com/umeiko/umeko-desktop-cpp) |
+| Umeko Desktop source | [umeko-desktop](https://github.com/umeiko/umeko-desktop) |
 | Provider SDK | [API, authentication, model discovery and inference](https://github.com/umeiko/umeko-desktop/blob/main/provider_dev/README.md) |
 | Widget SDK | [Manifest, permissions, lifecycle and host interfaces](https://github.com/umeiko/umeko-desktop/blob/main/plugin-runtime/README.md) |
 | Widget examples | [File tree, Git viewer, terminal and more](https://github.com/umeiko/umeko-desktop/tree/main/umeko-plugins) |
@@ -16,7 +13,7 @@ The user guide covers both editions; source code remains in separate repositorie
 
 Some detailed SDK and format references are written in Chinese. This guide covers user workflows; the source references define exact interfaces.
 
-## Run the Python edition from source {#run-the-python-edition-from-source}
+## Run from source {#run-the-python-edition-from-source}
 
 Use Python 3.10+, Node.js 22.19+ and npm. Virtual environments are tied to their OS, so run the setup script on the system where you will run Umeko.
 

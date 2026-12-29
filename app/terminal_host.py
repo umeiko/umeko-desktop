@@ -9,6 +9,7 @@ import uuid
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QLocalServer
 
+from .legacy_history import is_history_only
 from .model_groups import GROUP_PROVIDER
 from .terminal_ipc import MAX_FRAME, encode, endpoint, frames
 from .terminal_transcript import TranscriptFeed
@@ -65,6 +66,8 @@ class TerminalHost(QObject):
         controller.jobDone.connect(self._index_updated)
         controller.reasoningChanged.connect(self._visible_changed)
         controller.changed.connect(self._visible_changed)
+        # A model switch notifies only the selection view, not `changed`.
+        controller.modelSelectionChanged.connect(self._visible_changed)
 
     def _accept(self):
         while self.server.hasPendingConnections():
@@ -119,6 +122,9 @@ class TerminalHost(QObject):
         try:
             for request in frames(socket):
                 try:
+                    if request.get("op") == "delete-session":
+                        self._delete_session(socket, request)
+                        continue
                     result = self._handle(socket, request)
                     self._write(socket, {"id": request.get("id"), "result": result})
                 except (ValueError, OSError, RuntimeError, KeyError, TypeError) as error:
@@ -183,13 +189,33 @@ class TerminalHost(QObject):
                     self.controller.transcriptChanged.emit()
         self._dirty(record)
 
+    def _delete_session(self, socket, request):
+        identifier = request["session"]
+        if not isinstance(identifier, str) or not identifier.strip():
+            raise ValueError("sessionId must be a non-empty string")
+        controller = self.controller
+        files = controller._session_files
+        if identifier in files.pending:
+            raise ValueError("The session already has a pending file operation")
+        saved = next((row for row in controller._sessions if row["id"] == identifier), None)
+        metadata = controller.store.data["sessionMeta"].get(identifier, {})
+        if metadata.get("pluginSession") or (saved and (is_history_only(saved) or saved.get("cowork"))):
+            raise ValueError("Only regular Umeko Pi sessions can be deleted through ACP")
+
+        def complete(error):
+            if socket in self.peers:
+                reply = {"error": error} if error is not None else {"result": {}}
+                self._write(socket, {"id": request.get("id"), **reply})
+
+        files.delete_session(identifier, complete)
+
     def _attach(self, socket, workspace, identifier, protocol):
         c = self.controller
         if identifier:
             saved = next((row for row in c._sessions if row["id"] == identifier), None)
             meta = c.store.data["sessionMeta"].get(identifier, {})
             record = c._pool.find(identifier)
-            if (not saved and (record is None or not record.terminal_owned)) or meta.get("pluginSession") or (saved and saved.get("backend") == "dsh"):
+            if (not saved and (record is None or not record.terminal_owned)) or meta.get("pluginSession") or (saved and is_history_only(saved)):
                 raise ValueError("No matching Umeko Pi session")
             if identifier in c._session_files.pending or identifier in c._session_files.deleted:
                 raise ValueError("The session is being removed")
@@ -209,6 +235,8 @@ class TerminalHost(QObject):
                 random = uuid.uuid4().int
                 record.id = str(uuid.UUID(int=(time.time_ns() // 1_000_000 << 80) | (7 << 76) | (random & ((1 << 76) - 1))))
             c._ensure_project(str(path), reopen=True)
+        self.protocol_peers.discard(socket)
+        self.tui_peers.discard(socket)
         if protocol == "acp":
             self.protocol_peers.add(socket)
         elif protocol == "tui":
@@ -253,7 +281,7 @@ class TerminalHost(QObject):
                         "status": row.get("status"), "task": str(row.get("task") or row.get("description") or row.get("prompt") or "")[:300],
                         "started": row.get("startedAt")}
                        for row in list(record.subagents.values())[-24:]],
-            "approval": {key: record.approval[key] for key in ("id", "method", "title", "detail", "options") if key in record.approval},
+            "approval": {key: record.approval[key] for key in ("id", "method", "title", "detail", "options", "acpComputerUse") if key in record.approval},
         }
 
         if include_messages:
@@ -391,7 +419,7 @@ class TerminalHost(QObject):
                 self._notice(record, "Could not start queued /compact.")
             accepted = True
         else:
-            accepted = self.controller._send(first["text"], terminal_record=record, hold=bool(first.get("hold")))
+            accepted = self.controller._send(first["text"], terminal_record=record, hold=bool(first.get("hold")), acp=bool(first.get("acp")))
         if accepted:
             queue.pop(0)
             if queue:
@@ -491,7 +519,7 @@ class TerminalHost(QObject):
             return self._attach(socket, request.get("cwd", ""), request.get("session", ""), request.get("protocol"))
         if operation == "sessions":
             return [{key: row.get(key, "") for key in ("id", "title", "workspace", "model")}
-                    for row in c._sessions if row.get("backend") != "dsh"
+                    for row in c._sessions if not is_history_only(row)
                     and not c.store.data["sessionMeta"].get(row["id"], {}).get("pluginSession")]
         if operation == "models":
             return self._models()
@@ -500,6 +528,8 @@ class TerminalHost(QObject):
         record = self.peers[socket]
         if record is None:
             raise ValueError("Attach a session first")
+        if record.id in c._session_files.pending or record.id in c._session_files.deleted:
+            raise ValueError("The session is being removed")
         if operation == "state":
             return self._state(record, include_messages=socket not in self.tui_peers)
         if operation == "transcript" and socket in self.tui_peers:
@@ -516,6 +546,11 @@ class TerminalHost(QObject):
         if operation == "answer":
             if not record.approval or record.approval["id"] != request.get("approval"):
                 raise ValueError("This request has already been answered")
+            acp_control = (record.approval.get("acpComputerUse") is True
+                           and record.approval.get("method") == "confirm"
+                           and socket in self.protocol_peers and record.acp_session)
+            if record.approval.get("desktopOnly") and not acp_control:
+                raise ValueError("Review this request in the Umeko desktop application.")
             c._write_pi({"type": "ui_response", "id": record.approval["id"], "value": request.get("value")}, record)
             record.approval = {}
             if c._view is record:
@@ -543,13 +578,13 @@ class TerminalHost(QObject):
             if record is c._view:
                 c.reasoningChanged.emit()
         elif operation in ("send", "steer", "compact"):
-            self._input(record, operation, request.get("text", ""), bool(request.get("hold")))
+            self._input(record, operation, request.get("text", ""), bool(request.get("hold")), acp=socket in self.protocol_peers)
         else:
             raise ValueError("Unknown terminal operation")
         self._dirty(record)
         return True
 
-    def _input(self, record, operation, text, hold):
+    def _input(self, record, operation, text, hold, *, acp=False):
         text = text.strip()
         if len(text) > 32_000:
             raise ValueError("Input is too large")
@@ -591,7 +626,7 @@ class TerminalHost(QObject):
                 if record.file and self.controller._request_compaction(record, text):
                     return
                 raise ValueError("No session context to compact")
-            if operation != "compact" and self.controller._send(text, terminal_record=record, hold=hold):
+            if operation != "compact" and self.controller._send(text, terminal_record=record, hold=hold, acp=acp):
                 return
             if not record.busy:
                 raise ValueError(self.controller._last_send_error or "Umeko could not start this turn")
@@ -599,7 +634,7 @@ class TerminalHost(QObject):
         if len(queue) >= 20:
             raise ValueError("The pending queue is full")
         queue.append({"id": str(time.monotonic_ns()), "text": text, "mode": operation if operation == "compact" else "followUp",
-                      "hold": hold, "autoSerial": record.auto_compaction_serial})
+                      "hold": hold, "acp": acp, "autoSerial": record.auto_compaction_serial})
 
     def close(self):
         self.flush.stop()

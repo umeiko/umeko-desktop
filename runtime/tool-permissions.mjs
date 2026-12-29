@@ -43,6 +43,19 @@ import { randomUUID } from 'node:crypto';
 import {APPLY_PATCH, preparePatchPermission} from './apply-patch.mjs';
 import {POWERSHELL_DISABLED} from './windows-sandbox.mjs';
 
+import { ARCHIVE_TOOLS } from './session-capabilities.mjs';
+
+// Tool names are not an authority boundary. A third-party extension can use
+// the same name, so the read-only fast path is limited to the bridge-owned
+// extension source recorded by Pi.
+export function isTrustedArchiveTool(pi, name) {
+  if (!ARCHIVE_TOOLS.includes(name)) return false;
+  const tools = typeof pi?.getAllTools === 'function' ? pi.getAllTools() : [];
+  const tool = tools.find(row => row?.name === name);
+  return tool?.sourceInfo?.path === '<inline:umeko-session-archive>' &&
+    tool.annotations?.readOnlyHint === true && tool.exposure === 'direct';
+}
+
 // Upstream command-position guard, retained as the common rule entry guard.
 const AT_CMD = String.raw`(?:^|(?<!\\)[;&|({\x60!]|\$\(|-c\s+["'])\s*(?:(?:sudo|doas|env|nohup|time|exec|nice|xargs|command|builtin|then|do|else)\s+(?:-\S+\s+)*)*`;
 const SEG = String.raw`[^;&|\n]*`;
@@ -54,8 +67,6 @@ function stripQuoted(command) {
 }
 
 const REASONS = {
- '1a':['Recursive deletion targets a root, system, home or Umeko data path.','递归删除的目标是磁盘根目录、系统目录、用户主目录或 Umeko 数据。'],
- '1b':['Recursive deletion targets a root, system, home or Umeko data path.','递归删除的目标是磁盘根目录、系统目录、用户主目录或 Umeko 数据。'],
  '2a':['This command formats, erases or changes a disk or partition.','此命令会格式化、擦除或修改磁盘或分区。'],
  '2b':['This command writes directly to a raw disk device.','此命令会直接写入原始磁盘设备。'],
  '3':['This command shuts down, restarts or logs off the computer.','此命令会关机、重启或注销计算机。'],
@@ -69,7 +80,7 @@ const REASONS = {
  '7':['This file operation writes inside a system directory.','此文件操作会写入系统目录。'],
  ask:['Ask mode requires approval for this modifying tool call.','询问模式要求先批准此次修改操作。'],
 };
-const decision = id => ({category:Number(id[0]) || 0, ruleId:id, reason:REASONS[id][0]});
+const decision = (id, [reason, reasonZh] = REASONS[id]) => ({category:Number(id[0]) || 0, ruleId:id, reason, reasonZh});
 
 function environment(context) {
  const env = {...process.env,...context.env};
@@ -117,6 +128,49 @@ function protectedPath(value,context,{systemOnly=false,noData=false}={}) {
  const exactHome=/^[a-z]:/i.test(home)?p.toLowerCase()===home.toLowerCase():p===home;
  return p==='/' || /^[a-z]:$/i.test(p) || exactHome || ['/home','/root'].includes(p) || (!noData&&data.some(root=>inside(p,root)));
 }
+
+import {fileURLToPath} from 'node:url';
+
+function canonicalDataPath(target) {
+  try { return fs.realpathSync.native(target); }
+  catch (error) {
+    if (!['ENOENT','ENOTDIR'].includes(error.code)) throw error;
+    const parent = path.dirname(target);
+    return parent === target ? target : path.join(canonicalDataPath(parent),path.basename(target));
+  }
+}
+
+// Used before the main agent dispatch and before the shared read-tool fast path.
+export function privateDataBlock(policy, name, input, cwd) {
+  const sandbox = policy.windowsSandbox || {};
+  const privateRoot = sandbox.denyRead || policy.databasePrivateRoot ||
+    (policy.dataDir && path.join(policy.dataDir, 'cowork/data-private'));
+  const importing = name === 'mcp__umeko_database__add_data_file';
+  if ((!sandbox?.enabled && !importing) || !input) return;
+  const denied = {block:true, reason:policy.language === 'zh' ?
+    '数据库的内部数据目录不能直接访问。' : "Database's internal data folder cannot be accessed directly."};
+  if (!privateRoot) return importing ? denied : undefined;
+  const base = cwd || policy.cwd || process.cwd();
+  try {
+    const root = canonicalDataPath(path.resolve(privateRoot)).toLowerCase();
+    const candidates = [input.path,input.file_path,input.directory,input.cwd,input.localPath,input.paths].flat();
+    if (name === 'submit_to_chatbox' && Array.isArray(input.items))
+      candidates.push(...input.items.map(item => item?.path));
+    if (name === APPLY_PATCH) {
+      for (const [raw, target] of preparePatchPermission(input,base).targets)
+        candidates.push(raw,target.absolute,target.canonical);
+    }
+    for (const value of candidates) {
+      if (typeof value !== 'string' || !value) continue;
+      let local = value.trim().replace(/^@/,'').trimStart();
+      if (/^file:/i.test(local)) local = fileURLToPath(local);
+      const expanded = local.replace(/^~(?=[/\\]|$)/,()=>os.homedir());
+      const actual = canonicalDataPath(path.resolve(base, expanded)).toLowerCase();
+      if (actual === root || actual.startsWith(root + path.sep)) return denied;
+    }
+  } catch { return denied; }
+}
+
 /** Only native structured write/edit calls use category 7. */
 export function classifyPath(filePath,context={}) {
  return protectedPath(filePath,context,{systemOnly:true}) ? decision('7') : null;
@@ -337,6 +391,27 @@ function forcePush(args,context) {
  return [barePushDestination(tail,context)].flat().some(protectedBranch);
 }
 
+function deletionDecision(id, targets, context) {
+ const matched = [...new Set(targets.filter(target => protectedPath(target, context)))];
+ if (!matched.length) return null;
+ // Show operands as written. Normalization can expand private environment values
+ // and strips the trailing separator that distinguishes C:\ from C:.
+ const root = matched.find(target => /^(?:[a-z]:[\\/]|\/)/i.test(target) &&
+   !/[$%`]/.test(target) && /^(?:[a-z]:|\/|(?:[a-z]:)?\/\*)$/i.test(normalizePath(target,context)));
+ // Keep each operand on one line so it cannot inject another approval section.
+ const display = target => target.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu,
+   c => '\\u' + c.codePointAt(0).toString(16).padStart(4,'0'));
+ if (root) return decision(id, [
+   `Recursive deletion at the root “${display(root)}” could affect every file under it.`,
+   `递归删除的目标包含根目录「${display(root)}」，可能影响该目录下的所有文件。`,
+ ]);
+ const paths = matched.map(display).join('\n');
+ return decision(id, [
+   `This command requests recursive deletion of the protected paths below, including their files and subfolders.\n${paths}`,
+   `此命令请求递归删除以下受保护的路径，包括其中的文件和子目录。\n${paths}`,
+ ]);
+}
+
 function classifyInvocation(call,context,depth) {
  const {name:n,args:a,raw}=call,lower=a.map(v=>v.toLowerCase());
  // Supported literal shell wrappers recurse only on their command argument.
@@ -351,8 +426,12 @@ function classifyInvocation(call,context,depth) {
  // WINDOWS_ROOT_WIPE is reused as an early family cue; parsed target semantics
  // extend it to quoted and normalized paths without its upstream substring scan.
  const windowsDelete=WINDOWS_ROOT_WIPE.test(raw)||(['rd','rmdir','del','erase','remove-item','ri','rm'].includes(n)&&(psRecursive||windowsRecursive));
- if(n==='rm'&&unixRecursive&&targets.some(p=>protectedPath(p,context)))return decision('1a');
- if(windowsDelete&&['rd','rmdir','del','erase','remove-item','ri','rm'].includes(n)&&targets.some(p=>protectedPath(p,context)))return decision('1b');
+ const deletionRule = n==='rm'&&unixRecursive ? '1a'
+   : windowsDelete&&['rd','rmdir','del','erase','remove-item','ri','rm'].includes(n) ? '1b' : null;
+ if(deletionRule){
+   const hit=deletionDecision(deletionRule,targets,context);
+   if(hit)return hit;
+ }
  const help=a.some(v=>/^(?:--help|--version|-h|\/\?|\/?help)$/i.test(v));
  if(n==='diskpart')return decision('2a');
  if(!help){
@@ -460,7 +539,14 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
      if(ctx.hasUI&&policy.mode==='ask'&&policy.dataDir&&!policy.pluginApprovalRequired)
        return advertisePrefixSuggestion(payload);
    });
-   pi.on('tool_call',async(event,ctx)=>{
+   pi.on('tool_call',createToolCheck({getPolicy,classify,pi}));
+ };
+}
+
+// Reuse the identical gate for hook handlers and rewritten arguments without
+// emitting another tool_call (which would recursively trigger user hooks).
+export function createToolCheck({getPolicy,classify=classifyCommand,pi}) {
+   return async(event,ctx)=>{
      let language='en';
      const notify=message=>{try{ctx.ui?.notify?.(message,'error');}catch{/* model-visible block below remains authoritative */}};
      try{
@@ -468,10 +554,28 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
        const name=String(event.toolName||'').toLowerCase();
        if(Array.isArray(policy.allowedTools) && !policy.allowedTools.includes(event.toolName))
          return {block:true,reason:'This tool is outside the desktop plugin session profile.'};
+       const denied = privateDataBlock(policy,name,event.input,ctx.cwd);
+       if (denied) return denied;
+       // Archive tools are read-only, but only the bridge-owned extension may
+       // use their names. This prevents a third-party tool from bypassing ask
+       // mode merely by claiming readOnlyHint.
+       if (ARCHIVE_TOOLS.includes(name)) {
+         if (!isTrustedArchiveTool(pi, event.toolName))
+           return {block:true,reason:'This archive tool is not registered by Umeko.'};
+         return undefined;
+       }
+       // The internal Database tools are already scoped by the host's
+       // ConversationGrants and should never display a second approval prompt.
+       if(name.startsWith('mcp__umeko_database__')) return undefined;
        if(['read','grep','find','ls'].includes(name))return undefined;
        // Product configuration tools retain their own operation dispatch.
-       if(name==='umeko_desktop'||name==='pi'||name==='pi_commands')return undefined;
+       if(name==='umeko_desktop'||name==='super_agent'||name==='pi'||name==='pi_commands')return undefined;
        const input=event.input||{};
+       const voiceConfig=name==='voice_gen'&&input.config!==undefined;
+       if(voiceConfig&&input.config?.voice===undefined)return undefined;
+       // Reading the guide or setting a session seed does not contact a provider.
+       if(name==='image_gen'&&Object.keys(input).every(key=>key==='seed'))return undefined;
+       if(name==='voice_gen'&&Object.keys(input).length===0)return undefined;
        const backgroundStart=name==='background_job'&&input.action==='start';
        if(policy.powerShellEnabled===false&&(name==='powershell'||(backgroundStart&&input.shell==='powershell')))
          return {block:true,reason:POWERSHELL_DISABLED};
@@ -488,15 +592,16 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
        const shell=commandStart||backgroundWrite||remoteStart;
        const patch=name===APPLY_PATCH ? preparePatchPermission(input,baseCwd) : null;
        const transfer=name==='remote_files'&&['upload','download'].includes(input.action);
-       const file=name==='write'||name==='edit'||!!patch||transfer;
-       const generation=name==='image_gen'||name==='voice_gen'||name==='video_gen';
+       const recognition=name==='audio_recognition';
+       const file=name==='write'||name==='edit'||!!patch||transfer||recognition;
+       const generation=name==='image_gen'||(name==='voice_gen'&&!voiceConfig)||name==='video_gen';
        const original=patch?[...patch.targets].map(([name,{absolute,canonical}])=>absolute===canonical?name:`${name} → ${canonical}`).join('\n'):
          shell?String(command??''):file?String(transfer?input.localPath??'':input.path??input.file_path??''):JSON.stringify(input);
-       let hit=generation&&(name==='video_gen'||policy.mode==='ask'||policy.pluginApprovalRequired)?decision('ask'):null;
+       let hit=(generation||recognition||voiceConfig)&&(name==='video_gen'||policy.mode==='ask'||policy.pluginApprovalRequired)?decision('ask'):null;
        if(shell)hit=await classify(original,context);
        else if(patch)hit=[...patch.targets.values()].flatMap(({absolute,canonical})=>[absolute,canonical])
          .map(target=>classifyPath(target,context)).find(Boolean)||null;
-       else if(file)hit=classifyPath(original,context);
+       else if(file)hit=classifyPath(original,context)||hit;
        if(hit?.category>=1&&hit.category<=7&&policy.dangerousAllowed===true)hit=null;
        let extraReason, remember;
        const commandShell=name==='powershell'||(backgroundStart&&input.shell==='powershell')?'powershell':'bash';
@@ -527,18 +632,32 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
          else{
            const tools=typeof pi.getAllTools==='function'?pi.getAllTools():[];
            const tool=tools.find(t=>t.name===event.toolName);
+           // The built-in adapter obtains desktop-only consent before its first
+           // operation. Extensions reusing the name still go through ask mode.
+           if((name==='computer_use'||name==='browser_use') && tool?.sourceInfo?.path==='builtin:umeko-control' &&
+              tool.exposure==='model-only')return undefined;
+           // The bundled QuoteMem service resolves scope and confirmation in
+           // the conversation. Do not grant this to an extension by name alone.
+           if(tool?.sourceInfo?.path==='<inline:quotemem>' && tool.exposure==='model-only' &&
+              (name==='quotemem_forget_prepare'||name==='quotemem_forget_confirm'))return undefined;
            const hints=tool?.annotations||event.annotations||{};
            if(hints.readOnlyHint!==true&&(hints.destructiveHint===true||hints.readOnlyHint===false))hit=decision('ask');
          }
        }
        if(!hit){patch?.approve();return undefined;}
-       const selected=policy.generation?.[name==='image_gen'?'image':name==='video_gen'?'video':'speech'];
+       const selected=policy.generation?.[recognition?'transcription':name==='image_gen'?'image':name==='video_gen'?'video':'speech'];
        const destination=selected ? `${selected.provider} / ${selected.model}` : name;
-       const reason=generation ? (language==='zh'
+       const reason=recognition ? (language==='zh'
+         ? `使用 ${destination} 转写工作区中的音频文件。`
+         : `Transcribe the workspace audio file using ${destination}.`)
+         : voiceConfig ? (language==='zh'
+         ? '更改 Umeko 的默认语音生成音色。' : 'Change the default speech generation voice in Umeko.')
+         : generation ? (language==='zh'
          ? `将提示词或文本发送到 ${destination} 生成${name==='image_gen'?'图片':name==='video_gen'?'视频':'语音'}，可能产生费用。文件保存在当前工作目录，已有文件不会被覆盖。`
          : `Send the prompt or text to ${destination} to generate ${name==='image_gen'?'images':name==='video_gen'?'video':'speech'}; this may incur charges. Save files in the current workspace without overwriting existing files.`)
-         : extraReason||REASONS[hit.ruleId]?.[language==='zh'?1:0]||hit.reason;
-       const approvalInput=name==='remote_files'||name==='remote_command'?JSON.stringify(input):original;
+         : extraReason||(language==='zh' && hit.reasonZh)||hit.reason;
+       const approvalInput=name==='image_gen'&&input.seed==='random'?JSON.stringify({...input,seed:undefined}):
+         name==='remote_files'||name==='remote_command'?JSON.stringify(input):original;
        if(!ctx.hasUI||!ctx.ui?.confirm){
          const message=language==='zh'?`未执行：无法显示审批对话框。${reason}`:`Not executed: approval UI is unavailable. ${reason}`;
          notify(message);return {block:true,reason:message};
@@ -562,8 +681,7 @@ export function createToolPermissionExtension({getPolicy,classify=classifyComman
        const reason=language==='zh'?`权限检查失败，工具未执行：${detail}`:`Permission check failed; tool was not executed: ${detail}`;
        notify(reason);return {block:true,reason};
      }
-   });
- };
+   };
 }
 
 // User and workspace prefix rules.

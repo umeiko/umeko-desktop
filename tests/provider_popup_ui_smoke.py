@@ -74,6 +74,25 @@ try:
     assert popup.property('modal')
     assert find('providerEditor').parentItem() != find('apiProviderAccounts').parentItem()
     assert window.grabWindow().save(str(out/'provider-popup-add-en.png'))
+    context = find('providerContext_0_input')
+    vision = find('providerVision_0_checkbox')
+    restore_context = find('providerContext_0_reset')
+    restore_vision = find('providerVision_0_reset')
+    assert not restore_context.isVisible() and not restore_vision.isVisible()
+    edit('providerModelId_0', 'kimi-k3')
+    assert context.property('text') == '1048576' and vision.property('checked')
+    click('providerVision_0_checkbox')
+    assert restore_vision.isVisible() and not restore_context.isVisible()
+    edit('providerContext_0_input', '256K')
+    QMetaObject.invokeMethod(context, 'textEdited')
+    assert restore_context.isVisible()
+    edit('providerModelId_0', 'gpt-4o')
+    assert context.property('text') == '256K' and not vision.property('checked')
+    click('providerContext_0_reset')
+    assert context.property('text') == '128000' and not restore_context.isVisible()
+    assert restore_vision.isVisible() and not vision.property('checked')
+    click('providerVision_0_reset')
+    assert vision.property('checked') and not restore_vision.isVisible()
     click('saveProviderButton'); QTest.qWait(100)
     assert popup.property('visible'), 'Invalid provider dismissed the editor'
     for name, value in {'providerName':'Popup fixture', 'providerUrl':'http://127.0.0.1:1/v1',
@@ -96,7 +115,13 @@ try:
     assert backend.store.data['providers'][0]['key'] == 'fixture-only-key'
     click('addProviderButton')
     wait(lambda: popup.property('visible'), 'second modal did not open')
-    window.resize(980, 640); backend.setFontScale(2); QTest.qWait(300)
+    window.resize(980, 640); QTest.qWait(120)
+    click('addProviderModelButton')
+    scroll = find('providerFormScroll')
+    new_field = find('providerModelId_1')
+    wait(lambda: new_field.hasActiveFocus() and 0 <= new_field.mapToItem(scroll, QPointF()).y()
+         <= scroll.height() - new_field.height(), 'new model field is outside the visible form')
+    backend.setFontScale(2); QTest.qWait(300)
     save = find('saveProviderButton')
     point = save.mapToScene(save.boundingRect().center())
     assert 0 <= point.x() <= window.width() and 0 <= point.y() <= window.height()
@@ -107,6 +132,8 @@ try:
     assert window.property('page') == 'settings', 'Closing the modal also left Settings'
     assert not find('settingsPage').property('editingProvider')
     backend.setFontScale(1); window.resize(1180, 820)
+    window.setProperty('page', 'chat')
+    wait(lambda: find('sidebar').width() == backend.sidebarWidth, 'return to chat sidebar')
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0)); port = probe.getsockname()[1]
     assert backend.saveServer(port, True, True, False)
@@ -115,7 +142,6 @@ try:
     assert backend.serverRunning and find('apiProxySidebarStatus').isVisible()
     backend.toggleServer(); QTest.qWait(100)
     assert not find('apiProxySidebarStatus').isVisible()
-    window.setProperty('page', 'chat')
     menus = find('sidebarMenus')
     for scale in (0.5, 1, 2):
         backend.setFontScale(scale)

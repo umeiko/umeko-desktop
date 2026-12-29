@@ -1,7 +1,6 @@
 """Optional CodeArts distribution uses the generic host ZIP lifecycle offline."""
 from __future__ import annotations
 
-import copy
 import importlib
 import json
 import os
@@ -41,25 +40,18 @@ class Host(QObject):
         self.restarts += 1
 
 
-class FakeSecrets:
-    """Private fake vault, so Linux CI never accesses a user's OS keyring."""
+def memory_protector():
+    """Exercise ProtectedSecrets with a private memory-only credential backend."""
     values = {}
 
-    def __init__(self, path):
-        self.path = Path(path)
+    def protect(value, decrypt=False, account=""):
+        if decrypt:
+            return values[value]
+        key = "fixture:" + account
+        values[key] = value
+        return key
 
-    def _read(self):
-        return copy.deepcopy(self.values.get(self.path, {}))
-
-    def get(self, name, default=None):
-        return self._read().get(name, default)
-
-    def set(self, name, value):
-        self.values.setdefault(self.path, {})[name] = copy.deepcopy(value)
-
-    def clear(self, keep_credentials=False):
-        credentials = self.get("credentials") if keep_credentials else None
-        self.values[self.path] = {"credentials": credentials} if credentials else {}
+    return protect
 
 
 class FakeLegacy:
@@ -136,7 +128,7 @@ class CodeartsDistributionTests(unittest.TestCase):
             try:
                 with patch.dict(os.environ, {"CODEARTS_CLI_AK": "", "CODEARTS_CLI_SK": "",
                                              "TEMP": str(work), "TMP": str(work)}), \
-                     patch("app.provider_plugins.ProtectedSecrets", FakeSecrets), \
+                     patch("app.provider_plugins.protect", side_effect=memory_protector()), \
                      patch("app.provider_plugins.QStandardPaths.writableLocation", return_value=str(downloads)), \
                      patch.object(QDesktopServices, "openUrl", side_effect=AssertionError("Unexpected browser")), \
                      patch("subprocess.Popen", side_effect=AssertionError("Unexpected external CLI")), \
@@ -183,7 +175,6 @@ class CodeartsDistributionTests(unittest.TestCase):
                     manager.close()
                 for guard in reversed(guards):
                     guard.stop()
-                FakeSecrets.values.clear()
 
 
 if __name__ == "__main__":

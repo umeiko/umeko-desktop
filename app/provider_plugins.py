@@ -1,20 +1,28 @@
 """Local, opt-in Provider packages. The host knows no provider login protocol."""
 from __future__ import annotations
 
+from .local_generation_assets import ASR, IMAGE_CAPABILITIES, TTS, ManagedGeneration, ManagedProviderSecrets, missing_capability
+from . import qwen_bangdream as bangdream
+from .multimodal_settings import IRODORI_TTS, QWEN_BASE, QWEN_TTS, default_speech_voice
+from .voice_models import QWEN_DEFAULT_VOICE, qwen_engine
+
 import copy
 import hashlib
 import importlib
+import inspect
 import json
 import shutil
 import sys
 import threading
+import time
 import types
 import uuid
 from urllib.parse import quote, quote_plus, unquote
 from contextlib import contextmanager
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot, QStandardPaths
+from PySide6.QtCore import (QAbstractListModel, QModelIndex, QObject, Property, QSortFilterProxyModel,
+                            QStandardPaths, Qt, QUrl, Signal, Slot)
 from PySide6.QtGui import QDesktopServices
 
 from umeko_provider_sdk import Provider, ProviderContext, ProviderError, request_scope
@@ -24,49 +32,189 @@ from .model_capabilities import normalize_model
 from .model_reasoning import normalize_reasoning
 from .reasoning_detection import metadata_levels
 from .model_context import provider_context_window
-from .multimodal_settings import clear_selections, is_generation_plugin, model_ids, provider_models, repair_correction_selection
+from .multimodal_settings import (
+    clear_selections, image_prompt_instructions, is_embedding_plugin, is_generation_plugin, model_ids, preserve_legacy_speech_voice, provider_models, repair_correction_selection,
+    repair_edited_voice, update_speech_voices, validate_image_prompt_instructions,
+)
 from .storage import protect
-from .bundled_providers import BundledProviders
+from .bundled_providers import BundledProviders, _version
 
 
 class ProtectedSecrets:
     def __init__(self, path):
         self.path = Path(path)
         self.lock = threading.RLock()
-        self.account = "provider:" + hashlib.sha256(str(self.path.resolve()).encode()).hexdigest()
+        self.account = ("plugin:" + self.path.name if sys.platform == "darwin" else
+                        "provider:" + hashlib.sha256(str(self.path.resolve()).encode()).hexdigest())
+        self._cache = None
+        self._stamp = None
+        self._redactions = {}
+
+    def _file_stamp(self):
+        try:
+            stat = self.path.stat()
+        except FileNotFoundError:
+            return None
+        return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+    def needs_unlock(self):
+        if sys.platform != "darwin":
+            return False
+        stamp = self._file_stamp()
+        return stamp is not None and (self._cache is None or self._stamp != stamp)
 
     def _read(self):
-        return json.loads(protect(self.path.read_text(encoding="utf-8"), True)) if self.path.exists() else {}
+        stamp = self._file_stamp()
+        if self._cache is None or stamp != self._stamp:
+            token = self.path.read_text(encoding="utf-8") if stamp else ""
+            data = json.loads(protect(token, True, account=self.account)) if stamp else {}
+            if not isinstance(data, dict):
+                raise ValueError("无效的供应商凭据")
+            if sys.platform == "darwin" and token.startswith("keyring:"):
+                try:
+                    self._write(data, migrating=stamp)
+                    return self._cache
+                except (OSError, RuntimeError, ValueError):
+                    # The old file still works. Retry migration next launch.
+                    pass
+            self._cache = data
+            self._stamp = stamp
+            self._redactions.clear()
+        return self._cache
 
     def get(self, name, default=None):
         with self.lock: return copy.deepcopy(self._read().get(name, default))
 
     def set(self, name, value):
         with self.lock:
-            data = self._read()
+            data = dict(self._read())
             data[name] = value
-            self._write(data)
+            if data != self._cache:
+                self._write(data)
 
     def delete(self, name):
         with self.lock:
-            data = self._read()
+            data = dict(self._read())
             data.pop(name, None)
-            self._write(data)
+            if data != self._cache:
+                self._write(data)
 
     def clear(self, keep_credentials=False):
         with self.lock:
             credentials = self._read().get("credentials") if keep_credentials else None
             self._write({"credentials": credentials} if credentials else {})
 
-    def _write(self, data):
+    def _write(self, data, *, migrating=None):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.path.with_suffix(".tmp")
-        temp.write_text(protect(json.dumps(data, ensure_ascii=False), account=self.account), encoding="utf-8")
+        # The system keyring may already have the new value if the final write
+        # fails. Do not serve the old value from memory after a write attempt.
+        self._cache = None
+        self._redactions.clear()
+        plain = json.dumps(data, ensure_ascii=False)
+        protected = protect(plain, account=self.account)
+        if migrating and self._file_stamp() != migrating:
+            # An edit made while waiting for the macOS prompt takes precedence.
+            raise OSError("凭据已更新")
+        temp.write_text(protected, encoding="utf-8")
         temp.replace(self.path)
+        self._cache = json.loads(plain)
+        self._stamp = self._file_stamp()
+
+    @staticmethod
+    def variants(value):
+        if isinstance(value, dict):
+            value = value.values()
+        elif isinstance(value, str):
+            return {value, quote(value, safe=""), quote_plus(value)} if len(value) >= 3 else set()
+        elif not isinstance(value, list):
+            return set()
+        return {variant for item in value for variant in ProtectedSecrets.variants(item)}
+
+    def redactions(self, public_fields):
+        with self.lock:
+            values = self._read()
+            if public_fields not in self._redactions:
+                protected = {key: value for key, value in values.items() if key != "credentials"}
+                credentials = values.get("credentials", {})
+                protected["credentials"] = ({k: v for k, v in credentials.items() if k not in public_fields}
+                                            if isinstance(credentials, dict) else credentials)
+                self._redactions[public_fields] = frozenset(self.variants(protected))
+            return self._redactions[public_fields]
+
+
+class ProviderAccountModel(QAbstractListModel):
+    AccountRole = Qt.UserRole + 1
+    SearchRole = Qt.UserRole + 2
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.rows = []
+        self.indices = {}
+
+    def roleNames(self):
+        return {self.AccountRole: b"account", self.SearchRole: b"searchText"}
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def data(self, index, role):
+        if not index.isValid() or not 0 <= index.row() < len(self.rows):
+            return None
+        row = self.rows[index.row()]
+        if role == self.AccountRole:
+            return row
+        if role == self.SearchRole:
+            return " ".join(row[key] for key in ("name", "pluginId", "accountLabel"))
+        return None
+
+    def sync(self, rows):
+        identifiers = {row["id"] for row in rows}
+        for index in range(len(self.rows) - 1, -1, -1):
+            if self.rows[index]["id"] not in identifiers:
+                self.beginRemoveRows(QModelIndex(), index, index)
+                self.rows.pop(index)
+                self.endRemoveRows()
+        indices = {row["id"]: index for index, row in enumerate(self.rows)}
+        # Account creation appends and deletion preserves order. Reset only if
+        # an external settings load actually reorders the existing accounts.
+        if list(indices) != [row["id"] for row in rows if row["id"] in indices]:
+            self.beginResetModel()
+            self.rows = list(rows)
+            self.endResetModel()
+        else:
+            for index, row in enumerate(rows):
+                if index >= len(self.rows) or self.rows[index]["id"] != row["id"]:
+                    self.beginInsertRows(QModelIndex(), index, index)
+                    self.rows.insert(index, row)
+                    self.endInsertRows()
+                else:
+                    self._update(index, row)
+        self.indices = {row["id"]: index for index, row in enumerate(self.rows)}
+
+    def update_activity(self, provider_id, activity):
+        index = self.indices.get(provider_id)
+        if index is not None:
+            self._update(index, {**self.rows[index], **activity})
+
+    def _update(self, index, row):
+        previous = self.rows[index]
+        if row == previous:
+            return
+        roles = [self.AccountRole]
+        if any(row[key] != previous[key] for key in ("name", "pluginId", "accountLabel")):
+            roles.append(self.SearchRole)
+        self.rows[index] = row
+        changed = self.index(index, 0)
+        self.dataChanged.emit(changed, changed, roles)
 
 
 class ProviderPlugins(QObject):
     changed = Signal()
+    packageActivityChanged = Signal()
+    _leaseActivityChanged = Signal()
+    accountActivityChanged = Signal(str)
+    accountDetailsChanged = Signal(str)
     finished = Signal(str, object)
     progress = Signal(str, object, object)
     refreshReady = Signal(str)
@@ -75,21 +223,61 @@ class ProviderPlugins(QObject):
     def __init__(self, controller):
         super().__init__(controller)
         self.c = controller
+        assets = getattr(controller, 'localCapabilities', None)
+        self._managed_generation = ManagedGeneration(assets) if assets is not None else None
         self.root = controller.store.directory / "provider-plugins"
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.clients, self.leases, self.busy, self.status = {}, {}, set(), {}
+        self._paused_local = set()
+        # A pause is a management transaction lease.  Keep ownership separate
+        # from the compatibility set above so old callers can still inspect it.
+        self._pause_owners = {}
+        self._legacy_pause_owner = object()
+        self._stopping_local = set()
+        self._metadata_lock = threading.Lock()
+        self._manifest_cache, self._secret_stores = {}, {}
+        self._client_locks = {}
+        self._chat_accounts = ProviderAccountModel(self)
+        self._filtered_accounts = QSortFilterProxyModel(self)
+        self._filtered_accounts.setSourceModel(self._chat_accounts)
+        self._filtered_accounts.setFilterCaseSensitivity(Qt.CaseInsensitive)
+        self._filtered_accounts.setFilterRole(ProviderAccountModel.SearchRole)
         self._import_error = {}
         self._client_tokens, self._pending_refresh = {}, {}
+        self._client_plugins = {}
         self._login_cancels = {}
         self.closed = False
         self.finished.connect(self._finished)
         self.progress.connect(self._progress)
         self.refreshReady.connect(self._drain_refresh)
+        self._leaseActivityChanged.connect(self.packageActivityChanged, Qt.QueuedConnection)
         self.loginProgress.connect(self._login_progress)
         self.c.changed.connect(self._drain_pending_refresh)
         self.bundled = BundledProviders(self)
         self.bundle_errors = self.bundled.sync()
+        self._recover_speech_catalogs()
+        preserve_legacy_speech_voice(self.c.store.data)
+        self._distinguish_accounts()
+        self._sync_chat_accounts()
+        self.changed.connect(self._sync_chat_accounts)
+        self.changed.connect(self.packageActivityChanged)
+
+    def _recover_speech_catalogs(self):
+        """Fill catalogs for accounts imported before speechVoices was stored."""
+        catalogs = {}
+        for record in self.c.store.data['providers']:
+            if record.get('api') != 'plugin' or 'speech' not in record.get('generationCapabilities', []) or record.get('speechVoices'):
+                continue
+            key = record.get('pluginId'), record.get('pluginVersion')
+            if key not in catalogs:
+                try:
+                    _, (manifest, _, _) = self._package(record)
+                    catalogs[key] = manifest.get('speechVoices')
+                except (ValueError, OSError, RuntimeError):
+                    catalogs[key] = None
+            if catalogs[key]:
+                record['speechVoices'] = copy.deepcopy(catalogs[key])
 
     @Property("QVariantList", notify=changed)
     def availableBundles(self):
@@ -124,6 +312,16 @@ class ProviderPlugins(QObject):
         path = self._package_path(record)
         return path, validate_folder(path)
 
+    def _manifest(self, record):
+        path = self._package_path(record)
+        with self._metadata_lock:
+            manifest = self._manifest_cache.get(path)
+        if manifest is None:
+            _, (manifest, _, _) = self._package(record)
+            with self._metadata_lock:
+                self._manifest_cache[path] = manifest
+        return manifest
+
     def require_package(self, plugin_id, version):
         message = ("参数 plugin 需要已安装的插件包 ID（package ID），不能使用供应商/账号 ID 或 ZIP 文件名；"
                    "参数 version 需要该包的已安装版本。请通过 plugins.list 查看 packages[].id 和 packages[].version；"
@@ -143,23 +341,124 @@ class ProviderPlugins(QObject):
     def importError(self):
         return self._import_error
 
+    def _voice_cloning_uses(self, provider_id, owner=None):
+        cloning = (self.c._voice_cloning if hasattr(self.c, '_voice_cloning') else getattr(self.c, 'voiceCloning', None))
+        if not cloning:
+            return False
+        return cloning.occupies(asset_id=provider_id, owner=owner)
+
+    def _account_in_use(self, provider_id, owner=None):
+        paused = provider_id in self._paused_local
+        owned_pause = paused and owner is not None and self._pause_owners.get(provider_id) == owner
+        return (provider_id in self.busy or (paused and not owned_pause) or provider_id in self._stopping_local
+                or self.leases.get(provider_id, 0) or self._voice_cloning_uses(provider_id, owner)
+                or self.c._models_busy(provider_id))
+
+    def local_activity(self, identifier):
+        if identifier in self._stopping_local or identifier in self._paused_local:
+            return 'stopping'
+        if identifier in self.busy:
+            return 'managing'
+        if self.leases.get(identifier):
+            return 'running'
+        return 'loaded' if identifier in self.clients else ''
+
+    def interrupt_local(self, identifiers):
+        with self.lock:
+            for identifier in identifiers:
+                state = self.local_activity(identifier)
+                if state not in ('running', 'loaded'):
+                    continue
+                self._stopping_local.add(identifier)
+                if state == 'loaded':
+                    try:
+                        threading.Thread(target=self._finish_stop, args=(identifier,), daemon=True).start()
+                    except RuntimeError:
+                        self._stopping_local.discard(identifier)
+                        self.c.toast.emit("释放本地能力失败，请稍后重试")
+                elif client := self.clients.get(identifier):
+                    client.context.cancelled.set()
+        self.packageActivityChanged.emit()
+
+    def _finish_stop(self, identifier):
+        with self.lock:
+            client = self._detach_client(identifier, preserve_refresh=True)
+        try:
+            if client is not None:
+                client.close()
+        except Exception:
+            self.c.toast.emit("释放本地能力失败，请稍后重试")
+        finally:
+            with self.lock:
+                self._stopping_local.discard(identifier)
+            self._leaseActivityChanged.emit()
+            self.refreshReady.emit(identifier)
+
+    def pause_local(self, identifiers, owner=None):
+        identifiers = tuple(identifiers)
+        if owner is None:
+            owner = self._legacy_pause_owner
+        with self.lock:
+            if any(self._account_in_use(key, owner=owner) for key in identifiers):
+                raise ProviderError("此能力正在使用，请等待调用结束。")
+            for key in identifiers:
+                previous = self._pause_owners.get(key)
+                if previous is not None and previous != owner:
+                    raise ProviderError("本地能力正在停用，请稍后重试")
+            for key in identifiers:
+                self._paused_local.add(key)
+                self._pause_owners[key] = owner
+        self.packageActivityChanged.emit()
+        return owner
+
+    def close_paused_clients(self, identifiers):
+        for identifier in identifiers:
+            with self.lock:
+                if identifier not in self._paused_local:
+                    raise ProviderError("本地能力未停用")
+                client = self._detach_client(identifier, preserve_refresh=True)
+            if client is not None:
+                client.close()
+
+    def resume_local(self, identifiers, owner=None):
+        if owner is None:
+            owner = self._legacy_pause_owner
+        with self.lock:
+            for key in identifiers:
+                if self._pause_owners.get(key) == owner:
+                    self._paused_local.discard(key)
+                    self._pause_owners.pop(key, None)
+        self.packageActivityChanged.emit()
+        for key in identifiers:
+            self._drain_refresh(key)
+
+    @Property('QStringList', notify=packageActivityChanged)
+    def busyPackages(self):
+        with self.lock:
+            return sorted({f"{p['pluginId']}/{p['pluginVersion']}" for p in self.c.store.data["providers"]
+                           if p["api"] == "plugin" and self._account_in_use(p["id"])})
+
     @Property("QVariantList", notify=changed)
     def packages(self):
         rows = []
+        accounts_by_package = {}
+        for account in self.c.store.data["providers"]:
+            if account.get("api") == "plugin":
+                key = account.get("pluginId"), account.get("pluginVersion")
+                accounts_by_package.setdefault(key, []).append(account)
         for path in sorted((self.root / "packages").glob("*/*")):
             if not path.is_dir() or path.is_symlink() or path.parent.is_symlink(): continue
             record = {"pluginId": path.parent.name, "pluginVersion": path.name}
             try: self._package_path(record)
             except ProviderError: continue
-            accounts = self._accounts(path.parent.name, path.name)
+            accounts = accounts_by_package.get((path.parent.name, path.name), ())
             row = {"id": path.parent.name, "version": path.name, "name": path.parent.name,
                    "description": "", "accountCount": len(accounts), "valid": False,
                    "generationCapabilities": list(dict.fromkeys(
                        kind for account in accounts for kind in account.get("generationCapabilities", []))),
-                   "busy": any(p["id"] in self.busy or self.leases.get(p["id"], 0)
-                               or self.c._models_busy(p["id"]) for p in accounts)}
+                   "busy": any(self._account_in_use(p["id"]) for p in accounts)}
             try:
-                manifest, _, _ = validate_folder(path)
+                manifest = self._manifest(record)
                 row.update(name=manifest["name"], description=manifest["description"], valid=True,
                            generationCapabilities=manifest["generationCapabilities"])
             except (OSError, ValueError, RuntimeError): pass
@@ -167,34 +466,60 @@ class ProviderPlugins(QObject):
         return rows
 
     @staticmethod
-    def _new_account(manifest):
+    def _available_account_name(name, taken):
+        suffix = 2
+        candidate = name
+        while candidate.casefold() in taken:
+            candidate = f"{name} · {suffix}"
+            suffix += 1
+        return candidate
+
+    def _distinguish_accounts(self):
+        names = {}
+        for record in self.c.store.data["providers"]:
+            if record["api"] == "plugin":
+                taken = names.setdefault(record.get("pluginId"), set())
+                record["name"] = self._available_account_name(record.get("name") or record.get("pluginId", record["id"]), taken)
+                taken.add(record["name"].casefold())
+
+    def _create_account(self, manifest, name=None):
+        names = {p["name"].casefold() for p in self.c.store.data["providers"] if p.get("pluginId") == manifest["id"]}
+        return self._new_account(manifest, self._available_account_name(name or manifest["name"], names))
+
+    @staticmethod
+    def _new_account(manifest, name=None):
         capabilities = list(manifest.get("generationCapabilities", []))
-        return {"id": uuid.uuid4().hex, "api": "plugin", "name": manifest["name"],
+        instructions = image_prompt_instructions(manifest) if 'image' in capabilities else ''
+        return {"id": uuid.uuid4().hex, "api": "plugin", "name": name or manifest["name"],
                 "pluginId": manifest["id"], "pluginVersion": manifest["version"],
                 "key": "", "baseUrl": "", "models": [],
                 "generationCapabilities": capabilities,
-                **({"generationOnly": True, "generationModels": []} if capabilities else {}),
-                **({"speechVoices": manifest["speechVoices"]} if "speechVoices" in manifest else {})}
+                **({"generationOnly": True, "generationModels": model_ids(manifest.get("defaultGenerationModels", []))}
+                   if capabilities else {}),
+                **({"speechVoices": manifest["speechVoices"]} if "speechVoices" in manifest else {}),
+                **({'imagePromptInstructions': instructions} if instructions else {})}
 
     @Slot(str, str, result=bool)
     def addAccount(self, plugin_id, version):
         try:
             with self.lock:
                 self.require_package(plugin_id, version)
-                _, (manifest, _, _) = self._package({"pluginId": plugin_id, "pluginVersion": version})
+                manifest = self._manifest({"pluginId": plugin_id, "pluginVersion": version})
                 previous = self.c.store.data["providers"]
-                self.c.store.data["providers"] = previous + [self._new_account(manifest)]
+                self.c.store.data["providers"] = previous + [self._create_account(manifest)]
                 try: self.c.store.save()
                 except Exception:
                     self.c.store.data["providers"] = previous
                     raise
-                self._notify(save=False)
+                self._notify(save=False, restart=False)
             return True
         except (ProviderError, OSError, ValueError) as exc:
             self.c.toast.emit(str(exc))
             return False
 
     def _forget_package(self, path):
+        with self._metadata_lock:
+            self._manifest_cache.pop(path, None)
         namespace = "_umeko_provider_" + hashlib.sha256(str(path).encode()).hexdigest()[:24]
         for name in list(sys.modules):
             if name == namespace or name.startswith(namespace + "."):
@@ -211,6 +536,8 @@ class ProviderPlugins(QObject):
         retired = self.root / "retired" / uuid.uuid4().hex
         retired.parent.mkdir(parents=True, exist_ok=True)
         path.rename(retired)
+        with self._metadata_lock:
+            self._manifest_cache.pop(path, None)
         return retired
 
     def _clean_retired(self, path):
@@ -221,13 +548,23 @@ class ProviderPlugins(QObject):
     def _secrets(self, provider_id):
         # IDs are generated by the host; never use an arbitrary caller path.
         self._record(provider_id)
-        return ProtectedSecrets(self.root / "secrets" / (hashlib.sha256(provider_id.encode()).hexdigest() + ".dat"))
+        with self._metadata_lock:
+            if provider_id not in self._secret_stores:
+                path = self.root / "secrets" / (hashlib.sha256(provider_id.encode()).hexdigest() + ".dat")
+                self._secret_stores[provider_id] = ProtectedSecrets(path)
+            return self._secret_stores[provider_id]
 
     def _config_path(self, provider_id):
         return self.root / "config" / (hashlib.sha256(provider_id.encode()).hexdigest() + ".json")
 
+    def _state_path(self, provider_id):
+        return self.root / "state" / hashlib.sha256(provider_id.encode()).hexdigest()
+
     def _client(self, provider_id):
         with self.lock:
+            self._record(provider_id)
+            lock = self._client_locks.setdefault(provider_id, threading.Lock())
+        with lock:
             if self.closed: raise ProviderError("应用正在关闭")
             if provider_id in self.clients: return self.clients[provider_id]
             record = self._record(provider_id)
@@ -235,15 +572,16 @@ class ProviderPlugins(QObject):
             config_path = self._config_path(provider_id)
             config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else defaults
             validate_config(config, schema)
-            state_dir = self.root / "state" / hashlib.sha256(provider_id.encode()).hexdigest()
+            state_dir = self._state_path(provider_id)
             state_dir.mkdir(parents=True, exist_ok=True)
             namespace = "_umeko_provider_" + hashlib.sha256(str(path).encode()).hexdigest()[:24]
-            if namespace not in sys.modules:
-                module = types.ModuleType(namespace)
-                module.__path__ = [str(path)]
-                sys.modules[namespace] = module
-            vendor = path / "vendor"
-            if vendor.is_dir() and str(vendor) not in sys.path: sys.path.append(str(vendor))
+            with self.lock:
+                if namespace not in sys.modules:
+                    module = types.ModuleType(namespace)
+                    module.__path__ = [str(path)]
+                    sys.modules[namespace] = module
+                vendor = path / "vendor"
+                if vendor.is_dir() and str(vendor) not in sys.path: sys.path.append(str(vendor))
             entry, factory = manifest["entrypoint"].split(":")
             token = object()
             self._client_tokens[provider_id] = token
@@ -253,28 +591,56 @@ class ProviderPlugins(QObject):
             try:
                 implementation = importlib.import_module(namespace + "." + entry[:-3].replace("/", "."))
                 downloads = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+                secrets = self._secrets(provider_id)
+                if manifest['id'] in (ASR, TTS, QWEN_TTS) and self._managed_generation is not None:
+                    if manifest['id'] == QWEN_TTS and record.get('localCapability') == 'speech-qwen3':
+                        qwen_engine(path, self._managed_generation.assets.platform)
+                    secrets = ManagedProviderSecrets(secrets, self._managed_generation.assets, manifest['id'])
                 client = getattr(implementation, factory)(ProviderContext(
-                    config, state_dir, self._secrets(provider_id), profile_dir=self.c.store.directory.resolve(),
+                    config, state_dir, secrets, profile_dir=self.c.store.directory.resolve(),
                     downloads_dir=Path(downloads) if downloads else None,
                     language=self.c.language, notify=notify))
             except ImportError:
                 raise ProviderError("供应商依赖缺失，请让插件作者将依赖放入包内 vendor 目录") from None
             if not isinstance(client, Provider): raise ProviderError("供应商实现必须继承 umeko_provider_sdk.Provider")
-            self.clients[provider_id] = client
-            return client
+            with self.lock:
+                if not self.closed:
+                    self.clients[provider_id] = client
+                    self._client_plugins[provider_id] = (manifest['id'], record.get('localCapability'))
+                    return client
+            client.close()
+            raise ProviderError("应用正在关闭")
 
     @contextmanager
-    def _lease(self, provider_id, management=False):
+    def _lease(self, provider_id, management=False, owner=None):
         with self.lock:
             if self.closed: raise ProviderError("应用正在关闭")
+            if provider_id in self._paused_local and (not management or owner != self._pause_owners.get(provider_id)):
+                raise ProviderError("本地能力正在停用，请稍后重试")
+            if provider_id in self._stopping_local:
+                raise ProviderError("本地能力正在停用，请稍后重试")
             if provider_id in self.busy and not management: raise ProviderError("供应商正在登录或刷新，请稍后重试")
-            self.leases[provider_id] = self.leases.get(provider_id, 0) + 1
+            count = self.leases.get(provider_id, 0) + 1
+            self.leases[provider_id] = count
+        if count == 1:
+            self._leaseActivityChanged.emit()
         try:
             with network_scope(self._record(provider_id).get('proxy')):
-                yield self._client(provider_id)
+                client = self._client(provider_id)
+                if provider_id in self._stopping_local:
+                    raise ProviderError("本地能力正在停用，请稍后重试")
+                yield client
         finally:
-            with self.lock: self.leases[provider_id] -= 1
-            if not self.closed: self.refreshReady.emit(provider_id)
+            with self.lock:
+                count = self.leases[provider_id] - 1
+                self.leases[provider_id] = count
+                stopping = not count and provider_id in self._stopping_local
+            if stopping:
+                self._finish_stop(provider_id)
+            if not self.closed:
+                self.refreshReady.emit(provider_id)
+                if not count and not stopping:
+                    self._leaseActivityChanged.emit()
 
     def events(self, provider_id, model, messages, tools, max_tokens, parameters):
         if is_generation_plugin(self._record(provider_id)):
@@ -282,32 +648,131 @@ class ProviderPlugins(QObject):
         with self._lease(provider_id) as client:
             yield from client.events(model, messages, tools, max_tokens, parameters)
 
-    def generate(self, provider_id, kind, model, text, parameters, on_progress=None):
+    def embeddings(self, provider_id, model, inputs, parameters):
         _, (manifest, _, _) = self._package(self._record(provider_id))
+        if manifest.get('generationCapabilities') != ['embedding']:
+            raise ProviderError('该供应商未声明向量嵌入能力')
+        with self._lease(provider_id) as client:
+            try:
+                return client.embeddings(model, inputs, parameters)
+            except ProviderError as error:
+                raise ProviderError(self._public_error(provider_id, error)) from None
+
+    def generate(self, provider_id, kind, model, text, parameters, on_progress=None, *, local_speech=None):
+        record = self._record(provider_id)
+        _, (manifest, _, _) = self._package(record)
+        if local_speech is not None:
+            from .local_provider_deployment import PROVIDERS
+            spec = PROVIDERS.get(local_speech)
+            if (not spec or kind != 'speech' or spec.kind != kind or record.get('localCapability') != local_speech
+                    or record.get('pluginId') != spec.plugin or manifest['id'] != spec.plugin):
+                raise ProviderError('Local speech provider unavailable')
         if kind not in manifest.get('generationCapabilities', []):
             raise ProviderError('该供应商未声明此生成能力')
+        if (kind == 'speech' and manifest['id'] == IRODORI_TTS and record.get('localCapability') == 'speech-irodori'
+                and self._managed_generation and self._managed_generation.assets.rows):
+            from .irodori import bind_library
+            bind_library(self, provider_id, self._managed_generation.assets)
         with self._lease(provider_id) as client:
+            # The account can change between voice selection and client creation.
+            if local_speech is not None and (self.clients.get(provider_id) is not client or
+                                             self._client_plugins.get(provider_id) != (spec.plugin, local_speech)):
+                raise ProviderError('Local speech client unavailable')
             if kind == 'video':
                 return client.generate_video(model, text, parameters, on_progress=on_progress)
             method = client.generate_image if kind == 'image' else client.generate_speech
-            return method(model, text, parameters)
+            plugin = manifest['id']
+            capability = {TTS:'speech-output', QWEN_TTS:'speech-qwen3'}.get(plugin, IMAGE_CAPABILITIES.get(plugin))
+            if self._managed_generation is None or not capability:
+                return method(model, text, parameters)
+            if plugin == QWEN_TTS and record.get('localCapability') == capability:
+                # The upstream default speaker (Vivian) belongs to CustomVoice.
+                if model == bangdream.MODEL:
+                    parameters = bangdream.synthesis_parameters(
+                        parameters, manifest['version'], self._managed_generation.assets.platform,
+                        client.context.config)
+                elif model == QWEN_BASE and not parameters.get('voice'):
+                    parameters = {**parameters, 'voice': default_speech_voice(record, QWEN_BASE) or QWEN_DEFAULT_VOICE}
+            credentials = self._secrets(provider_id).get('credentials', {})
+            try:
+                with self._managed_generation.use(plugin, manifest['version'], client, credentials, parameters,
+                                                  managed=record.get('localCapability') == capability, account_id=provider_id):
+                    return method(model, text, parameters)
+            except ProviderError as error:
+                voice = parameters.get('voice', '') if plugin == TTS else ''
+                replacement = missing_capability(error, capability or 'speech-output',
+                                                 self.c.language, voice)
+                if replacement is not None:
+                    raise replacement from None
+                raise
 
-    def _idle(self, provider_id):
+    def transcribe(self, provider_id, model, audio, parameters):
+        _, (manifest, _, _) = self._package(self._record(provider_id))
+        if 'transcription' not in manifest.get('generationCapabilities', []):
+            raise ProviderError('该供应商未声明语音转写能力')
+        with self._lease(provider_id) as client:
+            params = list(inspect.signature(client.transcribe_audio).parameters)
+            try:
+                if len(params) >= 3 and params[2] == 'filename':
+                    filename = parameters.get('filename', 'audio.wav') if isinstance(parameters, dict) else str(parameters)
+                    return client.transcribe_audio(model, audio, filename)
+                return client.transcribe_audio(model, audio, parameters)
+            except ProviderError as error:
+                if manifest['id'] == ASR and (replacement := missing_capability(error, 'speech-input', self.c.language)):
+                    raise replacement from None
+                raise
+
+    @contextmanager
+    def transcription_stream(self, provider_id, model, parameters):
+        _, (manifest, _, _) = self._package(self._record(provider_id))
+        if 'transcription' not in manifest.get('generationCapabilities', []):
+            raise ProviderError('该供应商未声明语音转写能力')
+        with self._lease(provider_id) as client:
+            try:
+                session = client.open_transcription_stream(model, parameters)
+            except ProviderError as error:
+                if manifest['id'] == ASR and (replacement := missing_capability(error, 'speech-input', self.c.language)):
+                    raise replacement from None
+                raise
+            try:
+                yield session
+            finally:
+                if session is not None and hasattr(session, 'close'):
+                    try:
+                        session.close()
+                    except Exception:
+                        pass
+
+    def _idle(self, provider_id, owner=None):
         if self.closed: raise ProviderError("应用正在关闭")
-        if self.c._models_busy(provider_id) or provider_id in self.busy or self.leases.get(provider_id, 0):
+        if self._account_in_use(provider_id, owner=owner):
             raise ProviderError("该供应商仍有任务运行，结束后可修改")
 
-    def _invalidate(self, provider_id):
+    def _detach_client(self, provider_id, *, preserve_refresh=False):
         self._client_tokens.pop(provider_id, None)
-        self._pending_refresh.pop(provider_id, None)
-        client = self.clients.pop(provider_id, None)
+        self._client_plugins.pop(provider_id, None)
+        if not preserve_refresh:
+            self._pending_refresh.pop(provider_id, None)
+        return self.clients.pop(provider_id, None)
+
+    def manage_speech_engine(self, provider_id, raw):
+        from .irodori import manage
+        return manage(self, provider_id, json.loads(raw))
+
+    def _invalidate(self, provider_id):
+        client = self._detach_client(provider_id)
         if client: client.close()
 
-    def _notify(self, save=True):
+    def _notify(self, save=True, restart=True):
         if save: self.c.store.save()
-        self.c._restart_pi()
+        if restart: self.c._restart_pi()
         self.changed.emit()
         self.c.changed.emit()
+
+    def _revoke_generation_context(self, provider_id):
+        contexts = getattr(getattr(self.c, 'gateway', None), 'generation_contexts', None)
+        if contexts is not None:
+            contexts.revoke_provider(provider_id)
 
     def _card_fields(self, provider_id):
         # Import remains inert. Only an already activated provider supplies fields.
@@ -333,16 +798,13 @@ class ProviderPlugins(QObject):
     def _public_message(self, provider_id, value, sensitive=None, *, limit=2000):
         if not isinstance(value, str) or len(value) > 65536:
             raise ProviderError("供应商卡片信息无效")
-        secrets = set()
-        def collect(secret):
-            if isinstance(secret, dict):
-                for item in secret.values(): collect(item)
-            elif isinstance(secret, list):
-                for item in secret: collect(item)
-            elif isinstance(secret, str) and len(secret) >= 3:
-                secrets.update((secret, quote(secret, safe=""), quote_plus(secret)))
-        collect(self._secrets(provider_id)._read())
-        collect(sensitive)
+        record = self._record(provider_id)
+        try:
+            fields = self._manifest(record).get("auth", {}).get("fields", ())
+        except (OSError, ValueError, RuntimeError):
+            fields = ()
+        public = frozenset(field["key"] for field in fields if field.get("secret") is False)
+        secrets = self._secrets(provider_id).redactions(public) | ProtectedSecrets.variants(sensitive)
         # Replace before truncating: a long credential must not leave a visible prefix.
         for secret in sorted(secrets, key=len, reverse=True): value = value.replace(secret, "***")
         return value[:limit]
@@ -410,8 +872,10 @@ class ProviderPlugins(QObject):
         if self.closed or self._client_tokens.get(provider_id) is not token: return
         try:
             public = self._card_result(provider_id, event)
-            if public["message"]: self.status[provider_id] = public["message"]
-            self.changed.emit()
+            if public["message"]:
+                self.status[provider_id] = public["message"]
+                self._emit_activity(provider_id)
+            self.accountDetailsChanged.emit(provider_id)
             if public["refreshModels"]:
                 self._pending_refresh[provider_id] = public["message"]
                 self._drain_refresh(provider_id)
@@ -420,16 +884,86 @@ class ProviderPlugins(QObject):
             return
 
     def _drain_refresh(self, provider_id):
-        if (provider_id not in self._pending_refresh or provider_id in self.busy
-                or self.leases.get(provider_id, 0) or self.c._models_busy(provider_id)): return
-        message = self._pending_refresh.pop(provider_id)
-        self._submit(provider_id, "refresh", lambda client: {
-            "models": client.list_models(refresh=True), "message": message})
+        with self.lock:
+            if self.closed or provider_id not in self._pending_refresh or self._account_in_use(provider_id):
+                return
+            message = self._pending_refresh.pop(provider_id)
+            self._submit(provider_id, "refresh", lambda client: {
+                "models": client.list_models(refresh=True), "message": message})
 
     @Slot()
     def _drain_pending_refresh(self):
         if self.closed: return
         for provider_id in list(self._pending_refresh): self._drain_refresh(provider_id)
+
+    def _activity(self, record):
+        identifier = record["id"]
+        cancel = self._login_cancels.get(identifier)
+        return {"busy": identifier in self.busy,
+                "status": self.status.get(identifier, record.get("accountLabel", "尚未登录")),
+                "loginCancellable": cancel is not None and not cancel.is_set()}
+
+    def _sync_chat_accounts(self):
+        self._chat_accounts.sync([
+            {"id": p["id"], "name": p["name"], "pluginId": p.get("pluginId", ""),
+             "accountLabel": p.get("accountLabel", ""), **self._activity(p)}
+            for p in self.c.store.data["providers"]
+            if p["api"] == "plugin" and (not is_generation_plugin(p) or is_embedding_plugin(p))
+        ])
+
+    def _emit_activity(self, provider_id):
+        activity = self.accountActivity(provider_id)
+        if activity:
+            self._chat_accounts.update_activity(provider_id, activity)
+            self.accountActivityChanged.emit(provider_id)
+
+    @Slot(str, result="QVariantMap")
+    def accountActivity(self, provider_id):
+        try:
+            return self._activity(self._record(provider_id))
+        except ProviderError:
+            return {}
+
+    @Property(QObject, constant=True)
+    def chatAccounts(self):
+        return self._chat_accounts
+
+    @Property(int, notify=changed)
+    def chatAccountCount(self):
+        return self._chat_accounts.rowCount()
+
+    @Property(QObject, constant=True)
+    def filteredChatAccounts(self):
+        return self._filtered_accounts
+
+    @Slot(str)
+    def filterChatAccounts(self, query):
+        self._filtered_accounts.setFilterFixedString(query.strip())
+
+    @Slot(str, str, result=bool)
+    def renameAccount(self, provider_id, name):
+        try:
+            record = self._record(provider_id)
+            name = name.strip()
+            if not name or len(name) > 100 or any(ord(char) < 32 for char in name):
+                raise ProviderError("账号名称无效")
+            if name == record["name"]:
+                return True
+            if any(p["id"] != provider_id and p.get("pluginId") == record["pluginId"]
+                   and p["name"].casefold() == name.casefold() for p in self.c.store.data["providers"]):
+                raise ProviderError("账号名称已存在")
+            previous = record["name"]
+            record["name"] = name
+            try:
+                self.c.store.save()
+            except (OSError, RuntimeError):
+                record["name"] = previous
+                raise
+            self._notify(save=False, restart=False)
+            return True
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.c.toast.emit(str(exc))
+            return False
 
     @Property("QVariantList", notify=changed)
     def rows(self):
@@ -444,7 +978,7 @@ class ProviderPlugins(QObject):
     @Property("QVariantList", notify=changed)
     def chatRows(self):
         return [self._account_row(record) for record in self.c.store.data["providers"]
-                if record["api"] == "plugin" and not is_generation_plugin(record)]
+                if record["api"] == "plugin" and (not is_generation_plugin(record) or is_embedding_plugin(record))]
 
     @Slot(str, result="QVariantList")
     def accountRows(self, provider_id):
@@ -453,26 +987,47 @@ class ProviderPlugins(QObject):
         except ProviderError:
             return []
 
+    @Slot(str)
+    def loadSavedLogin(self, provider_id):
+        try:
+            self._secrets(provider_id).get("credentials", {})
+        except (OSError, ValueError, RuntimeError):
+            self.c.toast.emit("无法读取已保存的登录信息，请检查系统钥匙串")
+        else:
+            self.accountDetailsChanged.emit(provider_id)
+
     def _account_row(self, record):
         identifier = record["id"]
         row = {"id": identifier, "name": record["name"], "version": record["pluginVersion"], "description": "",
                "models": copy.deepcopy(record["models"]), "fields": [], "cardFields": [], "cardActions": [],
-               "cardStatus": "", "busy": identifier in self.busy,
-               "status": self.status.get(identifier, record.get("accountLabel", "尚未登录")),
-               "loginCancellable": identifier in self._login_cancels and not self._login_cancels[identifier].is_set()}
-        if is_generation_plugin(record):
+               "cardStatus": "", **self._activity(record)}
+        if is_generation_plugin(record) and not is_embedding_plugin(record):
             row["generationModels"] = {kind: provider_models(record, kind)
                                        for kind in record.get("generationCapabilities", [])}
         try:
-            _, (manifest, _, _) = self._package(record)
+            manifest = self._manifest(record)
             row["description"] = manifest.get("description", "")
             row["cardFields"] = self._card_fields(identifier)
             row["cardActions"] = self._card_actions(identifier)
             client = self.clients.get(identifier)
+            if record.get("localCapability") == "speech-qwen3" and self._managed_generation:
+                assets = self._managed_generation.assets
+                installed = [name for key, name in (('qwen3-tts-base', 'Base'), ('qwen3-tts-custom', 'CustomVoice'),
+                                                    (bangdream.ASSET, 'BanG Dream!')) if assets.paths(key)]
+                if assets.paths("qwen3-tts-tokenizer") and installed:
+                    row["cardStatus"] = "Qwen3-TTS · " + " + ".join(installed)
+                else:
+                    row["cardStatus"] = "请在本地能力管理中准备 Qwen3-TTS 权重"
+                return row
             if client:
                 row["cardStatus"] = self._public_message(identifier, client.card_status())
-            values = self._secrets(identifier).get("credentials", {})
-            for field in manifest.get("auth", {}).get("fields", []):
+            fields = manifest.get("auth", {}).get("fields", [])
+            if not fields:
+                return row
+            vault = self._secrets(identifier)
+            row["loginLocked"] = vault.needs_unlock()
+            values = {} if row["loginLocked"] else vault.get("credentials", {})
+            for field in fields:
                 row["fields"].append({**field, "secret": bool(field.get("secret")),
                     "value": "" if field.get("secret") else values.get(field["key"], ""),
                     "hasValue": bool(values.get(field["key"]))})
@@ -480,7 +1035,7 @@ class ProviderPlugins(QObject):
             row["status"] = "包或凭据不可用，请检查系统密钥环或重新登录"
         return row
 
-    def _submit(self, provider_id, action, function, sensitive=None):
+    def _submit(self, provider_id, action, function, sensitive=None, *, background=False):
         cancel = threading.Event() if action == "login" else None
         with self.lock:
             self._idle(provider_id)
@@ -498,8 +1053,14 @@ class ProviderPlugins(QObject):
                         result = function(client)
                     else:
                         previous = client.context.report_status
-                        client.context.report_status = lambda message: self.loginProgress.emit(
-                            provider_id, cancel, self._public_message(provider_id, message, sensitive))
+                        last_report = float("-inf")
+                        def report(message):
+                            nonlocal last_report
+                            now = time.monotonic()
+                            if now - last_report >= 0.1 and not cancelled():
+                                last_report = now
+                                self.loginProgress.emit(provider_id, cancel, self._public_message(provider_id, message, sensitive))
+                        client.context.report_status = report
                         try:
                             with request_scope(cancel):
                                 result = {} if cancelled() else function(client)
@@ -514,6 +1075,8 @@ class ProviderPlugins(QObject):
                     payload["message"] = self._public_error(provider_id, exc, sensitive)
             except Exception:
                 payload = {"cancelled": True} if cancelled() else {"error": "供应商操作失败，请检查插件配置、依赖与网络"}
+            if background:
+                payload['background'] = True
             if not self.closed: self.finished.emit(provider_id, payload)
         threading.Thread(target=work, daemon=True).start()
 
@@ -521,7 +1084,7 @@ class ProviderPlugins(QObject):
     def _login_progress(self, provider_id, cancel, message):
         if self.closed or self._login_cancels.get(provider_id) is not cancel or cancel.is_set(): return
         self.status[provider_id] = message
-        self.changed.emit()
+        self._emit_activity(provider_id)
 
     @Slot(str, result=bool)
     def cancelLogin(self, provider_id):
@@ -536,23 +1099,31 @@ class ProviderPlugins(QObject):
     def importZip(self, url):
         return bool(self._import_zip(url))
 
-    @Slot(str, result=bool)
-    def importChatZip(self, url):
-        return bool(self._import_zip(url, chat_only=True))
+    @Slot(str, result=str)
+    @Slot(str, bool, result=str)
+    def importChatZip(self, url, allow_embedding=True):
+        return self._import_zip(url, chat_only=True, allow_embedding=allow_embedding)
 
     @Slot(str, str, result=str)
     def importGenerationZip(self, url, kind):
         return self._import_zip(url, kind)
 
-    def _import_zip(self, url, kind=None, *, chat_only=False):
+    def _import_zip(self, url, kind=None, *, chat_only=False, allow_embedding=True,
+                    expected=None, local_capability='', display_name='', upgrade_account='', background=False,
+                    owner=None):
         staging = self.root / "staging" / uuid.uuid4().hex
         self._import_error = {}
         try:
             path = QUrl(url).toLocalFile()
             if not path: raise ProviderError("请选择本机 ZIP 文件")
-            manifest, _, _ = unpack_package(path, staging)
+            manifest, _, schema = unpack_package(path, staging)
+            if expected is not None and (manifest['id'], manifest['version']) != expected:
+                raise ProviderError('本地能力中的供应商标识或版本与 ZIP 不一致')
             if chat_only and manifest['generationCapabilities']:
-                raise ProviderError("请在对应的多模态设置中导入此供应商 ZIP")
+                if not allow_embedding:
+                    raise ProviderError("请选择支持聊天的供应商 ZIP")
+                if manifest['generationCapabilities'] != ['embedding']:
+                    raise ProviderError("请在对应的多模态设置中导入此供应商 ZIP")
             if kind is not None and kind not in manifest['generationCapabilities']:
                 raise ProviderError("这个 ZIP 不支持当前的多模态类型")
             destination = self.root / "packages" / manifest["id"] / manifest["version"]
@@ -565,20 +1136,51 @@ class ProviderPlugins(QObject):
                     if digest(destination) != digest(staging): raise ProviderError("该插件版本已安装但内容不同；请先卸载插件，再安装修正版")
                 installed = not exists
                 previous = self.c.store.data["providers"]
+                upgrade = None
+                if upgrade_account:
+                    upgrade = self._record(upgrade_account)
+                    if (not local_capability or expected is None or upgrade['pluginId'] != manifest['id']
+                            or _version(upgrade['pluginVersion']) >= _version(manifest['version'])):
+                        raise ProviderError('当前供应商账号无法升级到这个版本')
+                    self._idle(upgrade_account, owner=owner)
+                    config = self._config_path(upgrade_account)
+                    if config.exists():
+                        validate_config(json.loads(config.read_text(encoding='utf-8')), schema)
                 try:
                     if installed:
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         staging.rename(destination)
-                    record = self._new_account(manifest)
-                    self.c.store.data["providers"] = previous + [record]
+                    default = upgrade or next((row for row in previous if local_capability
+                                    and row['id'] == 'bundled-' + manifest['id']
+                                    and row.get('pluginVersion') == manifest['version']
+                                    and not row.get('accountLabel') and not row.get('generationModelLists')
+                                    and not any(self._secrets(row['id']).get('credentials', {}).values())
+                                    and not any(cfg['providerId'] == row['id']
+                                                for cfg in self.c.store.data['multimodal'].values())), None)
+                    record = dict(default) if default else self._create_account(manifest, display_name)
+                    if upgrade:
+                        self._invalidate(upgrade_account)
+                        record['pluginVersion'] = manifest['version']
+                        if display_name and upgrade['name'] == manifest['name']:
+                            names = {row['name'].casefold() for row in previous if row is not upgrade
+                                     and row.get('pluginId') == manifest['id']}
+                            record['name'] = self._available_account_name(display_name, names)
+                        if 'image' in manifest['generationCapabilities'] and (instructions := image_prompt_instructions(manifest)):
+                            record.setdefault('imagePromptInstructions', instructions)
+                    if local_capability:
+                        record['localCapability'] = local_capability
+                    self.c.store.data["providers"] = (
+                        [record if row is default else row for row in previous] if default else previous + [record])
                     self.c.store.save()
                 except Exception:
                     self.c.store.data["providers"] = previous
                     if installed and destination.exists() and not staging.exists():
                         destination.rename(staging)
                     raise
-                self._notify(save=False)
-            if kind is None and is_generation_plugin(record):
+                self._notify(save=False, restart=False)
+            if local_capability:
+                return record['id']
+            if kind is None and is_generation_plugin(record) and not is_embedding_plugin(record):
                 self.c.toast.emit("供应商已导入，请在对应的多模态设置中登录并刷新模型")
             else:
                 self.c.toast.emit("供应商已导入，请在当前页面登录并刷新模型")
@@ -588,16 +1190,16 @@ class ProviderPlugins(QObject):
             if isinstance(exc, PackageValidationError):
                 self._import_error.update(entry=exc.entry, rule=exc.rule, detail=exc.detail, conflict=exc.conflict)
             self.changed.emit()
-            self.c.toast.emit("供应商导入失败，请查看错误详情")
+            if not background: self.c.toast.emit("供应商导入失败，请查看错误详情")
             return ""
         finally:
             if not staging.is_symlink() and staging.resolve().parent == (self.root / "staging").resolve():
                 shutil.rmtree(staging, ignore_errors=True)
 
     @Slot(str, str, result=bool)
-    def login(self, provider_id, raw):
+    def login(self, provider_id, raw, *, background=False):
         try:
-            _, (manifest, _, _) = self._package(self._record(provider_id))
+            manifest = self._manifest(self._record(provider_id))
             submitted = json.loads(raw)
             saved = self._secrets(provider_id).get("credentials", {})
             fields = manifest.get("auth", {}).get("fields", [])
@@ -616,10 +1218,11 @@ class ProviderPlugins(QObject):
                 if client.context.request_cancelled.is_set() or client.context.cancelled.is_set(): return {}
                 self._secrets(provider_id).set("credentials", credentials)
                 return {"models": models, "label": details.get("label", "已登录")}
-            self._submit(provider_id, "login", authenticate, {f["key"]: credentials[f["key"]] for f in fields if f.get("secret")})
+            self._submit(provider_id, "login", authenticate,
+                         {f["key"]: credentials[f["key"]] for f in fields if f.get("secret")}, background=background)
             return True
         except (ValueError, RuntimeError, OSError) as exc:
-            self.c.toast.emit(str(exc))
+            if not background: self.c.toast.emit(str(exc))
             return False
 
     @Slot(str, result=bool)
@@ -679,7 +1282,7 @@ class ProviderPlugins(QObject):
             if alias in taken: alias = record["id"][:8] + "/" + upstream
             if alias in taken or any(c.isspace() for c in alias): raise ProviderError("供应商模型别名无效")
             taken.add(alias)
-            metadata = {"upstream": upstream}
+            metadata = {"upstream": upstream, "hidden": old.get("hidden", False)}
             reported = provider_context_window(row)
             if reported is None:
                 reported = old.get("providerContextWindow")
@@ -720,6 +1323,7 @@ class ProviderPlugins(QObject):
     @Slot(str, object)
     def _finished(self, provider_id, payload):
         if self.closed: return
+        background = payload.get('background', False)
         with self.lock: self.busy.discard(provider_id)
         cancel = self._login_cancels.pop(provider_id, None)
         if payload.get("cancelled") or (cancel is not None and cancel.is_set()):
@@ -731,14 +1335,14 @@ class ProviderPlugins(QObject):
         if "error" in payload:
             self.status[provider_id] = payload["error"]
             self.changed.emit()
-            self.c.toast.emit(payload["error"])
+            if not background: self.c.toast.emit(payload["error"])
             self._drain_refresh(provider_id)
             return
         try:
             record = self._record(provider_id)
             result = payload["result"]
             if "models" in result:
-                if is_generation_plugin(record):
+                if is_generation_plugin(record) and not is_embedding_plugin(record):
                     rows = result["models"]
                     if not isinstance(rows, list):
                         raise ProviderError("供应商返回的模型列表无效")
@@ -751,27 +1355,33 @@ class ProviderPlugins(QObject):
             self.status[provider_id] = result.get("message") or record.get("accountLabel", "已连接")
             if "models" in result:
                 self.repair_selection(provider_id)
-                self._notify()
-                if not is_generation_plugin(record) and hasattr(self.c, '_reasoning_discovery'):
-                    self.c._reasoning_discovery.refresh(provider_id)
+                self._notify(restart=not background)
+                if (not is_generation_plugin(record) and self.c.store.data.get("selectedProvider") == provider_id
+                        and hasattr(self.c, '_reasoning_discovery')):
+                    self.c._reasoning_discovery.ensure(provider_id, self.c.store.data["selectedModel"])
             else: self.changed.emit()
             if result.get("url"): QDesktopServices.openUrl(QUrl(self._public_url(provider_id, result["url"])))
-            self.c.toast.emit(result.get("message") or ("供应商操作已完成" if payload["action"] == "card-action" else "可用模型已更新"))
+            if not background:
+                self.c.toast.emit(result.get("message") or ("供应商操作已完成" if payload["action"] == "card-action" else "可用模型已更新"))
         except (ProviderError, ValueError, OSError) as exc:
             payload["error"] = str(exc)
             self.status[provider_id] = str(exc)
             self.changed.emit()
-            self.c.toast.emit(str(exc))
+            if not background: self.c.toast.emit(str(exc))
         self._drain_refresh(provider_id)
 
     def repair_selection(self, preferred=""):
         data = self.c.store.data
         repair_correction_selection(data)
-        usable = [p for p in data["providers"] if p["models"] and p["api"] != "internal" and not is_generation_plugin(p)]
-        current = next((p for p in usable if p["id"] == data["selectedProvider"]), None)
-        if current and any(m["alias"] == data["selectedModel"] for m in current["models"]): return
-        selected = next((p for p in usable if p["id"] == preferred), None) or next(iter(usable), None)
-        data.update(selectedProvider=selected["id"] if selected else "", selectedModel=selected["models"][0]["alias"] if selected else "")
+        usable = [(p["id"], m["alias"]) for p in data["providers"]
+                  if p["api"] != "internal" and not is_generation_plugin(p)
+                  for m in p["models"] if m.get("hidden") is not True]
+        current = data["selectedProvider"], data["selectedModel"]
+        if current in usable:
+            return
+        preferred = preferred or current[0]
+        provider, model = next((row for row in usable if row[0] == preferred), next(iter(usable), ("", "")))
+        data.update(selectedProvider=provider, selectedModel=model)
 
     @Slot(str, result=str)
     def configJson(self, provider_id):
@@ -833,11 +1443,13 @@ class ProviderPlugins(QObject):
             return False
 
     @Slot(str, str, str, result=bool)
-    def saveGenerationModels(self, provider_id, kind, raw):
+    def saveGenerationModels(self, provider_id, kind, raw, *, background=False, owner=None):
         try:
-            models = model_ids(json.loads(raw))
+            value = json.loads(raw)
+            models = model_ids(value.get('models') if isinstance(value, dict) else value)
+            edits = value.get('speechVoiceLists', {}) if kind == 'speech' and isinstance(value, dict) else {}
             with self.lock:
-                self._idle(provider_id)
+                self._idle(provider_id, owner=owner)
                 record = self._record(provider_id)
                 if kind not in record.get('generationCapabilities', []):
                     raise ProviderError('这个 ZIP 不支持当前的多模态类型')
@@ -846,9 +1458,15 @@ class ProviderPlugins(QObject):
                 previous_settings = data['multimodal']
                 overrides = {**record.get('generationModelLists', {}), kind: models}
                 replacement = {**record, 'generationModelLists': overrides}
+                if kind == 'speech':
+                    replacement['speechVoiceLists'] = update_speech_voices(record, edits, models)
+                if kind == 'image' and isinstance(value, dict) and 'imagePromptInstructions' in value:
+                    replacement['imagePromptInstructions'] = validate_image_prompt_instructions(value['imagePromptInstructions'])
                 row = previous_settings[kind]
                 if row['providerId'] == provider_id and row['model'] not in models:
                     data['multimodal'] = {**previous_settings, kind: {**row, 'providerId': '', 'model': ''}}
+                elif edits:
+                    data['multimodal'] = {**previous_settings, kind: repair_edited_voice(row, replacement, edits)}
                 data['providers'] = [replacement if p['id'] == provider_id else p for p in previous]
                 try:
                     self.c.store.save()
@@ -856,27 +1474,29 @@ class ProviderPlugins(QObject):
                     data['providers'] = previous
                     data['multimodal'] = previous_settings
                     raise
-                self._notify(save=False)
-            self.c.toast.emit('模型设置已保存')
+                self._notify(save=False, restart=not background)
+            if not background: self.c.toast.emit('模型设置已保存')
             return True
         except (ValueError, RuntimeError, OSError) as error:
-            self.c.toast.emit(str(error))
+            if not background: self.c.toast.emit(str(error))
             return False
 
     @Slot(str)
-    def remove(self, provider_id):
+    def remove(self, provider_id, *, owner=None):
         try:
             with self.lock:
-                self._idle(provider_id)
+                self._idle(provider_id, owner=owner)
                 data = self.c.store.data
                 previous = data["providers"]
                 selection = {key: data[key] for key in ("selectedProvider", "selectedModel", "multimodal") if key in data}
+                record = self._record(provider_id)
                 self._invalidate(provider_id)
                 secrets = self._secrets(provider_id)
                 data["providers"] = [p for p in previous if p["id"] != provider_id]
                 try:
                     if "multimodal" in selection:
-                        data["multimodal"] = clear_selections(selection["multimodal"], {provider_id})
+                        data["multimodal"] = clear_selections(selection["multimodal"], {provider_id},
+                                                            disable_tools={provider_id} if record.get('localCapability') else ())
                     self.repair_selection()
                     self.c.store.save()
                 except Exception:
@@ -884,18 +1504,22 @@ class ProviderPlugins(QObject):
                     data.update(selection)
                     raise
                 secrets.clear()
+                with self._metadata_lock:
+                    self._secret_stores.pop(provider_id, None)
+                self._client_locks.pop(provider_id, None)
                 self.status.pop(provider_id, None)
                 self.leases.pop(provider_id, None)
+                self._revoke_generation_context(provider_id)
                 self._notify(save=False)
         except (RuntimeError, OSError) as exc: self.c.toast.emit(str(exc))
 
     @Slot(str, str, result=bool)
-    def uninstall(self, plugin_id, version):
+    def uninstall(self, plugin_id, version, *, owner=None):
         try:
             with self.lock:
                 path = self.require_package(plugin_id, version)
                 accounts = self._accounts(plugin_id, version)
-                for account in accounts: self._idle(account["id"])
+                for account in accounts: self._idle(account["id"], owner=owner)
                 data = self.c.store.data
                 previous = data["providers"]
                 selection = {key: data[key] for key in ("selectedProvider", "selectedModel", "multimodal") if key in data}
@@ -906,7 +1530,8 @@ class ProviderPlugins(QObject):
                 data["providers"] = [p for p in previous if p not in accounts]
                 try:
                     if "multimodal" in selection:
-                        data["multimodal"] = clear_selections(selection["multimodal"], {p["id"] for p in accounts})
+                        data["multimodal"] = clear_selections(selection["multimodal"], {p["id"] for p in accounts},
+                                                            disable_tools={p["id"] for p in accounts if p.get('localCapability')})
                     self.bundled.mark_uninstalled(plugin_id, version)
                     self.repair_selection()
                     self.c.store.save()
@@ -919,9 +1544,14 @@ class ProviderPlugins(QObject):
                     raise
                 self._forget_package(path)
                 for vault in secrets: vault.clear()
-                for account in accounts:
-                    self.status.pop(account["id"], None)
-                    self.leases.pop(account["id"], None)
+                with self._metadata_lock:
+                    for account in accounts:
+                        identifier = account["id"]
+                        self._secret_stores.pop(identifier, None)
+                        self._client_locks.pop(identifier, None)
+                        self.status.pop(identifier, None)
+                        self.leases.pop(identifier, None)
+                        self._revoke_generation_context(identifier)
                 self._clean_retired(retired)
                 self._notify(save=False)
             self.c.toast.emit("插件已卸载，可以重新安装")
@@ -956,7 +1586,11 @@ class ProviderPlugins(QObject):
         with self.lock:
             self.closed = True
             self._client_tokens.clear()
+            self._client_plugins.clear()
             self._pending_refresh.clear()
             for cancel in self._login_cancels.values(): cancel.set()
             for client in self.clients.values(): client.close()
             self.clients.clear()
+            with self._metadata_lock:
+                self._secret_stores.clear()
+                self._manifest_cache.clear()

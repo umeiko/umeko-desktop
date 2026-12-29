@@ -102,6 +102,7 @@ function makeMemoryRemote({ platform = "linux", homeDir = "/home/dev", initialFi
         return {};
       }
       if (method === "process/start") {
+        if (params.argv.slice(1, 4).join(" ") === "-i -l -c") return { processId: params.processId };
         processCalls.push(params);
         const result = processHandler
           ? await processHandler(params)
@@ -112,14 +113,14 @@ function makeMemoryRemote({ platform = "linux", homeDir = "/home/dev", initialFi
       }
       if (method === "process/read") {
         const proc = procs.get(params.processId);
-        if (!proc) return { chunks: [], nextSeq: 1, exited: true, exitCode: 0 };
+        if (!proc) return { chunks: [], nextSeq: 1, closed: true, exited: true, exitCode: 0 };
         const chunks = [];
         if (!proc.read) {
           proc.read = true;
           if (proc.stdout) chunks.push({ stream: "stdout", chunk: Buffer.from(proc.stdout, "utf8").toString("base64"), seq: 1 });
           if (proc.stderr) chunks.push({ stream: "stderr", chunk: Buffer.from(proc.stderr, "utf8").toString("base64"), seq: 2 });
         }
-        return { chunks, nextSeq: 3, exited: true, exitCode: proc.exitCode ?? 0 };
+        return { chunks, nextSeq: 3, exited: true, closed: true, exitCode: proc.exitCode ?? 0 };
       }
       if (method === "process/terminate") return {};
       throw new Error(`Unexpected RPC: ${method}`);
@@ -214,7 +215,7 @@ test("all 7 Pi built-in tools, user_bash, and system prompt route to remote with
 
     // 4. bash (and user_bash !)
     const bashRes = await registered.get("bash").execute("5", { command: "echo hi" });
-    assert.match(bashRes.content[0].text, /RAN:\/bin\/bash -c echo hi@file:\/\/\/home\/dev\/app/);
+    assert.equal(bashRes.content[0].text, "RAN:/bin/bash -pc echo hi@file:///home/dev/app\n");
     const userBash = events.get("user_bash")({}, {});
     let captured = "";
     const ubRes = await userBash.operations.exec("pwd", localCwd, { onData: buf => { captured += buf.toString("utf8"); } });
@@ -343,10 +344,18 @@ test("RemoteConnection reconnects with growing intervals and reports plain-langu
   conn._bootstrap = async () => {
     throw Object.assign(new Error("Connection refused"), { transport: true, sshError: "Connection refused" });
   };
-  await assert.rejects(conn.waitForReady(), /The host has not reconnected.*Connection refused/s);
-  const reconnecting = observed.filter(e => e.state === "reconnecting" && e.retryAfterMs !== undefined);
-  assert.ok(reconnecting.length >= 2);
-  assert.equal(reconnecting[0].retryAfterMs, 5);
-  assert.equal(reconnecting[1].retryAfterMs, 10);
-  conn.close();
+  // Close in finally: a failed assertion must not leave the retry loop
+  // running, or the test process never exits.
+  try {
+    await assert.rejects(conn.waitForReady(), /The host has not reconnected.*Connection refused/s);
+    const retries = observed.filter(e => e.retryAfterMs !== undefined);
+    assert.ok(retries.length >= 2);
+    assert.equal(retries[0].retryAfterMs, 5);
+    assert.equal(retries[1].retryAfterMs, 10);
+    // This connection never had a session, so its retries are still
+    // connecting; reconnecting is reserved for a link that was up.
+    assert.ok(retries.every(e => e.state === "connecting"), JSON.stringify(retries.map(e => e.state)));
+  } finally {
+    conn.close();
+  }
 });

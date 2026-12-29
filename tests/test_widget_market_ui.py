@@ -43,6 +43,7 @@ def wait_for(predicate, app, message, seconds=20):
 class QuietTray(QObject):
     quitRequested = Signal()
     notificationRequested = Signal(str)
+    remindersRequested = Signal()
     def __init__(self, window, icon, parent):
         super().__init__(parent); self.tray = None
     def set_language(self, language): pass
@@ -51,6 +52,10 @@ class QuietTray(QObject):
 
 class QuietNotifications(QObject):
     activated = Signal(str)
+    reminderActivated = Signal(str)
+
+    def reminders_due(self, items):
+        pass
     def __init__(self, window, tray, root, parent): super().__init__(parent)
     @Slot(str, str, bool, bool)
     def task_finished(self, *args): pass
@@ -227,7 +232,11 @@ class WidgetMarketUiTests(unittest.TestCase):
         self.assertEqual(ui.widget.width(), 499)
         self.assertEqual({row['state'] for row in ui.rows()}, {'installed', 'update-available', 'not-installed'})
         for identifier, action in [('billion-context', 'Install'), ('focus-timer', 'Open'), ('clipboard-notes', 'Update')]:
-            button = ui.find('widgetMarketAction_' + identifier)
+            # The catalog can settle before ListView has incubated each delegate.
+            name = 'widgetMarketAction_' + identifier
+            wait_for(lambda: ui.find(name, required=False) is not None, ui.app,
+                     'Market action did not load: ' + identifier, seconds=5)
+            button = ui.find(name)
             self.assertEqual(button.property('text'), action)
             self.assertLessEqual(button.mapToItem(ui.widget, button.boundingRect().bottomRight()).x(), ui.widget.width())
         ui.find('widgetMarketSearch').setProperty('text', 'Billion')
@@ -288,8 +297,8 @@ class WidgetMarketUiTests(unittest.TestCase):
             dialog = ui.find('desktopPluginImportDialog', required=False)
             return (ui.window.property('page') == 'settings' and page is not None and page.isVisible()
                 and dialog is not None and dialog.property('visible'))
-        wait_for(importing, ui.app, 'Local import did not open Agent Widgets and its ZIP picker')
-        self.assertEqual(ui.window.property('settingsTab'), 3)
+        wait_for(importing, ui.app, 'Local import did not open Widgets and its ZIP picker')
+        self.assertEqual(ui.window.property('settingsTab'), 7)
         dialog = ui.find('desktopPluginImportDialog')
         ui.js('close()', dialog)
         self.assertEqual(ui.warnings, [])

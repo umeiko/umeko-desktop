@@ -5,7 +5,8 @@ import QtQuick.Window
 
 SectionCard {
     id: card
-    objectName: "desktopDataDirectory"
+    property bool quickAccess: false
+    objectName: quickAccess ? "appearanceDataDirectory" : "desktopDataDirectory"
     readonly property var location: backend.dataLocation
 
     function confirmMove(directory) {
@@ -18,26 +19,56 @@ SectionCard {
 
     Connections {
         target: backend
+        enabled: card.visible
         function onDataDirectoryPicked(directory) {
-            destination.text = directory
+            if (!card.quickAccess) destination.text = directory
             card.confirmMove(directory)
         }
     }
 
     ColumnLayout {
         width: parent.width
-        spacing: 8
-        Text {
-            text: I18n.t("Umeko 数据缓存目录")
-            color: Theme.ink; font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
+        spacing: card.quickAccess ? 12 : 8
+        GridLayout {
+            Layout.fillWidth: true
+            columns: width < heading.implicitWidth + actions.implicitWidth + 16 ? 1 : 2
+            Text {
+                id: heading
+                Layout.fillWidth: true
+                text: card.quickAccess ? I18n.t("用户数据目录") : I18n.t("Umeko 数据缓存目录")
+                color: Theme.ink; font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold
+            }
+            RowLayout {
+                id: actions
+                visible: card.quickAccess
+                spacing: 8
+                ActionButton {
+                    objectName: "openUserDataDirectory"
+                    text: I18n.t("打开目录"); glyph: "folder"
+                    onClicked: backend.openChatboxPath(card.location.directory, false)
+                }
+                ActionButton {
+                    objectName: "migrateUserDataDirectory"
+                    text: I18n.t("迁移"); glyph: "arrow-right"
+                    onClicked: backend.chooseDataDirectory(card.Window.window)
+                }
+            }
         }
-        Text {
-            objectName: "desktopDataDirectoryPath"
+        TextEdit {
+            objectName: card.quickAccess ? "appearanceDataDirectoryPath" : "desktopDataDirectoryPath"
             Layout.fillWidth: true
             text: card.location.directory
-            textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
-            color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+            textFormat: TextEdit.PlainText; wrapMode: TextEdit.WrapAnywhere
+            readOnly: true; selectByMouse: true
+            color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+        }
+        Text {
+            visible: card.quickAccess
+            Layout.fillWidth: true
+            text: I18n.t("供应商、插件、主题和聊天记录保存在此目录，升级应用会保留。")
+            color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+            wrapMode: Text.Wrap
         }
         Text {
             visible: card.location.fallback
@@ -49,6 +80,7 @@ SectionCard {
             color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
         }
         RowLayout {
+            visible: !card.quickAccess
             Layout.fillWidth: true
             InputField {
                 id: destination
@@ -66,6 +98,7 @@ SectionCard {
             }
         }
         RowLayout {
+            visible: !card.quickAccess
             Layout.alignment: Qt.AlignRight
             ActionButton {
                 objectName: "restoreDefaultDataDirectory"

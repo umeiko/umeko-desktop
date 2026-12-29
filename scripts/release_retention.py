@@ -34,11 +34,14 @@ def obsolete_patches(releases, tag):
     return result
 
 
-def prune_releases(repo, tag, api, gh):
+def prune_releases(repo, tag, api, gh, *, verified_assets=None):
     assert repo in ("umeiko/umeko-desktop", "umeiko/umeko-desktop-cpp")
     releases = api("releases?per_page=100")
     current = next(r for r in releases if r["tag_name"] == tag)
     assert not current["draft"]
+    obsolete = obsolete_patches(releases, tag)
+    if not obsolete:
+        return []
     if repo.endswith("-cpp"):
         assert len(current["assets"]) in (15, 19)
         standard = tag.removesuffix("-minimal")
@@ -46,11 +49,14 @@ def prune_releases(repo, tag, api, gh):
         if any(not r or r["draft"] or len(r["assets"]) not in (15, 19) or r["target_commitish"] != current["target_commitish"] for r in pair):
             print("Old patch cleanup deferred until both native editions are published", flush=True)
             return []
+    elif verified_assets is not None:
+        assert all(asset["state"] == "uploaded" for asset in current["assets"])
+        assert {asset["name"]: asset["digest"] for asset in current["assets"]} == verified_assets
     else:
         assert len(current["assets"]) in (14, 15, 16, 19, 21)
     retained_intel = latest_intel_release(releases) if not repo.endswith("-cpp") else None
     removed = []
-    for release in obsolete_patches(releases, tag):
+    for release in obsolete:
         if release["tag_name"] == retained_intel:
             continue
         gh("api", "--method", "DELETE", f"repos/{repo}/releases/{release['id']}")

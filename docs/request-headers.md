@@ -19,7 +19,7 @@ metadata discovery, and image, speech and video generation.
 
 Changes apply to subsequent requests without restarting active conversations.
 They also apply when a model is called through Umeko's API proxy. They do not
-alter the proxy's incoming authentication, plugin-owned requests, external dsh,
+alter the proxy's incoming authentication, plugin-owned requests,
 updates, or external media downloads.
 
 Settings are local to the current Umeko profile. Header values may contain

@@ -57,12 +57,12 @@ Menu {
     property PidMotion motion: PidMotion { parent: root.contentItem; targetRect: Qt.rect(0,0,root.desiredOpen ? 100 : 1,1) }
     background: Item {
         Repeater {
-            model: 24
+            model: 10
             Rectangle {
                 required property int index
-                readonly property real spread: (index+1)*0.32
-                x: -spread; y: 4-spread; width: parent.width+spread*2; height: parent.height+spread*2
-                radius: 10+spread; color: "#02000000"; antialiasing: true
+                readonly property real spread: (index + 1) * 0.45
+                x: -spread; y: 2 + spread * 0.25 - spread; width: parent.width + spread * 2; height: parent.height + spread * 2
+                radius: 10 + spread; color: Theme.dark ? "#04000000" : "#02000000"; antialiasing: true
             }
         }
         Rectangle { anchors.fill: parent; radius: 10; color: Theme.surface; border.color: Theme.line }

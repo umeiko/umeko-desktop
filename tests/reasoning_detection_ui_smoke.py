@@ -86,6 +86,8 @@ class Backend(QObject):
                                "models": [{"alias": "test-model", "upstream": "test-model"}]}]}
 
     config = Property("QVariantMap", _config, notify=changed)
+    modelSelection = Property("QVariantMap", lambda self: {"provider": PROVIDER, "model": "test-model"}, notify=changed)
+    providerNames = Property("QVariantMap", lambda self: {PROVIDER: "Test provider"}, notify=changed)
     themeStyle = Property("QVariantMap", lambda self: {}, constant=True)
     fontScale = Property(float, lambda self: 1.0, constant=True)
     lineSpacing = Property(str, lambda self: "standard", constant=True)

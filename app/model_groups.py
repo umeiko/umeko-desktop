@@ -8,23 +8,37 @@ GROUP_PROVIDER = "@umeko-model-group"
 # Physical model aliases cannot contain whitespace.
 GROUP_MODEL = "@umeko/model group"
 GROUP_SELECTION = (GROUP_PROVIDER, GROUP_MODEL)
-MAX_MEMBERS = 16
+MAX_MEMBERS = 64
+GROUP_ROUTING = ("failover", "round-robin")
 
 
-def model_choices(gateway):
-    rows = [dict(row, label=row["id"], group=False) for row in gateway.models()]
+def routing(data):
+    value = data.get("modelGroup", {}).get("routing")
+    return value if value in GROUP_ROUTING else GROUP_ROUTING[0]
+
+
+def model_choices(gateway, *, include_hidden=False):
+    models = gateway.models(include_hidden=True) if include_hidden else gateway.models()
+    rows = [dict(row, label=row["id"], group=False) for row in models]
     group = getattr(gateway, "model_group_descriptor", lambda: None)()
     if group is not None:
         rows.append(dict(group, providerID=GROUP_PROVIDER, owned_by="", label="Model group", group=True))
     return rows
 
 
-def select_route(gateway, alias):
+def select_route(gateway, alias, *, include_hidden=False):
     # Match the exact routes offered by the host, including the virtual group.
-    route = next((row for row in model_choices(gateway) if row["id"] == alias), None)
+    route = next((row for row in model_choices(gateway, include_hidden=include_hidden) if row["id"] == alias), None)
     if route is None:
         raise ValueError("请选择已配置的模型或已启用的模型组")
     return route
+
+
+def composer_selection(route, alias, effort):
+    levels = route.get("reasoningLevels", [])
+    return {"alias": alias, "provider": route.get("providerID", ""), "group": route.get("group", False),
+            "levels": levels, "format": route.get("reasoningFormat", "openai"),
+            "effort": reconcile_effort(effort, levels)}
 
 
 def member_key(row):
@@ -73,6 +87,6 @@ def settings(data, *, internal_ready=True):
                for provider in data["providers"]
                if provider["api"] not in MULTIMODAL_APIS and not is_generation_plugin(provider)
                and (provider["api"] != "internal" or internal_ready)
-               for model in provider["models"]]
+               for model in provider["models"] if model.get("hidden") is not True]
     return {"enabled": enabled, "ready": enabled and any(row["available"] for row in members),
-            "members": members, "choices": choices, "limit": MAX_MEMBERS}
+            "members": members, "choices": choices, "limit": MAX_MEMBERS, "routing": routing(data)}

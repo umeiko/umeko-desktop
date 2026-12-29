@@ -1,12 +1,12 @@
 // Command sessions, bounded collection and yield adapted from OpenAI Codex,
 // rust-v0.172.0: codex-rs/core/src/unified_exec/. See licenses/codex-NOTICE.txt.
-import { mkdtemp, open } from "node:fs/promises";
+import { mkdtemp, open, rm, rmdir, lstat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { createJiti } from "jiti";
-import { getPowerShellConfig, getShellConfig } from "./node_modules/@earendil-works/pi-coding-agent/dist/utils/shell.js";
+import * as piShell from "./node_modules/@earendil-works/pi-coding-agent/dist/utils/shell.js";
 import { isUtf8 } from "node:buffer";
 import { assertProcessCommandAllowed, blockedProcessCommand } from "./process-guard.mjs";
 import { launchCommand } from "./command-process.mjs";
@@ -14,6 +14,10 @@ import { formatCommandOutput, outputWindow } from "./command-output.mjs";
 import { POWERSHELL_DISABLED, sandboxCommand, sandboxFailure, windowsPowerShellEnabled } from "./windows-sandbox.mjs";
 
 const modelBytesPerStream = 20_000;
+const monitorBytesPerStream = 32 * 1024;
+const monitorInputLimit = 16 * 1024;
+const monitorInputJobs = 32;
+const expiredLogs = "BACKGROUND_JOB_LOGS_EXPIRED";
 export const DEFAULT_YIELD_MS = 10_000;
 
 let gbkDecoder, strictGbkDecoder;
@@ -65,18 +69,45 @@ async function loadPrimitives() {
   return { BackgroundRegistry };
 }
 
+// Only report on a named artifact in the working directory, never scan for
+// unrelated files. Existing or inaccessible files are not proof of success.
+export async function observeOutput(command, cwd, expectedOutput) {
+  const flag = command.match(/(?:^|\s)--screenshot=(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))/i);
+  const name = expectedOutput || flag?.slice(1).find(Boolean);
+  if (!name || /[\0*?<>|]/.test(name)) return;
+  const file = resolve(cwd, name);
+  if (resolve(file, '..') !== resolve(cwd) || !file.startsWith(resolve(cwd)) || file.slice(resolve(cwd).length).includes(':')) return;
+  async function probe() {
+    try {
+      const info = await lstat(file);
+      return info.isFile() ? {size:info.size, modified:info.mtimeMs} : null;
+    } catch (error) { return error.code === 'ENOENT' ? false : null; }
+  }
+  const before = await probe();
+  return async () => {
+    const after = await probe();
+    const state = after === false ? "missing" : !after || before === null ? "unknown"
+      : after.size === 0 ? "empty" : before && before.size === after.size && before.modified === after.modified
+        ? "unchanged" : "written";
+    return {path:file, state, ...(after && {bytes:after.size}),
+      ...(state === "missing" && {message:"No output file was produced at the expected path."})};
+  };
+}
+
 const snapshot = job => ({ id: job.id, command: job.command, cwd: job.cwd, pid: job.pid,
   status: job.status, exitCode: job.exitCode, signal: job.signal, shell: job.shellName,
   startedAt: job.startedAt, completedAt: job.completedAt,
   stdoutPath: job.logPath, stderrPath: job.errPath, ...(job.error ? { error: job.error } : {}),
   ...(job.reason ? { reason: job.reason } : {}),
+  ...(job.artifact && {artifact:job.artifact}),
   ...(job.sandboxNotice ? { sandboxNotice: job.sandboxNotice } : {}),
   ...(job.sandboxFailure ? { sandboxFailure: job.sandboxFailure } : {}) });
 
-export async function createJobManager({ shellPath, cwd = process.cwd(), host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, onCleanup, onBackgroundChange, waitForSandbox,
-  getBashConfig = getShellConfig } = {}) {
+export async function createJobManager({ shellPath, cwd = process.cwd(), host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, commandLogProfile, onCleanup, onBackgroundChange, waitForSandbox,
+  getBashConfig = piShell.getShellConfig, onDirectoryCleanupFailed } = {}) {
   const { BackgroundRegistry } = await loadPrimitives();
   const registry = new BackgroundRegistry();
+  const inputHistory = new Map();
   const directory = await mkdtemp(join(tmpdir(), "umeko-background-jobs-"));
   let disposed = false, disposal;
   function owned(id) {
@@ -85,7 +116,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     return job;
   }
   function publishBackground(job) {
-    onBackgroundChange?.({ ...snapshot(job), stopping: job.status === "running" && !!job.stopping });
+    onBackgroundChange?.({ ...snapshot(job), toolStop:!!job.toolStop, stopping: job.status === "running" && !!job.stopping });
   }
   function detach(id) {
     const job = owned(id);
@@ -95,26 +126,38 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     }
   }
   async function start({ command, cwd: workingDirectory = cwd, workspace = cwd, env, shellPath: sessionShellPath = shellPath,
-    shellName = "bash", shellConfig, timeoutMs, signal, toolCallId, owner, outputEncoding, stdinOpen = false, background = false } = {}) {
+    shellName = "bash", shellConfig, timeoutMs, signal, toolCallId, owner, outputEncoding, expectedOutput, stdinOpen = false, background = false } = {}) {
     if (disposed) throw new Error("Background job manager is closed");
     if (signal?.aborted) throw new Error("aborted");
     if (typeof command !== "string" || !command.trim()) throw new Error("A command is required");
+    // Pi passes the display name "PowerShell"; policy and command guards use the tool id.
+    shellName = shellName.toLowerCase();
     assertProcessCommandAllowed(command, shellName);
     if (outputEncoding !== undefined && outputEncoding !== "utf8" &&
-        (outputEncoding !== "gbk" || process.platform !== "win32" || shellName.toLowerCase() !== "powershell")) {
+        (outputEncoding !== "gbk" || process.platform !== "win32" || shellName !== "powershell")) {
       throw new Error("GBK output encoding is only supported for local Windows PowerShell commands");
     }
-    const { shell, args, commandTransport } = shellConfig ||
-      (shellName === "powershell" ? getPowerShellConfig() : await getBashConfig(sessionShellPath, signal));
+    const { shell, args, commandTransport = "argv" } = shellConfig ||
+      (shellName === "powershell" ? piShell.getPowerShellConfig() : await getBashConfig(sessionShellPath, signal));
     if (commandTransport === "stdin") throw new Error("Command sessions require a shell that accepts the command as an argument");
+    // Pi 1.8's Git Bash runner reads the command from its environment to avoid
+    // Windows argument truncation. Keep the runner inside the managed job.
+    if (commandTransport === "env" && piShell.SHELL_COMMAND_ENV_VAR) {
+      env = { ...(env ?? process.env), [piShell.SHELL_COMMAND_ENV_VAR]: command };
+    } else if (commandTransport !== "argv") {
+      throw new Error("Unsupported Pi shell command transport");
+    }
     const id = randomUUID(), logPath = join(directory, `${id}.stdout.log`), errPath = join(directory, `${id}.stderr.log`);
     const { policy, notice } = await waitForSandbox?.(signal, { report: true, file: shell }) || {};
     if (disposed || signal?.aborted) throw new Error("aborted");
     if (shellName === "powershell" && !windowsPowerShellEnabled(policy)) throw new Error(POWERSHELL_DISABLED);
-    const launch = sandboxCommand({ file: shell, args: [...args, command], cwd: workingDirectory, env, workspace, policy, stdinOpen });
+    const launch = sandboxCommand({ file: shell, args: commandTransport === "argv" ? [...args, command] : args,
+      cwd: workingDirectory, env, workspace, policy, stdinOpen });
     outputEncoding ??= process.platform === "win32" ? "auto" : "utf8";
-    const child = launchCommand({ host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, file: launch.file, fileArgs: launch.args,
-      cwd: workingDirectory, logPath, errPath, env: launch.env, stdinOpen });
+    const inspectOutput = launch.level === "off" && await observeOutput(command, workingDirectory, expectedOutput);
+    if (disposed || signal?.aborted) throw new Error("aborted");
+    const child = launchCommand({ host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, commandLogProfile,
+      file: launch.file, fileArgs: launch.args, cwd: workingDirectory, logPath, errPath, logId: id, env: launch.env, stdinOpen });
     const job = { id, command, cwd: workingDirectory, child, shellName, logPath, errPath, toolCallId, owner, outputEncoding, stdinOpen,
       status: "running", exitCode: null, signal: null, startedAt: Date.now(),
       sandboxNotice: [notice, launch.notice].filter(Boolean).join("\n") };
@@ -123,14 +166,18 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     let killTimer;
     const abort = () => void kill(id, "aborted").catch(() => {});
     if (timeoutMs !== undefined) killTimer = setTimeout(() => void kill(id, "timeout").catch(() => {}), timeoutMs);
+    const ready = child.ready.then(info => {
+      if (info) Object.assign(job, info, { managedLogs: !!info.logPath });
+    });
     job.donePromise = child.exit.then(async result => {
       clearTimeout(killTimer);
+      await ready;
       job.exitCode = result.code; job.signal = result.signal ?? null; job.error = result.error;
       job.cleanup = { cleanup: result.cleanup, remaining: result.remaining };
       if (launch.level !== "off" && result.code && !job.reason && !result.error) {
         let stderr = "";
         try {
-          const handle = await open(errPath, "r");
+          const handle = await open(job.errPath, "r");
           try {
             const size = (await handle.stat()).size;
             const offset = Math.max(0, size - 8192);
@@ -141,6 +188,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
         } catch { /* The exit result is still available if the log is gone. */ }
         job.sandboxFailure = sandboxFailure(launch.level, launch.allowNetwork, stderr);
       }
+      if (inspectOutput) job.artifact = await inspectOutput();
       job.status = result.cleanup !== "done" ? "failed" : job.reason ? "killed" : result.code === 0 ? "completed" : "failed";
       job.completedAt = Date.now();
       onCleanup?.(job);
@@ -149,15 +197,17 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     });
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
-    const ready = await child.ready.finally(() => signal?.removeEventListener("abort", abort));
-    if (ready) Object.assign(job, ready);
+    await ready.finally(() => signal?.removeEventListener("abort", abort));
     if (signal?.aborted) throw new Error("aborted");
-    if (!job.pid) throw new Error(job.error || "Failed to spawn command");
+    if (!job.pid) {
+      await job.donePromise;
+      throw new Error(job.error || "Failed to spawn command");
+    }
     if (background) detach(id);
     return snapshot(job);
   }
   function status(id) { return snapshot(owned(id)); }
-  async function read(id, { stdoutOffset = 0, stderrOffset = 0, maxBytes = 65536 } = {}) {
+  async function read(id, { stdoutOffset = 0, stderrOffset = 0, maxBytes = 65536 } = {}, follow = false) {
     const job = owned(id);
     const finished = job.status !== "running";
     if (![stdoutOffset, stderrOffset].every(value => Number.isSafeInteger(value) && value >= 0)) throw new Error("Output offsets must be non-negative byte offsets");
@@ -167,12 +217,24 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       try {
         const size = (await handle.stat()).size;
         if (offset > size) throw new Error("Output offset is beyond this job's log");
+        const gap = follow && size - offset > maxBytes;
+        if (gap) offset = size - maxBytes;
         // Up to three look-ahead bytes let even maxBytes:1 advance over a
         // complete UTF-8 character without losing or duplicating its bytes.
-        const buffer = Buffer.alloc(Math.min(maxBytes + 3, size - offset));
-        const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+        let buffer = Buffer.alloc(Math.min(maxBytes + 3, size - offset));
+        let { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+        if (gap) {
+          // Prefer a line boundary when entering the middle of a log, including
+          // for legacy encodings where a byte position can split a character.
+          const newline = buffer.subarray(0, Math.min(bytesRead, 1024)).indexOf(10);
+          if (newline >= 0) {
+            offset += newline + 1;
+            bytesRead -= newline + 1;
+            buffer = buffer.subarray(newline + 1);
+          }
+        }
         const limit = Math.min(bytesRead, maxBytes);
-        const page = (text, count) => ({ text, offset: offset + count, hasMore: offset + count < size });
+        const page = (text, count) => ({ text, offset: offset + count, hasMore: offset + count < size, gap });
         if (job.outputEncoding === "gbk") {
           const count = gbkPageSize(buffer, limit, bytesRead, finished);
           return page(decodeOutput(buffer.subarray(0, count), "gbk"), count);
@@ -187,9 +249,30 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
         return page(utf8.toString("utf8"), count);
       } finally { await handle.close(); }
     }
-    const [stdout, stderr] = await Promise.all([chunk(job.logPath, stdoutOffset), chunk(job.errPath, stderrOffset)]);
-    return { ...snapshot(job), stdout: stdout.text, stderr: stderr.text,
-      stdoutOffset: stdout.offset, stderrOffset: stderr.offset, hasMore: stdout.hasMore || stderr.hasMore };
+    try {
+      const [stdout, stderr] = await Promise.all([chunk(job.logPath, stdoutOffset), chunk(job.errPath, stderrOffset)]);
+      return { ...snapshot(job), stdout: stdout.text, stderr: stderr.text,
+        stdoutOffset: stdout.offset, stderrOffset: stderr.offset, hasMore: stdout.hasMore || stderr.hasMore,
+        ...(follow ? { stdoutGap: stdout.gap, stderrGap: stderr.gap } : {}) };
+    } catch (error) {
+      if (finished && job.managedLogs && error.code === "ENOENT") {
+        throw Object.assign(new Error("Background job output has expired or was removed. The chat receipt may still contain a preview."),
+          { code: expiredLogs });
+      }
+      throw error;
+    }
+  }
+  async function monitor(id, { stdoutOffset, stderrOffset, stdinRevision, initial }) {
+    const job = owned(id);
+    if (!job.background) throw new Error("Unknown background job in this session");
+    const status = job.status;
+    const { stdout, stderr, stdoutOffset: out, stderrOffset: err, stdoutGap, stderrGap, hasMore } =
+      await read(id, { stdoutOffset, stderrOffset, maxBytes: monitorBytesPerStream }, true);
+    const revision = job.stdinRevision ?? 0;
+    return { status, exitCode: job.exitCode, hasMore, stdout, stderr, stdoutOffset: out, stderrOffset: err, stdoutGap, stderrGap,
+      ...(initial === true ? { command: job.command.slice(0, 65536), commandTruncated: job.command.length > 65536 } : {}),
+      ...(revision !== stdinRevision ? { stdin: inputHistory.get(id) ?? "", stdinRevision: revision,
+        stdinTruncated: job.stdinTruncated === true || (revision > 0 && !inputHistory.has(id)) } : {}) };
   }
   async function wait(id, { timeoutMs = 10000, signal } = {}) {
     const job = owned(id);
@@ -207,10 +290,11 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       return { ...(result || snapshot(job)), timedOut: result === null };
     } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
   }
-  async function kill(id, reason = "stopped") {
+  async function kill(id, reason = "stopped", toolStop = false) {
     const job = owned(id);
     if (job.status !== "running") return snapshot(job);
     if (job.killPromise) return job.killPromise;
+    job.toolStop = toolStop;
     job.stopping = true;
     job.killPromise = (async () => {
       job.reason = reason;
@@ -225,6 +309,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     if (job.background) publishBackground(job);
     try { return await job.killPromise; }
     finally {
+      job.toolStop = false;
       job.killPromise = undefined;
       job.stopping = false;
       if (job.background && job.status === "running") publishBackground(job);
@@ -243,31 +328,50 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     }
     assertProcessCommandAllowed(input, job.shellName);
     await job.child.write(input);
+    const previous = inputHistory.get(id);
+    const received = (previous ?? "") + input;
+    let from = Math.max(0, received.length - monitorInputLimit);
+    if (from && /[\uDC00-\uDFFF]/.test(received[from])) from++;
+    inputHistory.delete(id);
+    inputHistory.set(id, received.slice(from));
+    if (inputHistory.size > monitorInputJobs) inputHistory.delete(inputHistory.keys().next().value);
+    job.stdinTruncated ||= from > 0 || (job.stdinRevision > 0 && previous === undefined);
+    job.stdinRevision = (job.stdinRevision ?? 0) + 1;
     return snapshot(job);
   }
-  async function stopRunning(reason) {
-    const running = [...registry.jobs.values()].filter(job => job.status === "running");
+  async function stopRunning(reason, { includeBackground = true } = {}) {
+    const running = [...registry.jobs.values()].filter(
+      job => job.status === "running" && (includeBackground || !job.background)
+    );
     return Promise.all(running.map(async job => {
       try { await kill(job.id, reason); } catch { /* stop reports the outcome below */ }
       return job.cleanup || { cleanup: "failed", remaining: job.pid ? [job.pid] : null };
     }));
   }
-  function dispose() {
+  function dispose({ removeDirectory = false } = {}) {
     if (disposal) return disposal;
     disposed = true;
     disposal = (async () => {
       const results = await stopRunning("session closed");
       if (results.some(result => result.cleanup !== "done")) throw new Error("Could not stop all background jobs");
+      if (removeDirectory) {
+        try { await rm(directory, { recursive: true, force: true, maxRetries: 3 }); }
+        catch (error) {
+          onDirectoryCleanupFailed?.(directory);
+          throw error;
+        }
+      } else await rmdir(directory).catch(() => {});
     })();
     return disposal;
   }
-  return { start, status, read, wait, detach, kill, stopBackground, write, stopRunning,
+  return { start, status, read, monitor, wait, detach, kill, stopBackground, write, stopRunning,
     list: () => [...registry.jobs.values()].map(snapshot), dispose, directory };
 }
 
 const parameters = { type: "object", properties: {
   action: { type: "string", enum: ["start", "status", "read", "write", "wait", "kill", "list"] },
   command: { type: "string", description: "Shell command for start" },
+  expectedOutput: { type:"string", maxLength:512, description:"Optional output filename in cwd for start. On local unsandboxed exit or kill, check artifact.state. A running wait timeout is not a process exit." },
   shell: { type: "string", enum: ["bash", "powershell"], description: "Shell for start (default: bash)" },
   output_encoding: { type: "string", enum: ["utf8", "gbk"], description: "Windows PowerShell start only: force UTF-8 or GBK; omit to detect the encoding" },
   input: { type: "string", description: "Text to send to standard input; include a newline to submit a line" },
@@ -281,26 +385,43 @@ const parameters = { type: "object", properties: {
 
 export function createBackgroundJobsExtension(options = {}) {
   const managers = new Map();
+  const closing = new Map();
+  const childSessions = new Set();
+  const pendingDirectoryCleanup = new Set();
   const sessionId = ctx => ctx?.sessionManager?.getSessionId();
-  const getManager = id => {
+  const getManager = async id => {
+    if (closing.has(id)) await closing.get(id);
     if (!managers.has(id)) managers.set(id, createJobManager({ ...options,
       onCleanup: job => options.onCleanup?.(id, job),
       onBackgroundChange: job => options.onBackgroundChange?.(id, job),
+      onDirectoryCleanupFailed: directory => pendingDirectoryCleanup.add(directory),
     }));
     return managers.get(id);
   };
-  async function dispose(id) {
+  function dispose(id, { removeDirectory = childSessions.has(id) } = {}) {
+    if (closing.has(id)) return closing.get(id);
     const current = managers.get(id);
     if (!current) return;
-    try { await (await current).dispose(); }
-    finally { if (managers.get(id) === current) managers.delete(id); }
+    const release = current.then(manager => manager.dispose({ removeDirectory })).finally(() => {
+      managers.delete(id);
+      closing.delete(id);
+    });
+    closing.set(id, release);
+    return release;
   }
-  async function stop(id) {
+  function disposeChild(id) {
+    if (childSessions.delete(id)) return dispose(id, { removeDirectory: true });
+  }
+  async function stop(id, options) {
     const current = managers.get(id);
-    return current ? (await current).stopRunning("aborted") : [];
+    return current ? (await current).stopRunning("aborted", options) : [];
   }
   async function disposeAll() {
-    return Promise.allSettled([...managers.keys()].map(id => dispose(id)));
+    const results = await Promise.allSettled([...managers.keys()].map(id => dispose(id)));
+    const directories = [...pendingDirectoryCleanup];
+    pendingDirectoryCleanup.clear();
+    const retries = await Promise.allSettled(directories.map(directory => rm(directory, { recursive: true, force: true })));
+    return results.concat(retries);
   }
   async function foreground({ signal, timeout, onData, owner, sessionId: id, waitForExit = false, ...request }) {
     const jobs = await getManager(id);
@@ -343,7 +464,7 @@ export function createBackgroundJobsExtension(options = {}) {
       if (cancelled) await cancelled;
     }
   }
-  function extension(pi) {
+  function extension(pi, child = false) {
     pi.on("tool_call", event => {
       // Pi's native command tools share input.command, including calls made
       // through codemode. Other built-ins are file tools, not shell executors.
@@ -352,8 +473,10 @@ export function createBackgroundJobsExtension(options = {}) {
       const reason = blockedProcessCommand(event.input?.command, name);
       if (reason) return { block: true, reason };
     });
-    pi.on("session_before_switch", (_event, ctx) => dispose(sessionId(ctx)));
-    pi.on("session_shutdown", (_event, ctx) => dispose(sessionId(ctx)));
+    const close = (_event, ctx) => child ? disposeChild(sessionId(ctx)) : dispose(sessionId(ctx));
+    if (child) pi.on("session_start", (_event, ctx) => childSessions.add(sessionId(ctx)));
+    pi.on("session_before_switch", close);
+    pi.on("session_shutdown", close);
     pi.registerTool({ name: "background_job", label: "Background job",
       description: "Manage shell commands in this conversation. Start returns as soon as the command launches. The main desktop session receives a message when a background command ends, so continue other work instead of polling or waiting unless the result is needed immediately. Use the ID returned by bash, PowerShell, or start to read output with byte cursors, write to stdin, wait for exit, or kill the command tree.",
       parameters,
@@ -368,7 +491,7 @@ export function createBackgroundJobsExtension(options = {}) {
             const env = await options.getEnvironment?.(ctx, shellPath, shellName);
             const workspace = ctx?.cwd || options.cwd || process.cwd();
             result = await jobs.start({ command: input.command, env, shellPath, shellName, signal, toolCallId,
-              outputEncoding: input.output_encoding, stdinOpen: true, background: true,
+              expectedOutput: input.expectedOutput, outputEncoding: input.output_encoding, stdinOpen: true, background: true,
               workspace, cwd: resolve(workspace, input.cwd || ".") });
           }
           else if (input.action === "list") result = jobs.list();
@@ -376,17 +499,18 @@ export function createBackgroundJobsExtension(options = {}) {
           else if (input.action === "read") result = await jobs.read(input.id, { ...input, maxBytes: Math.min(input.maxBytes ?? modelBytesPerStream, modelBytesPerStream) });
           else if (input.action === "write") result = await jobs.write(input.id, input.input);
           else if (input.action === "wait") result = await jobs.wait(input.id, { ...input, signal });
-          else if (input.action === "kill") result = await jobs.kill(input.id);
+          else if (input.action === "kill") result = await jobs.kill(input.id, "stopped", true);
           else throw new Error("Unknown background job action");
           return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
         } catch (error) {
-          return { content: [{ type: "text", text: error.message }], isError: true };
+          return { content: [{ type: "text", text: error.message }], isError: true,
+            ...(error.code === expiredLogs ? { details: { code: expiredLogs } } : {}) };
         }
       },
     });
   }
   return {
-    extension, dispose, foreground, stop, disposeAll,
+    extension, childExtension: pi => extension(pi, true), dispose, disposeChild, foreground, stop, disposeAll,
     getManager(id) {
       // Callers inspecting a standalone extension can omit the ID when it has
       // one manager. Tool execution itself always uses its own context.

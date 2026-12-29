@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, unlinkSync, existsSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { filterRecentImages, createRecentImagesExtension } from "../runtime/recent-images.mjs";
@@ -280,4 +281,34 @@ test("extension reads the current getLimit value on each context event", t => {
   assert.deepEqual(retainedIds(extension.apply()), ["c", "d"]);
   limit = 1;
   assert.deepEqual(retainedIds(extension.apply()), ["d"]);
+});
+
+test("computer control retains a distinct prior page and the newest state within the image limit", t => {
+  const files = fixture(t);
+  const frames = ["list", "details", "edit", "saved"];
+  const messages = frames.map((id, i) => ({
+    role:"toolResult", toolName:"computer_use", timestamp:i, content:[{
+      ...image(id), data: i === 0 ? "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC" : "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
+    }]
+  }));
+  const options = {limit:3, screens:new Map(), resolvePath:() => files.path("frame")};
+  const filtered = filterRecentImages(freeze(messages), options);
+  assert.deepEqual(retainedIds(filtered), ["list", "edit", "saved"]);
+  assert.deepEqual(retainedIds(messages), frames);
+  assert.deepEqual(retainedIds(filterRecentImages(messages, {...options, limit:1})), ["saved"]);
+  // Large app screenshots can arrive as JPEG while edits remain PNG.
+  const photon = createRequire(new URL("../runtime/recent-images.mjs",import.meta.url))("@silvia-odwyer/photon-node");
+  const source = photon.PhotonImage.new_from_byteslice(Buffer.from(messages[0].content[0].data,"base64"));
+  try {
+    const jpg = { ...image("writer"), mimeType:"image/jpeg", data:Buffer.from(source.get_bytes_jpeg(90)).toString("base64") };
+    const mixed = [{...messages[0],content:[jpg]},...messages.slice(1)];
+    assert.deepEqual(retainedIds(filterRecentImages(mixed, options)),["writer","edit","saved"]);
+    const invalid = Buffer.from([0xff,0xd8,0xff,0xc0,0,8,8,0xff,0xff,0xff,0xff,1]);
+    mixed[0].content = [{...jpg,data:invalid.toString("base64")}];
+    assert.deepEqual(retainedIds(filterRecentImages(mixed, options)),["edit","saved"]);
+  } finally { source.free(); }
+  const later = [messages[0], {role:"user",content:[]}, ...messages.slice(1)];
+  assert.ok(!retainedIds(filterRecentImages(later, options)).includes("list"));
+  const normal = messages.map(m => ({...m, toolName:"read"}));
+  assert.deepEqual(retainedIds(filterRecentImages(normal, options)), ["edit", "saved"]);
 });

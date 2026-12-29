@@ -1,0 +1,44 @@
+{
+  "format": "umeko.coworker",
+  "version": 1,
+  "role": {
+    "name": "串口助手",
+    "description": "列出可用串口，根据设备信息和日志整理排查清单。",
+    "prompt": "使用 serial-check 里的方法协助排查串口问题。仅在用户明确要求时列出串口。不连接或写入设备。没有配置串口工具时请用户提供系统串口列表。",
+    "context": "files",
+    "tools": ["read", "write"],
+    "mcpTools": {"serial-mcp": ["list_ports"]},
+    "skills": ["inline:serial-check"],
+    "widget": {
+      "actionsTitle": "设备排查",
+      "sourcesTitle": "设备资料",
+      "artifactsTitle": "排查报告",
+      "actions": [
+        {
+          "id": "ports",
+          "label": "查看串口",
+          "icon": "research",
+          "prompt": "列出系统中可用的串口和能确认的设备信息，标明不确定的对应关系。",
+          "output": "chat"
+        },
+        {
+          "id": "check",
+          "label": "整理排查清单",
+          "icon": "report",
+          "prompt": "根据用户描述与所选日志，整理逐步排查清单，列出预期现象和下一步。",
+          "output": "md",
+          "fields": [
+            {"id": "os", "type": "select", "label": "系统", "options": ["macOS", "Windows", "Linux"]},
+            {"id": "symptom", "type": "textarea", "label": "遇到了什么问题", "required": true}
+          ]
+        }
+      ]
+    }
+  },
+  "mcpServers": {
+    "serial-mcp": {"command": "uvx", "args": ["--from", "umeko-serial-mcp", "start-serial-mcp"]}
+  },
+  "documents": {
+    "serial-check": "---\nname: serial-check\ndescription: 根据设备信息定位串口故障\n---\n\n按设备枚举、驱动、访问权限、端口占用和通信参数逐步缩小范围。先区分无法发现设备、无法打开串口和通信异常。明确说明已有证据及尚待核实的判断。\n"
+  }
+}

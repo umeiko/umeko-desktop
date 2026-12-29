@@ -25,7 +25,7 @@ Try a small first task:
 *Choose a project and conversation on the left, then a model and task at the bottom. Click screenshots to view them at full size.*
 
 ::: tip About the screenshots
-Screenshots show the Python / Qt interface from current main with demo data and the pure-white theme. English pages use separately captured English UI.
+Screenshots show the Umeko Desktop interface from current `main` with demo data and the pure-white theme. English pages use separately captured English UI.
 :::
 
 ## 4. Follow along and steer {#_4-follow-along-and-steer}

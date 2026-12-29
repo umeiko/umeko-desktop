@@ -1,4 +1,4 @@
-# Pi 插件管理 Widget
+# 工具与MCP Widget
 
 用户从 Widgets 打开此页，管理当前会话的 Pi 插件及逐工具开关，关闭后页面工作进程停止。本 Widget 无 Agent 方法，也不提供在线市场。
 

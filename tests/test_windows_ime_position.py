@@ -72,6 +72,8 @@ QtObject {
     property string lineSpacing: "standard"
     property var config: ({theme: "white", fontFamily: "", providers: [],
         selectedProvider: "", selectedModel: "", workspace: "", agent: {toolPermissionMode: "auto"}})
+    property var modelSelection: ({provider: "", model: ""})
+    property var providerNames: ({})
     property var themeStyle: ({base: "white", colors: {}})
     property var attachments: []
     property var queuedMessages: []

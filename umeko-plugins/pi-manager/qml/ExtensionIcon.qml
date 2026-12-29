@@ -1,19 +1,39 @@
 import QtQuick
 import QtQuick.Controls.impl
+
 Rectangle {
+    id: root
     required property var colors
+    property bool lineIcons: false
     property string iconName: "package"
-    width: 40; height: width; radius: width/5
-    color: colors.accentBg
-    IconImage {
-        visible:parent.iconName==="code";anchors.fill:parent;source:"assets/pi.svg";color:parent.colors.muted;sourceSize:Qt.size(80,80)
+    readonly property string resolvedName: ["codemode", "tool-search", "mcp", "chatbox", "umeko-control", "background-jobs", "subagents"].indexOf(iconName) >= 0 ? iconName : "package"
+    readonly property bool hasTintVariant: ["background-jobs", "chatbox", "package", "subagents", "umeko-control"].indexOf(resolvedName) >= 0
+    readonly property color softColor: {
+        const dark = !!colors.dark
+        if (resolvedName === "codemode" || resolvedName === "tool-search" || resolvedName === "background-jobs")
+            return colors.tintBlue || (dark ? "#A4B8D2" : "#50668A")
+        if (resolvedName === "chatbox")
+            return colors.tintSage || (dark ? "#94B8A3" : "#446F5B")
+        return colors.tintViolet || (dark ? "#B9AADC" : "#6D598B")
     }
-    Image {
-        visible:parent.iconName!=="code"
-        anchors.fill: parent
-        source: "assets/extensions/" + (["codemode","tool-search","mcp","chatbox","umeko-control","background-jobs","subagents"].indexOf(parent.iconName)>=0 ? parent.iconName : "package") + ".svg"
+    width: 40; height: width; radius: Math.round(width * 0.24)
+    color: colors.accentBg
+
+    IconImage {
+        visible: root.iconName === "code"
+        anchors.centerIn: parent
+        width: Math.round(parent.width * 0.6); height: width
+        source: "assets/pi.svg"
+        color: root.colors.iconMuted || root.colors.muted
+        sourceSize: Qt.size(width, height)
+    }
+    IconImage {
+        visible: root.iconName !== "code"
+        anchors.centerIn: parent
+        width: Math.round(parent.width * 0.58); height: width
+        source: "assets/extensions/" + (!root.lineIcons && root.hasTintVariant ? "tint/" : "") + root.resolvedName + ".svg"
         fillMode: Image.PreserveAspectFit
-        sourceSize.width: parent.width*2
-        sourceSize.height: parent.height*2
+        sourceSize: width > 0 && height > 0 ? Qt.size(width, height) : Qt.size(64, 64)
+        color: root.lineIcons ? (root.colors.accent || root.colors.ink) : root.softColor
     }
 }

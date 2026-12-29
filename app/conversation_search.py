@@ -19,7 +19,20 @@ class ConversationSearch(QAbstractListModel):
         self._busy = self._limit = False
         self._count = self._skipped = self._generation = 0
         self._groups, self._flat = [], []
+        self._projects = {}
         self._worker, self._buffer = None, b''
+        self._stopping = False
+        self._pending = None
+        self._retry = None
+        self._retry_on_exit = False
+        self._idle = QTimer(self)
+        self._idle.setSingleShot(True)
+        self._idle.setTimerType(Qt.PreciseTimer)
+        self._idle.setInterval(60_000)
+        self._idle.timeout.connect(self._reap)
+        self._kill_timer = QTimer(self)
+        self._kill_timer.setSingleShot(True)
+        self._kill_timer.timeout.connect(self._kill_stopping_worker)
         self._pump = QTimer(self)
         self._pump.setSingleShot(True)
         self._pump.timeout.connect(self._drain)
@@ -51,8 +64,11 @@ class ConversationSearch(QAbstractListModel):
             return {}
         group, hit = self._flat[row]
         value = self._groups[group]
-        return ({'kind': 'session', 'sessionId': value['id'], 'title': value['title'], 'count': len(value['hits']), 'collapsed': value['collapsed']}
-                if hit < 0 else {**value['hits'][hit], 'kind': 'match'})
+        if hit >= 0:
+            return {**value['hits'][hit], 'kind': 'match'}
+        return {'kind': 'session', 'sessionId': value['id'], 'title': value['title'],
+                'count': len(value['hits']), 'collapsed': value['collapsed'],
+                **self._projects.get(value['id'], {})}
 
     def _rebuild(self):
         self.beginResetModel()
@@ -105,14 +121,49 @@ class ConversationSearch(QAbstractListModel):
             self._count += len(hits)
 
     def _write(self, job):
-        if self._worker:
-            self._worker.write((json.dumps(job, ensure_ascii=False) + '\n').encode())
+        worker = self._worker
+        data = (json.dumps(job, ensure_ascii=False) + '\n').encode()
+        try:
+            if worker.write(data) == len(data):
+                return
+        except OSError:
+            pass
+        if worker is self._worker:
+            self._pipe_failed()
+
+    def _pipe_failed(self):
+        self._retry_on_exit = True
+        self._stopping = True
+        self._worker.kill()
+
+    def _submit(self, job, *, retry=False):
+        self._idle.stop()
+        if self._stopping:
+            # EOF cannot be undone. Wait for the previous cache writer to exit.
+            self._pending = job
+            return
+        # A reused child can already be dead before Qt delivers finished().
+        # On a new child only a pipe failure warrants retrying, never a loop.
+        self._retry_on_exit = self._worker is not None
+        if self._start():
+            self._retry = None if retry else job
+            self._write(job)
+
+    def _reap(self):
+        worker = self._worker
+        if worker and not self._busy and not self._stopping:
+            self._stopping = True
+            # A stuck helper must not strand a query queued during shutdown.
+            self._kill_timer.start(1000)
+            worker.closeWriteChannel()
+
+    def _kill_stopping_worker(self):
+        if self._stopping and self._worker:
+            self._worker.kill()
 
     def _start(self):
-        if self._worker and self._worker.state() != QProcess.NotRunning:
-            return True
         if self._worker:
-            self._worker.deleteLater()
+            return True
         try:
             program = node_executable()
         except RuntimeError as error:
@@ -128,19 +179,44 @@ class ConversationSearch(QAbstractListModel):
         process.setProgram(program)
         process.setArguments([str(self.controller.root / 'runtime/conversation-search.mjs')])
         process.readyReadStandardOutput.connect(self._read)
-        process.readyReadStandardError.connect(lambda: process.readAllStandardError())
-        process.errorOccurred.connect(lambda _: self._failed(process))
-        process.finished.connect(lambda *_: self._failed(process))
+        process.readyReadStandardError.connect(process.readAllStandardError)
+        process.errorOccurred.connect(self._process_error)
+        process.finished.connect(self._finished)
         process.start()
-        return True
+        return self._worker is process
 
-    def _failed(self, process):
-        if self._worker is process and self._busy:
+    def _process_error(self, error):
+        if error == QProcess.FailedToStart:  # No finished signal in this case.
+            self._finished()
+        elif error in (QProcess.ReadError, QProcess.WriteError) and self.sender() is self._worker:
+            self._pipe_failed()
+
+    def _finished(self):
+        process = self.sender()
+        if self._worker is not process:
+            return
+        self._idle.stop()
+        self._kill_timer.stop()
+        self._pump.stop()
+        self._worker, self._buffer = None, b''
+        self._stopping = False
+        process.deleteLater()
+        job = self._pending
+        retry = self._retry if self._retry_on_exit else None
+        self._pending = self._retry = None
+        if job is not None:
+            self._submit(job)
+        elif retry is not None:
+            self._submit(retry, retry=True)
+        elif self._busy:
             self._busy, self._error = False, '本地搜索进程已退出，请重试'
             self.changed.emit()
 
     def _read(self):
-        self._buffer += bytes(self._worker.readAllStandardOutput())
+        process = self.sender()
+        if process is not self._worker or self._stopping:
+            return
+        self._buffer += bytes(process.readAllStandardOutput())
         if not self._pump.isActive(): self._pump.start(0)
 
     def _drain(self):
@@ -154,7 +230,12 @@ class ConversationSearch(QAbstractListModel):
                 continue
             if event.get('id') != self._generation:
                 continue
+            self._retry = None
             kind = event.get('type')
+            if kind in ('done', 'error'):
+                self._idle.start()
+            if not self._busy:
+                continue
             if kind == 'matches': self._add(event['items'])
             elif kind in ('preparing', 'searching'): self._phase = kind
             elif kind == 'source_error': self._skipped += 1
@@ -167,8 +248,13 @@ class ConversationSearch(QAbstractListModel):
 
     @Slot()
     def cancel(self):
-        self._generation += 1
-        self._write({'type': 'cancel', 'id': self._generation})
+        if self._busy:
+            self._generation += 1
+            self._pending = self._retry = None
+            if self._worker and not self._stopping:
+                # serve() drops cancelled output. An empty replacement aborts
+                # the old job and replies done only after its files are released.
+                self._write({'type': 'search', 'id': self._generation, 'query': ''})
         self._busy, self._phase = False, 'stopped'
         self.changed.emit()
 
@@ -178,7 +264,7 @@ class ConversationSearch(QAbstractListModel):
         self._query = self._error = self._phase = ''
         self._count = self._skipped = 0
         self._limit = False
-        self.beginResetModel(); self._groups.clear(); self._flat.clear(); self.endResetModel()
+        self.beginResetModel(); self._groups.clear(); self._flat.clear(); self._projects.clear(); self.endResetModel()
         self.changed.emit()
 
     @Slot(str, 'QVariantMap')
@@ -186,22 +272,39 @@ class ConversationSearch(QAbstractListModel):
         self.clear()
         self._query = text
         if not text.strip(): self.changed.emit(); return
-        self._busy, self._phase = True, 'preparing'
-        self.changed.emit()
-        if not self._start(): return
         controller = self.controller
-        workspace = str(Path(controller._view.workspace).resolve()) if controller._view.workspace else ''
+        # Global means all projects in the current mode. Cowork's launcher
+        # supplies its own set of instances, including on the empty home view.
+        scope = options.get('scope', 'global')
+        cowork = controller.cowork.active
+        instances = controller.cowork.profiles if cowork else None
+        project_only = not cowork and scope == 'project'
+        if project_only:
+            current = controller._project_workspace_key(controller._view.workspace)
+        show_projects = not cowork and scope == 'global'
+        if show_projects:
+            names = {os.path.normcase(p['path']): p.get('name') for p in controller.store.data['projects']
+                     if isinstance(p, dict) and isinstance(p.get('path'), str)}
+        include = [term.strip().casefold() for term in options.get('include', '').split(',') if term.strip()]
+        exclude = [term.strip().casefold() for term in options.get('exclude', '').split(',') if term.strip()]
         sources = []
         for saved in controller._sessions:
-            if bool(saved.get('cowork')) != bool(controller._view.cowork): continue
-            saved_workspace = saved.get('workspace', '')
-            if (str(Path(saved_workspace).resolve()) if saved_workspace else '') != workspace: continue
-            if options.get('scope') == 'session' and saved['id'] != controller._view.id: continue
+            if scope == 'session' and saved['id'] != controller._view.id:
+                continue
+            if cowork:
+                if saved.get('cowork') not in instances: continue
+            elif saved.get('cowork'):
+                continue
+            workspace = saved.get('workspace') or ''
+            if project_only and controller._project_workspace_key(workspace) != current:
+                continue
             title = saved['title'].casefold()
-            include = [term.strip().casefold() for term in options.get('include', '').split(',') if term.strip()]
-            exclude = [term.strip().casefold() for term in options.get('exclude', '').split(',') if term.strip()]
             if include and not any(term in title for term in include) or any(term in title for term in exclude): continue
             session = {key: saved.get(key, '') for key in ('id', 'title', 'file')}
+            session['workspace'] = workspace
+            if show_projects:
+                name = names.get(os.path.normcase(workspace)) or Path(workspace).name or workspace
+                self._projects[saved['id']] = {'projectName': name, 'workspace': workspace}
             record = controller._pool.find(saved['id'])
             if record:
                 session['leaf'] = record.search_leaf
@@ -216,9 +319,12 @@ class ConversationSearch(QAbstractListModel):
         if not rg.is_file():
             self._busy, self._error = False, '未找到内置 ripgrep，请修复客户端安装'
             self.changed.emit(); return
-        self._write({'type': 'search', 'id': self._generation, 'query': text, 'options': options,
-                     'workspace': workspace, 'cache': str(controller.store.directory / 'cache/conversation-search-v1'),
-                     'rg': str(rg), 'sessions': sources, 'maxResults': 20000})
+        self._generation += 1
+        self._busy, self._phase = True, 'preparing'
+        self._submit({'type': 'search', 'id': self._generation, 'query': text, 'options': options,
+                      'cache': str(controller.store.directory / 'cache/conversation-search-v1'),
+                      'rg': str(rg), 'sessions': sources, 'maxResults': 20000})
+        self.changed.emit()
 
     @Slot(int)
     def open(self, row):
@@ -245,27 +351,38 @@ class ConversationSearch(QAbstractListModel):
         record = self.controller._pool.find(hit['sessionId'])
         if record is None:
             self.controller.toast.emit('原消息已不可用，请刷新搜索'); self.jumpReady.emit(-1, ''); return
-        self.controller._activate(record)
+        # A cold read-only preview already activated the destination.
+        if self.controller._view is not record:
+            self.controller._activate(record)
         target = self.controller._chat_model.row_for_entry(hit['entryId'])
         if target < 0: self.controller.toast.emit('原消息已不可用，请刷新搜索')
         else: self.controller._chat_model.requestRange(target, target)
         self.jumpReady.emit(target, hit['entryId'])
 
+    def _reset_worker(self):
+        self._idle.stop()
+        self._kill_timer.stop()
+        self._pump.stop()
+        self._buffer = b''
+        self._pending = self._retry = None
+        self._busy = False
+
     def retire(self):
         """Stop a cache writer without waiting on the GUI thread."""
-        self._pump.stop()
-        worker, self._worker = self._worker, None
+        self._reset_worker()
+        worker = self._worker
         if worker:
-            worker.blockSignals(True)
+            self._stopping = True
             worker.kill()
-            worker.finished.connect(worker.deleteLater)
         return worker
 
     def close(self):
-        self._pump.stop()
+        self._reset_worker()
         if self._worker:
             worker, self._worker = self._worker, None
             worker.blockSignals(True)
-            worker.write(b'{"type":"cancel"}\n'); worker.closeWriteChannel()
+            if not self._stopping:
+                worker.closeWriteChannel()
+            self._stopping = False
             if not worker.waitForFinished(1000): worker.kill(); worker.waitForFinished(1000)
             worker.deleteLater()
