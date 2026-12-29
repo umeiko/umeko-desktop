@@ -680,7 +680,9 @@ fn do_scan_entries(
         .map_err(|e| format!("seek scan failed: {e}"))?;
     let remaining = size.saturating_sub(offset) as usize;
     let mut raw = Vec::with_capacity(remaining);
-    file.read_to_end(&mut raw)
+    // Match the Python scanner's snapshot boundary. Bytes appended while
+    // parsing must remain visible to the next incremental scan.
+    (&mut file).take(remaining as u64).read_to_end(&mut raw)
         .map_err(|e| format!("read failed: {e}"))?;
     if cancelled.load(Ordering::Relaxed) {
         return Err("cancelled".to_string());
@@ -918,8 +920,8 @@ fn do_scan_entries(
         tail,
         cwd,
         latest,
-        size: end_size,
-        mtime_ns: end_mtime_ns,
+        size,
+        mtime_ns,
         entries,
         subagent_owners: subagent_owners.into_iter().collect(),
         compaction_events: compaction_events.into_iter().collect(),

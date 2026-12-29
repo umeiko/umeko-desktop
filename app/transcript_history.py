@@ -165,7 +165,10 @@ class RecentHistory(QObject):
         if result.get('error') or not result['snapshot'].matches_source():
             retries = self._error_counts.get(err_key, 0) + 1
             self._error_counts[err_key] = retries
-            if retries <= MAX_ERROR_RETRIES and (record.history_wanted or recent.matches_source()):
+            # Growth during projection invalidates both snapshots. Resume from
+            # the committed offset even before the reader requests older rows.
+            if retries <= MAX_ERROR_RETRIES and (not result.get('error') or record.history_wanted
+                                                 or recent.matches_source()):
                 self.complete(record)
             return
         self._error_counts.pop(err_key, None)

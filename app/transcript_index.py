@@ -540,6 +540,21 @@ class Snapshot:
     def page(self, page, live_subagents=frozenset()):
         return {row:self.resolve(value, live_subagents) for row, value in self.warm(page).items()}
 
+    def require_prefix(self, db, end):
+        """Check an exclusive snapshot-relative end inside the caller's read transaction."""
+        revision = int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0])
+        if revision == self.revision:
+            return
+        if revision > self.revision:
+            # Later suffix replacements supersede every boundary to their right.
+            # The rightmost boundary therefore has the newest revision in range.
+            boundary = db.execute(
+                'SELECT revision FROM display_changes WHERE seq < ? ORDER BY seq DESC LIMIT 1',
+                (self.row_offset + end,)).fetchone()
+            if boundary and boundary[0] <= self.revision:
+                return
+        raise StaleIndex('Transcript index has been refreshed')
+
     def warm(self, page):
         """One page with its stored states, read into the shared cache when missing.
 
@@ -549,8 +564,8 @@ class Snapshot:
         if all(value is not None for value in cached.values()):
             return cached
         with _open_connection(self.database, readonly=True) as db:
-            if int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]) != self.revision:
-                raise StaleIndex('Transcript index has been refreshed')
+            db.execute('BEGIN')
+            self.require_prefix(db, min(self.count, (page + 1) * PAGE_ROWS))
             result = {}
             for row in db.execute('SELECT seq,body,logical,continuation,last FROM display WHERE seq>=? AND seq<?', (self.row_offset + page * PAGE_ROWS, min(self.row_offset + self.count, self.row_offset + (page + 1) * PAGE_ROWS))):
                 value = json.loads(zlib.decompress(row['body']))
@@ -581,8 +596,7 @@ class Snapshot:
         start, end = self.row_offset, self.row_offset + self.count
         with _open_connection(self.database, readonly=True) as db:
             db.execute('BEGIN')
-            if int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]) != self.revision:
-                raise StaleIndex('Transcript index has been refreshed')
+            self.require_prefix(db, self.count)
             if users_only:
                 rows = db.execute('''WITH recent AS (
                         SELECT d.logical FROM questions q JOIN display d ON d.seq=q.row
@@ -657,13 +671,12 @@ class Snapshot:
     def copy_text(self, row):
         with _open_connection(self.database, readonly=True) as db, Path(self.source).open('rb') as source:
             db.execute('BEGIN')
-            if int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]) != self.revision:
-                raise StaleIndex('聊天内容已更新，请重新复制')
-            bounds = db.execute('''SELECT MIN(first_native),MAX(last_native) FROM display
+            bounds = db.execute('''SELECT MIN(first_native),MAX(last_native),MAX(seq) FROM display
                 WHERE logical=(SELECT logical FROM display WHERE seq=?)''', (row + self.row_offset,)).fetchone()
+            self.require_prefix(db, (bounds[2] - self.row_offset if bounds[2] is not None else row) + 1)
             if bounds[0] is None:
                 return ''
-            entries = db.execute('SELECT e.offset,e.length FROM native n JOIN entries e ON e.id=n.id WHERE n.pos>=? AND n.pos<=? ORDER BY n.pos', tuple(bounds))
+            entries = db.execute('SELECT e.offset,e.length FROM native n JOIN entries e ON e.id=n.id WHERE n.pos>=? AND n.pos<=? ORDER BY n.pos', bounds[:2])
             pieces, previous = [], ''
             for value in entries:
                 source.seek(value['offset'])
@@ -1474,7 +1487,12 @@ class TranscriptRepository:
                         break
                     stable_rows += 1
             count = db.execute('SELECT COUNT(*) FROM display').fetchone()[0]
+            # Upgrade existing caches on write without forcing a full reindex.
+            db.execute('CREATE TABLE IF NOT EXISTS display_changes(seq INTEGER PRIMARY KEY, revision INTEGER)')
+            db.execute('INSERT OR IGNORE INTO display_changes VALUES(0, ?)', (previous_revision,))
             if not append or stable_rows != count or count != int(meta['count']):
+                db.execute('DELETE FROM display_changes WHERE seq >= ?', (stable_rows,))
+                db.execute('INSERT INTO display_changes VALUES(?, ?)', (stable_rows, previous_revision + 1))
                 body_revision += 1
             native_count = db.execute('SELECT COUNT(*) FROM native').fetchone()[0]
             question_count = db.execute('SELECT COUNT(*) FROM questions').fetchone()[0]

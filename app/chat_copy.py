@@ -21,13 +21,7 @@ def _indexed_selection(snapshot, first, last, loaded):
     offset = snapshot.row_offset
     with connect(snapshot.database) as db:
         db.execute('BEGIN')
-        meta = dict(db.execute("SELECT key,value FROM meta WHERE key IN ('revision','prefix_revision','prefix_rows')"))
-        if int(meta.get('revision', -1)) != snapshot.revision:
-            # An append can update the index without changing every visible row.
-            same_prefix = (int(meta.get('prefix_revision', -1)) == snapshot.revision
-                           and last_missing + offset < int(meta.get('prefix_rows', 0)))
-            if not same_prefix:
-                raise StaleIndex('聊天内容已更新，请重新选择后再试')
+        snapshot.require_prefix(db, last_missing + 1)
         rows = iter(db.execute('SELECT seq,body,continuation FROM display WHERE seq>=? AND seq<=? ORDER BY seq',
                                (first + offset, last_missing + offset)))
         entry = next(rows, None)

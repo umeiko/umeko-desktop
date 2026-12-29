@@ -2453,7 +2453,7 @@ ApplicationWindow {
                     if (!currentPane) return
                     // Keep the outgoing pane drawn without a gap, so its text
                     // and code colours stay exactly as they were.
-                    if (!welcomeShown) currentPane.holding = true
+                    if (!welcomeShown && !currentPane.concealed) currentPane.holding = true
                     currentPane.deactivate()
                 }
                 function releaseBodies(pane) {
@@ -2503,6 +2503,7 @@ ApplicationWindow {
                         currentPane.openingRows = currentPane.firstFrameRows ? currentPane.view.count : 0
                         currentPane.firstPaintReady = !currentPane.restoreTimedOut
                         currentPane.concealed = false
+                        currentPane.holding = false
                         if (currentPane.messageModel.partialHistory)
                             historyGeneration = stagedGeneration
                         fillKey = currentPane.viewKey
@@ -2551,10 +2552,14 @@ ApplicationWindow {
                     const at = paneOrder.indexOf(key)
                     if (at >= 0) paneOrder.splice(at, 1)
                     paneOrder.push(key)
-                    if (heldPane && heldPane !== previous && heldPane !== pane) park(heldPane)
-                    heldPane = null
-                    if (previous && previous !== pane && previous.holding) heldPane = previous
-                    else if (previous && previous !== pane) park(previous)
+                    // An interrupted attachment has never painted. Retain the
+                    // last drawn pane, even if it is itself the return target.
+                    const returning = heldPane === pane && pane.renderReady && pane.attachedBodyEpoch === epoch
+                    if (heldPane === pane) heldPane = null
+                    if (previous && previous !== pane && previous.holding) {
+                        if (heldPane && heldPane !== previous) park(heldPane)
+                        heldPane = previous
+                    } else if (previous && previous !== pane) park(previous)
                     pane.holding = false
                     heldWelcome = welcomeShown && previous !== pane
                     currentPane = pane
@@ -2576,6 +2581,7 @@ ApplicationWindow {
                     pane.restoreTimedOut = false
                     pane.attachedBodyEpoch = epoch
                     pane.concealed = true
+                    pane.holding = returning
                     pane.current = true
                     pane.view.restoring = true
                     // A changed viewport needs positioning. The initial blank

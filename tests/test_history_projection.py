@@ -56,6 +56,54 @@ class ProjectionTests(unittest.TestCase):
                 fresh = index.TranscriptRepository(self.root / str(step)).open(self.path)
                 self.assertEqual(actual, self.rows(fresh))
 
+    def test_open_history_survives_metadata_and_message_appends(self):
+        self.append([message(str(i), 'user', f'row {i}', str(i - 1) if i > 1 else None)
+                     for i in range(1, 5001)])
+        visible = self.repo.open(self.path)
+        self.assertEqual(visible.count, 5000)
+        metadata = (b'{"type":"session_info","id":"a","parentId":"5000","name":"Review"}\n'
+                    b'{"type":"session_info","id":"b","parentId":"a","name":"Review2"}\n')
+        self.assertEqual(len(metadata), 132)
+        with self.path.open('ab') as stream:
+            stream.write(metadata)
+        self.assertFalse(visible.matches_source())
+        self.assertEqual(visible.copy_text(0), 'row 1')
+        for phase in ('metadata', 'message'):
+            if phase == 'message':
+                self.append([message('next', 'user', 'new', 'b')])
+            refreshed = self.repo.open(self.path)
+            self.assertEqual(refreshed.count, 5000 if phase == 'metadata' else 5001)
+            for i in (1, 2, 2500):
+                with self.subTest(phase=phase, copy=i):
+                    self.assertEqual(visible.copy_text(i - 1), f'row {i}')
+            for attempt in range(2):
+                with self.subTest(phase=phase, attempt=attempt):
+                    self.assertEqual(visible.page(0)[0]['text'], 'row 1')
+
+    def test_append_during_projection_and_branch_replacement(self):
+        self.append([message(str(i), 'user', f'row {i}', str(i - 1) if i else None)
+                     for i in range(5000)])
+        project = self.repo._project
+
+        def append_before_commit(*args):
+            project(*args)
+            self.append([message('more', 'user', 'next', '4999')])
+
+        with patch.object(self.repo, '_project', append_before_commit):
+            visible = self.repo.open(self.path)
+        current = self.repo.open(self.path)
+        self.assertEqual(current.parsed_entries, 1)
+        self.assertEqual(current.copy_text(5000), 'next')
+        self.assertEqual(visible.copy_text(2499), 'row 2499')
+        self.assertEqual(visible.page(0)[1]['text'], 'row 1')
+        self.append([message('branch', 'user', 'replacement', '0')])
+        changed = self.repo.open(self.path)
+        self.assertEqual(changed.copy_text(1), 'replacement')
+        with self.assertRaises(index.StaleIndex):
+            visible.copy_text(1)
+        with self.assertRaises(index.StaleIndex):
+            visible.page(10)
+
     def test_filtered_native_positions_and_copy(self):
         from app.message_attachments import ATTACHMENT_HEADER
         self.append([message('a', 'user', '问题'),
@@ -171,6 +219,18 @@ class SchedulingTests(unittest.TestCase):
             submit.assert_not_called()
             self.preview._completed(dict(lane='fg', epoch=-1, cancelled=True))
             self.app.processEvents()
+            submit.assert_called_once()
+
+    def test_growth_before_commit_resumes_without_scroll(self):
+        self.record.history_wanted = False
+        recent = self.record.transcript
+        recent.matches_source = lambda: False
+        stale = SimpleNamespace(matches_source=lambda: False)
+        self.ctrl.transcripts = SimpleNamespace()
+        self.history.frameReady(1)
+        with patch.object(self.history.pool, 'submit') as submit:
+            self.history._finished(dict(id='session', recent=recent, generation=1,
+                                        snapshot=stale, same=True))
             submit.assert_called_once()
 
     def test_scroll_during_finalization(self):
