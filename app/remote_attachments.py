@@ -136,26 +136,26 @@ class RemoteAttachments(QObject):
         self._local = {}
         self.fingerprinted.connect(self._finish_local, Qt.QueuedConnection)
 
-    def _start_fingerprint(self, item, holder, notify):
+    def _start_fingerprint(self, item, holder, notify, persist):
         path = item['path']
         with open(path, 'rb', buffering=0) as handle:
             version = _file_version(handle)
         cancel = threading.Event()
         future = self._pool.submit(_fingerprint, path, version, item['size'], cancel)
-        self._local[id(item)] = item, holder, notify, future, cancel
+        self._local[id(item)] = item, holder, notify, future, cancel, persist
         future.add_done_callback(lambda done: self.fingerprinted.emit((id(item), done))
                                  if not cancel.is_set() else None)
         return future
 
     def cancel_removed(self):
-        for key, (item, holder, _, future, cancel) in list(self._local.items()):
+        for key, (item, holder, _, future, cancel, _) in list(self._local.items()):
             if not any(entry is item for entry in holder()):
                 del self._local[key]
                 cancel.set()
                 future.cancel()
                 self.localFinished.emit()
 
-    def stage_local(self, items, holder, notify):
+    def stage_local(self, items, holder, notify, *, persist=None):
         for item in items:
             if (not item.get('path') or item.get('kind') not in ('image', 'file')
                     or item.get('sha256') or item.get('unavailable') or id(item) in self._local
@@ -166,7 +166,7 @@ class RemoteAttachments(QObject):
             if item.get('size', UPLOAD_LIMIT_BYTES + 1) > UPLOAD_LIMIT_BYTES:
                 continue
             try:
-                self._start_fingerprint(item, holder, notify)
+                self._start_fingerprint(item, holder, notify, persist)
             except OSError:
                 item['unavailable'] = True
                 continue
@@ -178,7 +178,7 @@ class RemoteAttachments(QObject):
             return
         del self._local[key]
         self.localFinished.emit()
-        item, holder, notify, _, _ = job
+        item, holder, notify, _, _, persist = job
         if not any(entry is item for entry in holder()):
             return
         try:
@@ -189,6 +189,10 @@ class RemoteAttachments(QObject):
             return  # The upload callback reports the failure.
         if digest:
             item['sha256'] = digest
+            # Save the draft revision without rebuilding the composer's chip model.
+            if persist is not None:
+                persist()
+                return
         else:
             item.update(unavailable=True, uploadError=FILE_CHANGED_TEXT)
         notify()
@@ -239,7 +243,7 @@ class RemoteAttachments(QObject):
             return 0
 
     # ----- local files -------------------------------------------------------
-    def stage(self, record, holder, notify, *, restoring=False) -> bool:
+    def stage(self, record, holder, notify, *, restoring=False, persist=None) -> bool:
         """Upload the local file entries just added to ``holder()`` (a remote record's list).
 
         Call after the existing code appended entries. Each new local entry
@@ -248,7 +252,7 @@ class RemoteAttachments(QObject):
         """
         remote = self.remote_for(getattr(record, 'workspace', ''))
         if not remote:
-            self.stage_local(holder(), holder, notify)
+            self.stage_local(holder(), holder, notify, persist=persist)
             return False
         items = holder()
         changed = False
@@ -301,7 +305,7 @@ class RemoteAttachments(QObject):
             if not item.get('sha256'):
                 item.update(capture_attachment_metadata(item))
                 try:
-                    fingerprint = self._start_fingerprint(item, holder, notify)
+                    fingerprint = self._start_fingerprint(item, holder, notify, persist)
                 except (OSError, KeyError):
                     reject(item, '无法读取附件')
                     changed = True
@@ -462,7 +466,7 @@ class RemoteAttachments(QObject):
 
     def close(self):
         self._requests.close()
-        for key, (_, _, _, future, cancel) in list(self._local.items()):
+        for key, (_, _, _, future, cancel, _) in list(self._local.items()):
             if future.done():
                 self._finish_local((key, future))
             else:
@@ -480,15 +484,20 @@ def stage_pane_attachments(pane, record, key, holder, emit):
     """Publish new attachments even for panes without persistent drafts."""
     from copy import deepcopy
 
-    def changed():
+    def save():
         if getattr(record, 'draft_deleted', False):
             return
         persist = getattr(pane, '_persist_draft', None)
         if persist is not None:
             persist(key, attachments=deepcopy(holder()))
+
+    def changed():
+        if getattr(record, 'draft_deleted', False):
+            return
+        save()
         emit()
 
-    if not service(pane.controller).stage(record, holder, changed):
+    if not service(pane.controller).stage(record, holder, changed, persist=save):
         changed()
 
 

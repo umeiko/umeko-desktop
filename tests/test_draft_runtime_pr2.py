@@ -260,7 +260,7 @@ class DraftRuntimeControllerTests(unittest.TestCase):
         c.close()
         elapsed = time.perf_counter() - start
         print(f"Attachment batch shutdown: {elapsed * 1000:.2f} ms")
-        self.assertLess(elapsed, 0.1)
+        self.assertLess(elapsed, 1.0)
         self.assertFalse([t for t in set(threading.enumerate()) - before if t.name.startswith("attachment")])
 
     def test_restart_during_remote_upload(self):

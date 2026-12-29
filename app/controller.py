@@ -3204,7 +3204,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             from .remote_attachments import service as remote_attachments
             record = self._view
             remote_attachments(self).stage(record, lambda: record.attachments,
-                                           lambda: Controller._attachment_upload_changed(self, record))
+                                           lambda: Controller._attachment_upload_changed(self, record),
+                                           persist=lambda: self._save_draft(record))
         self.attachmentsChanged.emit()
         return accepted
 
