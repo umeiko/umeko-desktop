@@ -8,13 +8,30 @@ const setup = async () => {
     sessionManager:{getSessionFile:()=>'',getSessionId:()=>id,getCwd:()=>'/tmp'},getActiveToolNames:()=>[],
     getContextUsage:()=>({tokens:id==='a'?1200:3200,contextWindow:10000,percent:id==='a'?12:32}),
     prompt:async()=>{throw new Error('Opening and compacting a child must never prompt it');},
-    subscribe:()=>()=>{},compact:async()=>{calls.push(id);},dispose:async()=>{}});
+    subscribe(listener){this.send=listener;return ()=>{delete this.send;};},
+    compact:async()=>{calls.push(id);},dispose:async()=>{}});
   const adapter=createSubagentExtension({emit:e=>events.push(e),loadPackage:async()=>({getService:()=>null,factory:()=>{}}),
     restoreSession:async row=>{const session=make(row.id);sessions.set(row.id,session);return session;}});
   await adapter.extension({events:{on:(type, handler)=>{handlers.set(type,handler);return()=>handlers.delete(type);}},on(){},appendEntry(){}});
   adapter.hydrate(['a','b','busy'].map(id=>({type:'custom',customType:'umeko-subagent',data:{version:1,tool:{id:'subagent:'+id,name:'subagent',subagent:{id,status:'completed',outputFile:'/native/'+id}}}})));
   return {adapter,events,calls,sessions,handlers};
 };
+for (const emoji of ['👩‍💻', '👍🏽', '🇯🇵']) {
+  test(`live tool_execution_end keeps ${emoji} whole at 8192 UTF-16 units`, async t => {
+    const {adapter,events,sessions}=await setup();
+    t.after(()=>adapter.dispose());
+    await adapter.command({action:'watch',id:'a'});
+    await new Promise(resolve=>setImmediate(resolve));
+    for (let room=1; room<=emoji.length; room++) {
+      const prefix='a'.repeat(8192-room);
+      sessions.get('a').send({type:'tool_execution_end',toolCallId:String(room),toolName:'read',
+        result:{content:[{type:'text',text:prefix+emoji+'!'}]}});
+      const tool=events.find(e=>e.type==='subagent_event' && e.id==='a' && e.event.id===String(room)).event;
+      assert.equal(tool.state,'done');
+      assert.equal(tool.result,prefix+(room===emoji.length ? emoji : ''));
+    }
+  });
+}
 test('the read-only count follows loaded sessions and drops a disposed child', async () => {
   const {adapter,handlers}=await setup();
   const counts = {running:0, queued:0, completed:0, error:0, stopped:0};

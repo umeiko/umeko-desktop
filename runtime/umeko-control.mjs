@@ -96,7 +96,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
     },
     extension(pi, { runPiCommand, canRunPiCommand = () => false, globalCoordinator = false, manageSelf } = {}) {
       const actions = ['list', 'chat', 'reply', 'requests', 'set_model'];
-      const optionalText = maxLength => Type.Optional(Type.String({maxLength}));
+      const optionalText = (maxLength, description) => Type.Optional(Type.String({maxLength, description}));
       let soulNoteCallsInRun = 0;
       let petBubblesInRun = 0;
       let consecutivePetBubbles = 0;
@@ -114,21 +114,23 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
       }
       pi.registerTool({
         name: SUPER_AGENT, label: '全局智能体', exposure: 'direct',
+        promptSnippet: 'List, contact and manage persistent Super Agents.',
+        promptGuidelines: ['Use super_agent list for target IDs. Chat replies arrive asynchronously, so do not poll.'],
         description: 'Talk to persistent Super Agents (全局智能体). list returns targets. chat starts or continues a conversation using targetId and text. The reply arrives asynchronously. Do not poll. For incoming requests use reply with requestId and result (default completed). requests shows your own recent exchanges. set_model changes a Super Agent model.' +
           (globalCoordinator ? ' You can also chat with ordinary sessions using session: IDs from list. self_status lists your available and loaded Skills and tools. create_skill saves and mounts a new plain Skill (name, description, content). mount/unmount take arrays of skills (exact IDs) and/or tools (native names). compact optionally takes instructions. reload refreshes your runtime. These actions apply to yourself only, without targetId. Run changes alone and wait for the runtime result.'
             : ' create optionally takes name, instructions, model, character and a stable requestKey for retries. delete removes the specified agent: targetId only when requested by the user.'),
         parameters: Type.Object({
-          action: Type.String({enum: globalCoordinator ? [...actions, ...SELF_ACTIONS] : [...actions, 'create', 'delete']}),
-          targetId: optionalText(80), text: optionalText(8000), requestId: optionalText(40), result: optionalText(8000),
-          status: Type.Optional(Type.String({enum:['progress', 'completed', 'failed', 'cancelled']})),
+          action: Type.String({description: 'Agent or conversation operation', enum: globalCoordinator ? [...actions, ...SELF_ACTIONS] : [...actions, 'create', 'delete']}),
+          targetId: optionalText(80, 'Destination ID from list'), text: optionalText(8000, 'Message to send'), requestId: optionalText(40, 'Incoming request ID to reply to'), result: optionalText(8000, 'Reply to the requesting agent'),
+          status: Type.Optional(Type.String({description: 'Outcome of this reply', enum:['progress', 'completed', 'failed', 'cancelled']})),
           access: Type.Optional(Type.String({enum:['read','write'], description:'Optional Git worktree task mode. Omit for normal chat.'})),
-          model: optionalText(200), reasoningEffort: optionalText(64),
+          model: optionalText(200, 'Model ID'), reasoningEffort: optionalText(64, 'Reasoning level for the model'),
           ...(globalCoordinator ? {
-            name:optionalText(64), description:optionalText(1024), content:optionalText(65536), instructions:optionalText(2000),
-            skills:Type.Optional(Type.Array(Type.String({maxLength: 169}), {maxItems: 32})),
-            tools:Type.Optional(Type.Array(Type.String({enum:CORE_TOOLS}), {maxItems: CORE_TOOLS.length})),
-          } : {name:optionalText(60), instructions:optionalText(8000),
-            character:optionalText(80), requestKey:optionalText(80)}),
+            name: optionalText(64, 'Agent or Skill name'), description: optionalText(1024, 'Skill summary'), content: optionalText(65536, 'Skill instructions'), instructions: optionalText(2000, 'Agent or compaction instructions'),
+            skills:Type.Optional(Type.Array(Type.String({maxLength: 169}), {maxItems: 32, description: 'Exact Skill IDs to mount or unmount'})),
+            tools:Type.Optional(Type.Array(Type.String({enum:CORE_TOOLS}), {maxItems: CORE_TOOLS.length, description: 'Native tool names to mount or unmount'})),
+          } : {name: optionalText(60, 'Agent or Skill name'), instructions: optionalText(8000, 'Agent or compaction instructions'),
+            character: optionalText(80, 'Character ID'), requestKey: optionalText(80, 'Stable key for retrying creation')}),
         }, {additionalProperties:false}),
         execute: async (_id, args, signal) => {
           if (globalCoordinator && SELF_ACTIONS.includes(args.action)) {
@@ -142,13 +144,15 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
       });
       if (globalCoordinator) pi.registerTool({
         name: REPLY_TO_GROUPCHAT, label: '回复群聊', exposure: 'direct',
+        promptSnippet: 'Reply to a tagged group chat message.',
+        promptGuidelines: ['Use reply_to_groupchat only during a tagged group chat turn.'],
         description: 'Post one visible reply to the group chat during a tagged (from group chat) turn. Provide text, local attachments in items, or both. Attach files from your working directory or from the current group message. Images display inline. Address one recipient, default user, or use the listed member ID for a handoff. Never address everyone. Replies to the user end the chain. A teammate already invited to the same user message will not be woken again.',
         parameters: Type.Object({
-          text: Type.Optional(Type.String({minLength: 1, maxLength: 4000})),
+          text: Type.Optional(Type.String({minLength: 1, maxLength: 4000, description: 'Group chat reply'})),
           items: Type.Optional(Type.Array(Type.Object({
             path: Type.String({minLength: 1, maxLength: 4096, description: 'Workspace-relative or absolute local file path, or a local file URL'}),
-          }), {minItems: 1, maxItems: 8})),
-          recipient: Type.Optional(Type.String({minLength: 1, maxLength: 80, default: 'user'})),
+          }), {minItems: 1, maxItems: 8, description: 'Local attachments for the reply'})),
+          recipient: Type.Optional(Type.String({minLength: 1, maxLength: 80, default: 'user', description: 'User or listed group member ID'})),
           messageId: Type.Optional(Type.Integer({minimum: 1, description: 'data.sequence of an earlier delivery in the current turn'})),
         }),
         execute: async (_id, args, signal) => {
@@ -240,11 +244,14 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
       });
       pi.registerCommand('help', { description: 'Umeko documentation directory', handler: async (_args, ctx) => ctx.ui.notify(umekoDocs(), 'info') });
       pi.registerTool({ name: UMEKO_TOOL, label: '管理 Umeko', exposure: 'direct',
+        promptSnippet: globalCoordinator ? 'Look up Umeko help and available models.' : 'Inspect and configure Umeko Desktop and Widgets.',
+        promptGuidelines: ['Use umeko_desktop help for unfamiliar operations. A queued operation has not completed yet.'],
         description: 'Inspect and configure this Umeko desktop. Call a task-specific tool by its own name when available. Use help topic "cowork" for Coworker roles and action cards. Use help with topic "settings" for completion sounds and desktop pet speech or "themes" for color themes and chat wallpaper. Use widgets.list or widgets.docs to discover unfamiliar Widget interfaces. Queued or accepted operations are not completed.' +
           (globalCoordinator ? '' : ' For another desktop chat use sessions.list, sessions.send(id, text), sessions.status(requestId), then sessions.result(requestId, waitSeconds=30). For context overflow use sessions.recover(id) from another chat, then sessions.result. Reuse the requestId until done. See help topic "sessions".') +
           ' For widgets.call, read result on completed or failed. On accepted, use requestId with widgets.result.' +
           (canRunPiCommand() ? ' Use pi.run with arguments.command (and optional scope: global or project) for commands in the embedded Pi session.' : ''),
-        parameters: Type.Object({ operation: Type.String({ minLength: 1, maxLength: 80 }), arguments: Type.Optional(Type.Record(Type.String(), Type.Unknown())) }),
+        parameters: Type.Object({ operation: Type.String({ minLength: 1, maxLength: 80, description: 'Desktop operation name, such as help or models.list' }),
+          arguments: Type.Optional(Type.Record(Type.String(), Type.Unknown(), {description: 'Parameters documented for this operation'})) }),
         execute: async (id, params, signal, onUpdate, ctx) => {
           const args = params.arguments || {};
           if (getBoundWidgetTools().some(tool => tool.name === params.operation) && pi.getActiveTools().includes(params.operation)) {

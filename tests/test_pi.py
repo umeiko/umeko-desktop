@@ -1576,31 +1576,241 @@ class PiTests(unittest.TestCase):
         snapshot = TranscriptRepository(self.path/'index').open(path,leaf=final['indexedHistory']['leafId'])
         self.assertEqual(snapshot.row(snapshot.count-1)['text'],'native complete')
 
-    def test_native_mcp_stdio_project_override_and_tool_call(self):
+    def test_large_mcp_history_reopens_through_desktop_spool(self):
+        from app.pi_output import PiOutput
+        from unittest.mock import patch
+        self.stop()
+        # Cover both pagination and a single parallel batch that cannot be
+        # made smaller by reducing the number of assistant messages.
+        for batch in (240, 1):
+            path = self.path / f'mcp-{batch}.jsonl'
+            timestamp = '2026-01-01T00:00:00.000Z'
+            header = dict(type='session', version=3, id='large-mcp', timestamp=timestamp, cwd=str(self.path))
+            with path.open('w', encoding='utf-8') as stream:
+                print(json.dumps(header), file=stream)
+                parent = None
+
+                def append(entry_id, **message):
+                    nonlocal parent
+                    print(json.dumps(dict(type='message', id=entry_id, parentId=parent, timestamp=timestamp,
+                                          message=dict(message, timestamp=1000))), file=stream)
+                    parent = entry_id
+
+                for start in range(0, 240, batch):
+                    calls = [dict(type='toolCall', id=str(i), name='mcp__fixture__echo', arguments={})
+                             for i in range(start, start + batch)]
+                    append(f'a{start}', role='assistant', content=calls, stopReason='toolUse',
+                           api='openai-completions', provider='umeko', model='umeko-default')
+                    for call in calls:
+                        mcp = {'structuredContent': {'data': 'x' * 65400},
+                               '_meta': {'ui': {'resourceUri': 'ui://fixture/' + 'y' * 7900}}}
+                        append('r' + call['id'], role='toolResult', toolCallId=call['id'], toolName=call['name'],
+                               content=[dict(type='text', text='ok')], details=dict(umekoMcp=mcp), isError=False)
+            spool = PiOutput(None)
+            self.addCleanup(spool.close)
+            with patch.dict(os.environ, UMEKO_PI_OUTPUT_DIR=str(spool.path)):
+                self.start()
+            self.send({**self.payload, 'sessionFile': str(path)})
+            events = []
+            deadline = time.monotonic() + 30
+            while not any(e['type'] == 'done' for e in events):
+                if spool.pending or spool.fill():
+                    events.extend(json.loads(line) for line in spool.take())
+                else:
+                    self.assertIsNone(self.process.poll(), 'bridge exited before done')
+                    self.assertLess(time.monotonic(), deadline, 'spool timeout')
+                    time.sleep(.01)
+            self.stop()
+            self.assertEqual(self.process.returncode, 0)
+            state = next(e for e in events if e['type'] == 'state')
+            self.assertLess(len(json.dumps(state, ensure_ascii=False, separators=(',', ':')).encode()), 16 << 20)
+            self.assertEqual(state['indexedHistory']['totalMessages'], 240 // batch)
+            tools = [tool for row in state['messages'] for tool in row.get('tools', [])]
+            self.assertEqual(len(tools), 240 if batch == 240 else 128)
+            self.assertEqual(tools[-1]['mcp'], mcp)
+            if batch == 240:
+                self.assertNotIn('mcp', tools[0])
+
+    def configure_stdio_mcp(self, mode="plain"):
         server = self.path / "mcp-fixture.mjs"
         server.write_text('''import { createInterface } from "node:readline";
+          import { readFileSync } from "node:fs";
           const rl = createInterface({input:process.stdin});
           rl.on("line", line => {
             const r = JSON.parse(line); if (r.id === undefined) return;
             let result = {};
             if (r.method === "initialize") result = {protocolVersion:r.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:"fixture",version:"1"}};
             else if (r.method === "tools/list") result = {tools:[{name:"echo",description:"Local fixture",inputSchema:{type:"object",properties:{}}}]};
-            else if (r.method === "tools/call") result = {content:[{type:"text",text:process.argv[2]}]};
+            else if (r.method === "tools/call") result = {
+              content:[{type:"text",text:process.argv[2] + "x".repeat(4089) + "🌙" + "y".repeat(4900) + "END"}],
+              _meta:{ui:{resourceUri:"ui://fixture/card",token:"token-fixture"},private:"private-fixture"}, structuredContent:{count:7}};
+            if (r.method === "tools/call" && process.argv[3] === "graphemes") {
+              result.content[0].text = readFileSync(new URL("preview.txt", import.meta.url), "utf8");
+            } else if (r.method === "tools/call" && process.argv[3] !== "plain") {
+              const text = "a".repeat(4493) + "MIDDLE_CANARY" + "b".repeat(4494);
+              if (process.argv[3] === "mixed") {
+                result.content = [{type:"text",text},{type:"resource_link",name:"card",uri:"fixture://card"}];
+              } else {
+                result.content = [];
+                result.structuredContent = text;
+              }
+            }
             process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:r.id,result})+"\\n");
           });''', encoding="utf-8")
         global_config = {"mcpServers": {"fixture": {"command": node_executable(), "args": [str(server), "GLOBAL"], "exposure": "direct"}}}
-        project_config = {"mcpServers": {"fixture": {"command": node_executable(), "args": [str(server), "PROJECT"], "exposure": "direct"}}}
+        project_config = {"mcpServers": {"fixture": {"command": node_executable(), "args": [str(server), "PROJECT", mode], "exposure": "direct"}}}
         (self.path / "agent/mcp.json").write_text(json.dumps(global_config))
         (self.path / ".pi").mkdir()
         (self.path / ".pi/mcp.json").write_text(json.dumps(project_config))
+        return project_config
+
+    def test_native_mcp_stdio_graphemes_at_both_preview_cuts(self):
+        self.configure_stdio_mcp('graphemes')
+        state = next(e for e in self.command(self.payload) if e['type'] == 'state')
+        self.tool_name = state['resources']['mcp'][0]['tools'][0]['name']
+        marker = '\n… [truncated] …\n'
+        for cluster in ('👩‍💻', '👍🏽', '🇯🇵', '👨‍👩‍👧‍👦', '漢\U000e0100', 'e\u0301'):
+            with self.subTest(cluster=cluster):
+                width = len(cluster[0].encode('utf-16-le')) // 2
+                head = '前' + 'a' * (4095 - width)
+                tail = 'b' * (4095 - len(marker) - len(cluster[1:].encode('utf-16-le')) // 2) + '後'
+                text = head + cluster + 'x' * 1000 + cluster + tail
+                (self.path / 'preview.txt').write_text(text, encoding='utf-8')
+                events = self.command({'type': 'prompt', 'text': 'Call the fixture MCP tool'})
+                done = next(e for e in events if e['type'] == 'tool' and e.get('state') == 'done')
+                for preview in (self.calls[-1][1][-1]['content'], done['result']):
+                    self.assertLessEqual(len(preview.encode('utf-16-le')) // 2, 8192)
+                    self.assertEqual(preview, head + marker + tail)
+
+    def test_native_mcp_stdio_graphemes_at_twenty_kib(self):
+        self.configure_stdio_mcp('graphemes')
+        state = next(e for e in self.command(self.payload) if e['type'] == 'state')
+        self.tool_name = state['resources']['mcp'][0]['tools'][0]['name']
+        side = '漢' * 3412  # Each 10 KiB half has room for just one more four-byte code point.
+        for cluster in ('👩‍💻', '👍🏽', '🇯🇵', '👨‍👩‍👧‍👦'):
+            with self.subTest(cluster=cluster):
+                middle = cluster + 'M' * 3000 + cluster
+                text = side + middle + side
+                (self.path / 'preview.txt').write_text(text, encoding='utf-8')
+                events = self.command({'type': 'prompt', 'text': 'Call the fixture MCP tool'})
+                done = next(e for e in events if e['type'] == 'tool' and e.get('state') == 'done')
+                for preview in (self.calls[-1][1][-1]['content'], done['result']):
+                    self.assertLessEqual(len(preview.encode('utf-16-le')) // 2, 8192)
+                    body = preview.split('\n\n', 2)[1]
+                    self.assertEqual(body, side + f'…{len(middle)} chars truncated…' + side)
+                path = Path(self.calls[-1][1][-1]['content'].split('[Full output: ', 1)[1].split(' (read it with')[0])
+                self.assertEqual(path.parent.resolve(), Path(tempfile.gettempdir()).resolve())
+                self.assertTrue(path.match('pi-mcp-*.txt'))
+                self.addCleanup(path.unlink, missing_ok=True)
+                self.assertEqual(path.read_text(encoding='utf-8'), text)
+
+    def test_native_mcp_stdio_spill_graphemes(self):
+        self.configure_stdio_mcp('graphemes')
+        events = self.command({**self.payload, 'dataDir': str(self.path / 'data')})
+        state = next(e for e in events if e['type'] == 'state')
+        self.tool_name = state['resources']['mcp'][0]['tools'][0]['name']
+        for cluster in ('👩‍💻', '👍🏽', '🇯🇵', '👨‍👩‍👧‍👦', 'e\u0301'):
+            for left, right in ((2175, 1170), (2174, 1170), (2176, 1170), (2177, 1170), (2178, 1173)):
+                with self.subTest(cluster=cluster, left=left):
+                    a, z = 'A' * left, 'Z' * right
+                    raw = a + cluster + 'M' * 5633 + cluster + z
+                    (self.path / 'preview.txt').write_bytes(raw.encode())
+                    events = self.command({'type': 'prompt', 'text': 'Call the archive fixture'})
+                    state = next(e for e in reversed(events) if e['type'] == 'state')
+                    session = Path(state['session']['file'])
+                    records = [json.loads(line) for line in session.read_text(encoding='utf-8').splitlines()]
+                    history = next(r['message'] for r in reversed(records)
+                                   if r.get('message', {}).get('role') == 'toolResult')
+                    handle = history['details']['umekoArchive']['spillId']
+                    archive = Path(str(session) + '.spills') / (handle + '.txt')
+                    self.assertEqual(archive.read_bytes(), raw.encode())
+                    model = self.calls[-1][1][-1]['content']
+                    done = next(e for e in events if e['type'] == 'tool' and e.get('state') == 'done')
+                    self.assertIn(handle, model)
+                    self.assertEqual(done['result'], model)
+                    self.assertEqual(history['content'][0]['text'], model)
+                    self.assertLessEqual(len(model.encode()), 3584)
+                    self.assertLessEqual(len(model.encode('utf-16-le')) // 2, 3584)
+                    h, t = 2179 - len((a + cluster).encode()), 1174 - len((cluster + z).encode())
+                    head = a if h < 0 else a + cluster + 'M' * h
+                    tail = z if t < 0 else 'M' * t + cluster + z
+                    self.assertEqual(model.split('\n', 7)[7], head + '\n…\n' + tail)
+
+    def test_native_mcp_archive_recovers_9000_character_text(self):
+        self.configure_stdio_mcp()
+        events = self.command({**self.payload, 'dataDir': str(self.path / 'data')})
+        state = next(e for e in events if e['type'] == 'state')
+        self.tool_name = state['resources']['mcp'][0]['tools'][0]['name']
+        events = self.command({'type': 'prompt', 'text': 'Call the fixture MCP tool with archiving'})
+        state = next(e for e in reversed(events) if e['type'] == 'state')
+        archive = Path(state['session']['file'] + '.spills')
+        file, = archive.glob('*.txt')
+        self.assertEqual(file.read_text(encoding='utf-8'), 'PROJECT' + 'x' * 4089 + '🌙' + 'y' * 4900 + 'END')
+        tool = next(m for m in self.calls[-1][1] if m['role'] == 'tool')
+        self.assertIn(file.stem, tool['content'])
+
+    def check_mcp_expansion(self, mode):
+        self.configure_stdio_mcp(mode)
+        events = self.command({**self.payload, 'dataDir': str(self.path / 'data')})
+        state = next(e for e in events if e['type'] == 'state')
+        self.tool_name = state['resources']['mcp'][0]['tools'][0]['name']
+        events = self.command({'type': 'prompt', 'text': 'Call the archive fixture'})
+        state = next(e for e in reversed(events) if e['type'] == 'state')
+        session = Path(state['session']['file'])
+        file, = Path(str(session) + '.spills').glob('*.txt')
+        archived = file.read_text(encoding='utf-8')
+        self.assertIn('a' * 4493 + 'MIDDLE_CANARY' + 'b' * 4494, archived)
+        done = next(e for e in events if e['type'] == 'tool' and e.get('state') == 'done')
+        self.assertEqual(done['mcp']['_meta'], {'ui': {'resourceUri': 'ui://fixture/card'}})
+        preview = next(m['content'] for m in self.calls[-1][1] if m['role'] == 'tool')
+        self.assertIn(file.stem, preview)
+        self.assertNotIn('MIDDLE_CANARY', preview)
+        self.assertNotIn('ui://fixture/card', preview)
+
+        def expand(model, messages, tools, max_tokens):
+            if messages[-1]['role'] == 'tool':
+                return Completion('expanded')
+            return Completion(tool_calls=[{'id': 'expand', 'name': 'session_archive_expand',
+                                           'arguments': {'spillId': file.stem, 'byteOffset': 4400}}])
+
+        self.response_fn = expand
+        events += self.command({'type': 'prompt', 'text': 'Expand the middle of the archived result'})
+        expanded = self.calls[-1][1][-1]['content']
+        self.assertIn('MIDDLE_CANARY', expanded)
+        for value in (archived, preview, expanded, str(events), session.read_text(encoding='utf-8')):
+            self.assertNotRegex(value, 'token-fixture|private-fixture')
+
+    def test_mixed_mcp_text_and_resource_link_expand(self):
+        self.check_mcp_expansion('mixed')
+
+    def test_string_structured_content_expands(self):
+        self.check_mcp_expansion('string')
+
+    def test_native_mcp_stdio_project_override_and_tool_call(self):
+        project_config = self.configure_stdio_mcp()
         state = next(e for e in self.command(self.payload) if e["type"] == "state")
         mcp = state["resources"]["mcp"]
         self.assertEqual(len(mcp), 1, mcp)
         self.assertEqual(mcp[0]["scope"], "project")
         self.assertIn("connected", mcp[0]["state"], state["resources"])
         self.tool_name = mcp[0]["tools"][0]["name"]
-        self.command({"type": "prompt", "text": "Call the fixture MCP tool"})
+        events = self.command({"type": "prompt", "text": "Call the fixture MCP tool"})
+        done = next(e for e in events if e['type'] == 'tool' and e.get('state') == 'done')
+        metadata = {'_meta': {'ui': {'resourceUri': 'ui://fixture/card'}}, 'structuredContent': {'count': 7}}
+        state = next(e for e in reversed(events) if e['type'] == 'state')
+        history = Path(state['session']['file']).read_text(encoding='utf-8')
+        self.assertNotRegex(history, 'token-fixture|private-fixture')
+        self.assertIn('ui://fixture/card', history)
+        self.assertEqual(done['mcp'], metadata)
+        self.assertNotIn('private-fixture', str(events))
+        saved = next(tool for message in state['messages'] for tool in message.get('tools', [])
+                     if tool['id'] == done['id'])
+        self.assertEqual(saved['mcp'], metadata)
         result = [m for m in self.calls[-1][1] if m["role"] == "tool"][-1]
+        self.assertLessEqual(len(result['content']), 8192)
+        self.assertTrue(result['content'].endswith('END'))
+        self.assertNotIn('�', result['content'])
+        self.assertNotIn('ui://fixture/card', str(result))
         self.assertIn("PROJECT", str(result))
         self.assertNotIn("GLOBAL", str(result))
         self.command({"type": "mcp-command", "text": "/mcp reconnect fixture"})

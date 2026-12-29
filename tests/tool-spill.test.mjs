@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createToolSpillHandler, detectDataset, handleToolResultSpill as spill,
+import { buildSpillStub, createToolSpillHandler, detectDataset, handleToolResultSpill as spill,
   shouldExemptTool, resolveFullToolSource } from '../runtime/tool-spill.mjs';
 import { spillPath, readSpillSlice } from '../runtime/session-archive-files.mjs';
 import { SessionManager } from '../runtime/releases/coding-1.5.2/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js';
@@ -29,6 +29,74 @@ function fixture(t) {
   const sessionFile = sessionManager.getSessionFile();
   return { root, enabled: true, sessionFile, sessionManager, activeSpillIds: new Set() };
 }
+
+test('spill preview keeps whole clusters at both byte boundaries', () => {
+  for (const g of ['👩‍💻', '👍🏽', '🇯🇵', '👨‍👩‍👧‍👦', 'e\u0301']) {
+    for (const [left, right] of [[2175, 1170], [2174, 1170], [2176, 1170], [2177, 1170],
+      [2178, 1173], [2179 - Buffer.byteLength(g), 1174 - Buffer.byteLength(g)]]) {
+      const a = 'A'.repeat(left), z = 'Z'.repeat(right);
+      const raw = a + g + 'M'.repeat(5633) + g + z;
+      const ref = { spillId: 'sp_' + 'a'.repeat(32), format: 'text', bytes: Buffer.byteLength(raw) };
+      const stub = buildSpillStub(ref, raw);
+      const headRoom = 2179 - Buffer.byteLength(a + g), tailRoom = 1174 - Buffer.byteLength(g + z);
+      const head = headRoom < 0 ? a : a + g + 'M'.repeat(headRoom);
+      const tail = tailRoom < 0 ? z : 'M'.repeat(tailRoom) + g + z;
+      assert.ok(stub.isWellFormed() && stub.length <= 3584 && Buffer.byteLength(stub) <= 3584);
+      assert.equal(stub.split('\n').slice(7).join('\n'), head + '\n…\n' + tail, g + ' at ' + left);
+    }
+  }
+});
+
+test('structured samples, field names and page labels stop before a split cluster', () => {
+  for (const g of ['👩‍💻', '👍🏽', '🇯🇵', '👨‍👩‍👧‍👦', 'e\u0301']) {
+    const name = 'K'.repeat(47) + g;
+    const sample = 'A'.repeat(358) + g + big;
+    const data = detectDataset(JSON.stringify([[sample]]));
+    assert.equal(data.samples[0], '["' + 'A'.repeat(358));
+    const ref = { spillId: 'sp_' + 'b'.repeat(32), format: 'json-array', bytes: 9000,
+      rows: 1, page: 'P'.repeat(11) + g };
+    const stub = buildSpillStub(ref, '', { ...data, fields: [{ name, type: 'string' }] });
+    assert.ok(stub.includes('Page: ' + 'P'.repeat(11) + '\n'));
+    assert.ok(stub.includes('Fields: ' + 'K'.repeat(47) + ':string'));
+  }
+});
+
+test('9000-character MCP text retains the missing middle in the archive', async t => {
+  const { withDesktopMcpResult } = await import('../runtime/mcp-connection-pool.mjs');
+  const ctx = fixture(t);
+  const text = 'a'.repeat(4497) + 'MIDDLE' + 'b'.repeat(4497);
+  const name = 'mcp__fixture__text';
+  const tool = withDesktopMcpResult({ name, execute: () => convertMcpResult('fixture', 'text', {content: blocks(text)}) });
+  const response = await tool.execute();
+  assert.equal(response.details.truncated, true);
+  const saved = await spill({toolName: name, ...response}, ctx);
+  assert.ok(saved);
+  assert.equal(disk(ctx, saved), text);
+});
+
+test('mixed MCP preserves model images and only archives text fields', async t => {
+  const { withDesktopMcpResult } = await import('../runtime/mcp-connection-pool.mjs');
+  const ctx = fixture(t);
+  const text = 'a'.repeat(4493) + 'MIDDLE_CANARY' + 'b'.repeat(4494);
+  const image = { type: 'image', mimeType: 'image/png', data: 'AQID' };
+  const name = 'mcp__fixture__mixed';
+  const raw = { content: [...blocks(text), { ...image, _meta: { private: 'secret' } },
+    { type: 'resource', resource: { uri: 'fixture://note', text: 'note', _meta: { private: 'secret' } } }],
+    _meta: { private: 'secret' } };
+  const tool = withDesktopMcpResult({ name, execute: () => convertMcpResult('fixture', 'mixed', raw) });
+  const saved = await spill({ toolName: name, ...await tool.execute() }, ctx);
+  assert.equal(disk(ctx, saved), text + '\nnote');
+  assert.deepEqual(saved.content.slice(1), [image]);
+  assert.doesNotMatch(JSON.stringify(saved.content), /secret|MIDDLE_CANARY/);
+});
+
+test('a short model label does not hide a long structured string from expansion', async t => {
+  const ctx = fixture(t);
+  const text = 'q'.repeat(9000);
+  const result = await spill(event('label', { toolName: 'mcp__fixture__text',
+    structuredContent: { content: blocks('label'), structuredContent: text, _meta: { private: 'secret' } } }), ctx);
+  assert.equal(disk(ctx, result), text);
+});
 
 test('8191/8192 bytes inclusive and short array samples by index', async t => {
   const ctx = fixture(t);
@@ -295,8 +363,211 @@ test('MCP prefers complete text and decoded resource files through trusted alias
 
 test('generic previews redact paths without damaging URL, MIME, date or brackets', async t => {
   assert.equal(shouldExemptTool(event('x',{toolName:null})).exempt, true);
-  const safe = 'https://example.com/v1/items application/json 2026/12/23 [foo/bar]';
+  const safe = 'Press / to search. Choose yes / no to continue. https://example.com/v1/items application/json 2026/12/23 [foo/bar]';
   const preview = stub(await spill(event(safe + ' C:\\Users\\alice\\secret.txt (/Users/alice/secret.txt) ' + big), fixture(t)));
   assert.ok(preview.includes(safe + ' [path] ([path])'));
   assert.ok(!preview.includes('alice'));
+});
+
+test('curly quotes end a path before surrounding prose', async t => {
+  const raw = '打开‘C:\\vault\\file.txt’即可。\n‘C:\\vault\\file.txt’now\nC:\\O’Brien\\CURLY61.txt';
+  const result = await spill(event(raw + '\n' + big), fixture(t));
+  assert.ok(stub(result).includes('打开‘[path]’即可。\n‘[path]’now\n[path]\n'));
+});
+
+test('Unicode apostrophes stay inside paths in summaries, desktop previews and session JSONL', async t => {
+  const cases = [
+    ["C:\\2026's\\PRIVATE79.txt", '[path]'],
+    ["'C:\\张'三\\PRIVATE80.txt'", "'[path]'"],
+    ['‘C:\\张’三\\PRIVATE80.txt’', '‘[path]’'],
+    ['‘C:\\A’\u0301s\\PRIVATE78.txt’', '‘[path]’'],
+    ["打开'C:\\vault\\file.txt'即可。", "打开'[path]'即可。"],
+    ["打开'C:\\vault\\file.txt'后点击'确定'。", "打开'[path]'后点击'确定'。"],
+    ["打开'C:\\vault\\说明'后点击'确定'。", "打开'[path]'后点击'确定'。"],
+    ["打开'C:\\vault\\O'Brien.txt'后点击'确定'。", "打开'[path]'后点击'确定'。"],
+    ['打开‘C:\\vault\\file.txt’后点击‘确定’。', '打开‘[path]’后点击‘确定’。'],
+    ["Click 'C:\\vault\\a.txt'then'OK'", "Click '[path]'then'OK'"],
+    ["Click 'C:\\vault\\a.txt'then 'OK/Cancel'", "Click '[path]'then 'OK/Cancel'"],
+    ["打开'C:\\vault\\a.txt'和'C:\\vault\\b.txt'", "打开'[path]'和'[path]'"],
+    ["'C:\\vault\\O'Brien.txt'and'C:\\vault\\b.txt'", "'[path]'and'[path]'"],
+    ['/.env', '[path]'],
+    ...['Press / to search.', 'Choose yes / no to continue.', '/help', 'https://example.com/a/b']
+      .map(line => [line, line]),
+    ['‘C:\\Cafe\u0301’s\\PRIVATE72.txt’', '‘[path]’'],
+    ["'C:\\Cafe\u0301's\\PRIVATE73.txt'", "'[path]'"],
+    ['‘C:\\Лук’ян\\PRIVATE74.txt’', '‘[path]’'],
+    ['C:\\Лук’ян\\PRIVATE74.txt', '[path]'],
+    ['‘C:\\o\u0308\u0323’s\\PRIVATE75.txt’', '‘[path]’'],
+    ["'C:\\O'Brien's\\PRIVATE76.txt'", "'[path]'"],
+    ['C:\\𐐀’𐐨\\file.txt', '[path]'],
+    ["'C:\\vault\\O'Brien's\\file.txt'", "'[path]'"],
+    ["'C:\\vault\\file.txt'now\nnext'", "'[path]'now\nnext'"],
+    ["打开'C:\\vault\\file.txt'即可。'ok'", "打开'[path]'即可。'ok'"],
+    ['‘C:\\vault\\O’Brien.txt’', '‘[path]’'],
+    ['C:\\D’Ávila\\PRIVATE68.txt', '[path]'],
+    ['‘C:\\D’Ávila\\PRIVATE68.txt’', '‘[path]’'],
+    ['‘C:\\vault\\O’Brien’s\\file.txt’', '‘[path]’'],
+    ['打开‘C:\\vault\\file.txt’即可。', '打开‘[path]’即可。'],
+    ['C:\\O’Brien\\CURLY61.txt', '[path]'],
+    ['‘C:\\vault\\file.txt’and‘C:\\vault\\b.txt’', '‘[path]’and‘[path]’'],
+    ["C:\\D'Ávila\\PRIVATE68.txt", '[path]'],
+    ["'C:\\vault\\O'Brien.txt'", "'[path]'"],
+    ["'C:\\vault\\file.txt'", "'[path]'"],
+    ['See ‘C:\\vault\\file.txt’ in docs.', 'See ‘[path]’ in docs.'],
+    ['‘C:\\vault\\file.txt’now\rnext’', '‘[path]’now\rnext’'],
+    ['‘C:\\vault\\file.txt’now\nnext’', '‘[path]’now\nnext’'],
+  ];
+  await assertSpillPaths(t, cases);
+});
+
+test('double apostrophes allow spaces in paths while quoted prose stays visible', async t => {
+  await assertSpillPaths(t, [
+    ["'C:\\vault\\O'Brien's medical report.pdf'", "'[path]'"],
+    ["'C:\\O'Brien's Documents\\PRIVATE81.txt'", "'[path]'"],
+    ["'C:\\vault\\O'Brien's folder'", "'[path]'"],
+    ["'C:\\张'三'四\\PRIVATE82.txt'", "'[path]'"],
+    ["打开'C:\\vault\\file.txt'后打开'readme.md'。", "打开'[path]'后打开'readme.md'。"],
+  ]);
+});
+
+test('mixed-script and spaced names with multiple apostrophes stay private', async t => {
+  await assertSpillPaths(t, [
+    ["'C:\\张's Documents\\O'Brien\\PRIVATE-report.pdf'", "'[path]'"],
+    ["'C:\\vault\\O'Brien and D'Angelo family photos'", "'[path]'"],
+    ["'C:\\vault\\O'Brien's'", "'[path]'"],
+    ["打开'C:\\vault\\file.txt'后点击'确认 提交'。", "打开'[path]'后点击'确认 提交'。"],
+  ]);
+});
+
+async function assertSpillPaths(t, cases) {
+  const ctx = fixture(t);
+  const toolName = 'mcp__fixture__list';
+  const lines = cases.map(([line]) => line);
+  const expected = cases.map(([, safe]) => safe);
+  const text = lines.join('\n') + '\n' + big;
+  const result = await spill(event(text, { toolName,
+    details: { umekoMcp: { structuredContent: { lines } } } }), ctx);
+  assert.deepEqual(result.details.umekoMcp.structuredContent.lines, expected);
+  assert.ok(stub(result).includes(expected.join('\n') + '\n'));
+  assert.equal(disk(ctx, result), text);
+  ctx.sessionManager.appendMessage({ role: 'assistant', content: blocks('start'), timestamp: Date.now() });
+  ctx.sessionManager.appendMessage({ role: 'toolResult', toolName, toolCallId: 'a',
+    content: result.content, details: result.details, timestamp: Date.now() });
+  const jsonl = fs.readFileSync(ctx.sessionFile, 'utf8');
+  assert.ok(jsonl.includes(JSON.stringify(expected)));
+  assert.doesNotMatch(jsonl, /vault|Brien|Angelo|family photos|Ávila|Лук|ян|PRIVATE(?:\d+|-report)|CURLY61/);
+}
+
+test('inline root dotfiles are hidden in text and nested preview keys and values', async t => {
+  const ctx = fixture(t);
+  const line = 'Read /.env for details.';
+  const safe = 'Read [path] for details.';
+  const text = line + '\n' + big;
+  const result = await spill(event(text, { toolName: 'mcp__fixture__list',
+    details: { umekoMcp: { structuredContent: { nested: { [line]: line } } } } }), ctx);
+  assert.ok(stub(result).includes(safe));
+  assert.deepEqual(result.details.umekoMcp.structuredContent.nested, { [safe]: safe });
+  assert.equal(disk(ctx, result), text);
+});
+
+test('MCP field summaries hide root dotfiles before adding the type', async t => {
+  const ctx = fixture(t);
+  const structuredContent = { '/.env': 'secret' };
+  const text = JSON.stringify([structuredContent, { padding: big }]);
+  const toolName = 'mcp__fixture__list';
+  const result = await spill(event('list', { toolName, structuredContent: { content: blocks(text), structuredContent },
+    details: { umekoMcp: { structuredContent } } }), ctx);
+  assert.equal(disk(ctx, result), text);
+  assert.match(stub(result), /Fields: \[path\]:string/);
+  assert.deepEqual(result.details.umekoMcp.structuredContent, { '[path]': 'secret' });
+  ctx.sessionManager.appendMessage({ role: 'assistant', content: blocks('start'), timestamp: Date.now() });
+  ctx.sessionManager.appendMessage({ role: 'toolResult', toolName, toolCallId: 'a',
+    content: result.content, details: result.details, timestamp: Date.now() });
+  const jsonl = fs.readFileSync(ctx.sessionFile, 'utf8');
+  assert.ok(jsonl.includes('Fields: [path]:string'));
+  for (const view of [stub(result), JSON.stringify(result.details), jsonl]) assert.doesNotMatch(view, /\/\.env/);
+});
+
+test('preview keeps path punctuation distinct from surrounding prose', async t => {
+  const paths = ['/.env', '/.bashrc', '/.npmrc', 'C:\\O’Brien\\CURLY61.txt',
+    'C:\\vault\\Q1)\\UNPAIRED61.txt', '/vault/Q1)/report.txt'];
+  const safe = ['Press / to search.', 'Choose yes / no to continue.', '/help', '/compact', 'https://example.com/a/b'];
+  const raw = [...paths, '‘C:\\O’Brien\\file.txt’', '(see C:\\vault\\file.txt)', ...safe].join('\n');
+  const expected = [...paths.map(() => '[path]'), '‘[path]’', '(see [path])', ...safe].join('\n');
+  const preview = stub(await spill(event(raw + '\n' + big), fixture(t)));
+  assert.ok(preview.includes(expected), preview.slice(0, 500));
+});
+
+test('spill paths with spaces respect quotes, line endings and trailing prose', async t => {
+  const drive = 'C' + ':\\vault folder\\';
+  const raw = [
+    'See ' + drive + 'SECRET46.txt for details.',
+    'Open /vault folder/SECRET46 report.txt then continue.',
+    'Read "' + drive + 'private SECRET46" or \'/vault folder/private SECRET46\'.',
+    'Check /vault folder/SECRET46 at https://example.com/v1/items.',
+    'prefix' + drive + 'SECRET46.txt',
+    'Next line stays visible.',
+  ].join('\n');
+  const result = stub(await spill(event(raw + '\n' + big), fixture(t)));
+  assert.ok(result.includes('See [path] for details.\nOpen [path] then continue.\n' +
+    'Read "[path]" or \'[path]\'.\nCheck [path] at https://example.com/v1/items.\nprefix[path]\nNext line stays visible.'));
+  assert.ok(!result.includes('SECRET46'));
+});
+
+test('toolPreview stops at a whole grapheme even across the text block budget', async () => {
+  const { toolPreview } = await import('../runtime/tool-spill.mjs');
+  const line = 'x'.repeat(8191);
+  assert.equal(toolPreview([...blocks(line + '\r'), ...blocks('next')]), line);
+  for (const emoji of ['👩‍💻', '👍🏽', '🇯🇵']) {
+    const prefix = 'x'.repeat(8190);
+    assert.equal(toolPreview(prefix + emoji), prefix);
+    assert.equal(toolPreview([...blocks(prefix), ...blocks(emoji), ...blocks('z')]), prefix + '\n');
+    const exact = prefix.slice(0, 8192 - emoji.length) + emoji;
+    assert.equal(toolPreview(exact + '!'), exact);
+  }
+});
+
+test('bounded desktop text keeps valid Unicode and ignores malformed blocks', async t => {
+  const { toolPreview } = await import('../runtime/tool-spill.mjs');
+  assert.equal(toolPreview([null, { type: 'text', text: {} }, ...blocks('ok')]), 'ok');
+  assert.equal(toolPreview('a'.repeat(8191) + '🌙'), 'a'.repeat(8191));
+  assert.equal(toolPreview([...blocks('a'.repeat(8190)), ...blocks('中文')]), 'a'.repeat(8190) + '\n中');
+  assert.equal(toolPreview('\ud800a'), '�a');
+  assert.equal(await spill(event(big + '\ud800'), fixture(t)), undefined);
+});
+
+test('spill details bound cyclic and excessively deep input', async t => {
+  const nested = {};
+  nested.loop = nested;
+  let item = nested;
+  for (let i = 0; i < 10000; i++) item = item.next = {};
+  const result = await spill(event(big, { details: { nested } }), fixture(t));
+  assert.equal(result.details.nested.loop, null);
+  assert.ok(JSON.stringify(result.details).length < 2000);
+});
+
+test('structured spill keeps raw paths only in the source and archive', async t => {
+  const ctx = fixture(t);
+  const source = 'C:\\vault folder\\SECRET46.txt';
+  const nested = { files: [source, { source, config: '/.env' }], label: 'ok' };
+  const payload = { nested, padding: big };
+  const details = { umekoMcp: { structuredContent: nested }, extra: [source] };
+  const result = await spill(event('ok', { toolName: 'mcp__fixture__list', details,
+    structuredContent: { structuredContent: payload } }), ctx);
+  assert.equal(disk(ctx, result), JSON.stringify(payload));
+  assert.equal(nested.files[0], source);
+  assert.deepEqual(result.details.extra, ['[path]']);
+  assert.deepEqual(result.details.umekoMcp.structuredContent,
+    { files: ['[path]', { source: '[path]', config: '[path]' }], label: 'ok' });
+  assert.doesNotMatch(stub(result), /vault|SECRET46|\/\.env/);
+});
+
+test('private envelope metadata never becomes an archive source or preview', async t => {
+  const ctx = fixture(t);
+  const structuredContent = { _meta: { private: big }, structuredContent: { rows: [big] } };
+  const umekoMcp = { _meta: { ui: { resourceUri: 'ui://fixture' } } };
+  const result = await spill(event('ok', { toolName: 'mcp__fixture__list', structuredContent, details: { umekoMcp } }), ctx);
+  assert.deepEqual(result.details.umekoMcp, umekoMcp);
+  assert.equal(disk(ctx, result), JSON.stringify(structuredContent.structuredContent));
+  assert.doesNotMatch(stub(result), /private|ui:\/\/fixture/);
 });

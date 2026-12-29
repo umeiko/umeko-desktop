@@ -10,6 +10,7 @@ import * as piShell from "./node_modules/@earendil-works/pi-coding-agent/dist/ut
 import { isUtf8 } from "node:buffer";
 import { assertProcessCommandAllowed, blockedProcessCommand } from "./process-guard.mjs";
 import { launchCommand } from "./command-process.mjs";
+import { clipBytes, clipText } from "./tool-spill.mjs";
 import { formatCommandOutput, outputWindow } from "./command-output.mjs";
 import { POWERSHELL_DISABLED, sandboxCommand, sandboxFailure, windowsPowerShellEnabled } from "./windows-sandbox.mjs";
 
@@ -17,6 +18,15 @@ const { preparePowerShellScript } = process.platform === "win32" ? await import(
 
 const modelBytesPerStream = 20_000;
 const monitorBytesPerStream = 32 * 1024;
+const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+// A normal prompt must be visible before the child waits for stdin.
+// Prepend has no JS property escape. Ask the same Unicode segmenter
+// whether a plain letter would still belong to this cluster.
+function extending(cluster) {
+  if (/[\p{Grapheme_Extend}\p{Emoji_Modifier}\p{Mc}\u200d]|[\r\p{Regional_Indicator}]$/u.test(cluster)) return true;
+  return segments.segment(cluster + "a").containing(cluster.length).index === 0;
+}
+
 const monitorInputLimit = 16 * 1024;
 const monitorInputJobs = 32;
 const expiredLogs = "BACKGROUND_JOB_LOGS_EXPIRED";
@@ -170,6 +180,9 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       ? preparePowerShellScript(shell, args, command, { wrap, directory: policy?.enabled ? policy.temp : directory })
       : wrap(shell, commandTransport === "argv" ? [...args, command] : args);
     outputEncoding ??= process.platform === "win32" ? "auto" : "utf8";
+    // Direct spawn opens both logs before argument validation or the async
+    // error event. A failed start returns no ID with which to retrieve them.
+    const discardLogs = () => Promise.allSettled([logPath, errPath].map(path => rm(path, { force: true })));
     let child, inspectOutput;
     try {
       inspectOutput = launch.level === "off" && await observeOutput(command, workingDirectory, expectedOutput);
@@ -178,6 +191,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
         commandLogProfile, file: launch.file, fileArgs: launch.args, cwd: workingDirectory,
         logPath, errPath, logId: id, env: launch.env, stdinOpen });
     } catch (error) {
+      await discardLogs();
       launch.cleanup?.();
       throw error;
     }
@@ -223,11 +237,13 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
     await ready.finally(() => signal?.removeEventListener("abort", abort));
-    if (signal?.aborted) throw new Error("aborted");
     if (!job.pid) {
       await job.donePromise;
-      throw new Error(job.error || "Failed to spawn command");
+      registry.jobs.delete(id);
+      await discardLogs();
+      throw new Error(signal?.aborted ? "aborted" : job.error || "Failed to spawn command");
     }
+    if (signal?.aborted) throw new Error("aborted");
     if (background) detach(id);
     return snapshot(job);
   }
@@ -242,20 +258,48 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       try {
         const size = (await handle.stat()).size;
         if (offset > size) throw new Error("Output offset is beyond this job's log");
+        const requested = offset;
         const gap = follow && size - offset > maxBytes;
-        if (gap) offset = size - maxBytes;
-        // Up to three look-ahead bytes let even maxBytes:1 advance over a
-        // complete UTF-8 character without losing or duplicating its bytes.
-        let buffer = Buffer.alloc(Math.min(maxBytes + 3, size - offset));
+        // A monitor may jump into a cluster. Retain left context when
+        // there is no nearby newline to start the visible tail.
+        const before = gap ? Math.min(maxBytes, size - maxBytes) : 0;
+        if (gap) offset = size - maxBytes - before;
+        // Look past the boundary for combining marks, joiners and flags.
+        // Even a one-byte request must advance over the first cluster.
+        let buffer = Buffer.alloc(Math.min(before + maxBytes + 64, size - offset));
         let { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
         if (gap) {
           // Prefer a line boundary when entering the middle of a log, including
           // for legacy encodings where a byte position can split a character.
-          const newline = buffer.subarray(0, Math.min(bytesRead, 1024)).indexOf(10);
+          const newline = buffer.subarray(before, Math.min(bytesRead, before + 1024)).indexOf(10);
           if (newline >= 0) {
-            offset += newline + 1;
-            bytesRead -= newline + 1;
-            buffer = buffer.subarray(newline + 1);
+            const skip = before + newline + 1;
+            offset += skip;
+            bytesRead -= skip;
+            buffer = buffer.subarray(skip);
+          } else {
+            let skip = before;
+            let start = 0;
+            while ((buffer[start] & 0xc0) === 0x80) start++;
+            const complete = utf8PageSize(buffer, bytesRead, bytesRead, finished);
+            const context = buffer.subarray(start, complete);
+            if (job.outputEncoding !== "gbk" && isUtf8(context)) {
+              const decoded = context.toString("utf8");
+              const tail = clipBytes(decoded, maxBytes - (bytesRead - complete), true);
+              // No boundary fits in the visible window. Don't skip a live
+              // cluster that may grow again before the next monitor call.
+              if (!tail && !finished && decoded) {
+                const last = segments.segment(decoded).containing(decoded.length - 1);
+                if (extending(last.segment) || complete < bytesRead) {
+                  const boundary = last.index ? offset + complete - Buffer.byteLength(last.segment) : requested;
+                  return { text: "", offset: Math.max(requested, boundary), hasMore: true, gap };
+                }
+              }
+              skip = complete - Buffer.byteLength(tail);
+            }
+            offset += skip;
+            bytesRead -= skip;
+            buffer = buffer.subarray(skip);
           }
         }
         const limit = Math.min(bytesRead, maxBytes);
@@ -270,6 +314,37 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
           const legacyCount = gbkPageSize(buffer, limit, bytesRead, finished);
           const legacy = tryGbk(buffer.subarray(0, legacyCount));
           if (legacy !== undefined) return page(legacy, legacyCount);
+        }
+        if (count && (!finished || count < bytesRead) && isUtf8(utf8)) {
+          const decodeWindow = () => new TextDecoder("utf-8", { ignoreBOM: true })
+            .decode(buffer.subarray(0, bytesRead), { stream: !finished || offset + bytesRead < size });
+          const text = decodeWindow();
+          let prefix = clipText(text, utf8.toString("utf8").length);
+          if (!finished && prefix && prefix === text) {
+            const last = segments.segment(text).containing(text.length - 1);
+            if (extending(last.segment) || Buffer.byteLength(text) < bytesRead)
+              prefix = text.slice(0, last.index);
+            if (!prefix && offset + bytesRead >= size) return page("", 0);
+          }
+          if (prefix) return page(prefix, Buffer.byteLength(prefix));
+          // One cluster may exceed a tiny page request. Read through its end
+          // before advancing the cursor, up to the existing maximum page size.
+          for (;;) {
+            // A code point split by the lookahead is not a replacement
+            // character. It might still extend the first grapheme.
+            const atEnd = offset + bytesRead >= size;
+            const window = decodeWindow();
+            const first = segments.segment(window).containing(0).segment;
+            const length = Buffer.byteLength(first);
+            if (length > 1048576) throw new Error("Output grapheme exceeds maximum page size");
+            if (first.length < window.length || (atEnd && finished)) return page(first, length);
+            if (atEnd) return page("", 0);
+            const next = Math.min(size - offset, bytesRead * 2, 1048576 + 4);
+            if (next <= bytesRead) throw new Error("Output grapheme exceeds maximum page size");
+            buffer = Buffer.alloc(next);
+            ({ bytesRead } = await handle.read(buffer, 0, next, offset));
+            if (!bytesRead) return page("", 0);
+          }
         }
         return page(utf8.toString("utf8"), count);
       } finally { await handle.close(); }
@@ -295,7 +370,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       await read(id, { stdoutOffset, stderrOffset, maxBytes: monitorBytesPerStream }, true);
     const revision = job.stdinRevision ?? 0;
     return { status, exitCode: job.exitCode, hasMore, stdout, stderr, stdoutOffset: out, stderrOffset: err, stdoutGap, stderrGap,
-      ...(initial === true ? { command: job.command.slice(0, 65536), commandTruncated: job.command.length > 65536 } : {}),
+      ...(initial === true ? { command: clipText(job.command, 65536), commandTruncated: job.command.length > 65536 } : {}),
       ...(revision !== stdinRevision ? { stdin: inputHistory.get(id) ?? "", stdinRevision: revision,
         stdinTruncated: job.stdinTruncated === true || (revision > 0 && !inputHistory.has(id)) } : {}) };
   }
@@ -355,12 +430,10 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     await job.child.write(input);
     const previous = inputHistory.get(id);
     const received = (previous ?? "") + input;
-    let from = Math.max(0, received.length - monitorInputLimit);
-    if (from && /[\uDC00-\uDFFF]/.test(received[from])) from++;
     inputHistory.delete(id);
-    inputHistory.set(id, received.slice(from));
+    inputHistory.set(id, clipText(received, monitorInputLimit, true));
     if (inputHistory.size > monitorInputJobs) inputHistory.delete(inputHistory.keys().next().value);
-    job.stdinTruncated ||= from > 0 || (job.stdinRevision > 0 && previous === undefined);
+    job.stdinTruncated ||= received.length > monitorInputLimit || (job.stdinRevision > 0 && previous === undefined);
     job.stdinRevision = (job.stdinRevision ?? 0) + 1;
     return snapshot(job);
   }
@@ -398,7 +471,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
 }
 
 const parameters = { type: "object", properties: {
-  action: { type: "string", enum: ["start", "status", "read", "write", "wait", "kill", "list"] },
+  action: { type: "string", description: "Operation on a command in this session", enum: ["start", "status", "read", "write", "wait", "kill", "list"] },
   command: { type: "string", description: "Shell command for start" },
   expectedOutput: { type:"string", maxLength:512, description:"Optional output filename in cwd for start. On local unsandboxed exit or kill, check artifact.state. A running wait timeout is not a process exit." },
   shell: { type: "string", enum: ["bash", "powershell"], description: "Shell for start (default: bash)" },
@@ -408,8 +481,8 @@ const parameters = { type: "object", properties: {
   id: { type: "string", description: "Job ID returned by start; only jobs in this session are accessible" },
   stdoutOffset: { type: "integer", minimum: 0, description: "Byte cursor returned by the previous read" },
   stderrOffset: { type: "integer", minimum: 0, description: "Byte cursor returned by the previous read" },
-  maxBytes: { type: "integer", minimum: 1, maximum: 1048576 },
-  timeoutMs: { type: "integer", minimum: 0, maximum: 60000 },
+  maxBytes: { type: "integer", minimum: 1, maximum: 1048576, description: "Maximum bytes per stream for a read" },
+  timeoutMs: { type: "integer", minimum: 0, maximum: 60000, description: "Maximum time to wait for exit in milliseconds" },
 }, required: ["action"] };
 
 export function createBackgroundJobsExtension(options = {}) {
@@ -507,6 +580,8 @@ export function createBackgroundJobsExtension(options = {}) {
     pi.on("session_before_switch", close);
     pi.on("session_shutdown", close);
     pi.registerTool({ name: "background_job", label: "Background job",
+      promptSnippet: "Start, inspect and control shell jobs in this session.",
+      promptGuidelines: ["Reuse the job ID and byte cursors for new output. Avoid polling while other work can proceed."],
       description: "Manage shell commands in this conversation. Start returns as soon as the command launches. The main desktop session receives a message when a background command ends, so continue other work instead of polling or waiting unless the result is needed immediately. Use the ID returned by bash, PowerShell, or start to read output with byte cursors, write to stdin, wait for exit, or kill the command tree.",
       parameters,
       async execute(toolCallId, input, signal, _onUpdate, ctx) {

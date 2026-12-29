@@ -235,12 +235,11 @@ test("all 7 Pi built-in tools, user_bash, and system prompt route to remote with
     const grepRes = await registered.get("grep").execute("8", { pattern: "needle" });
     assert.match(grepRes.content[0].text, /hello\.txt:2: beta needle/);
 
-    // before_agent_start rewrites cwd to remote host:remotePath
-    const promptRes = await events.get("before_agent_start")({
-      systemPrompt: `Intro\nCurrent working directory: ${localCwd}\nOutro`,
-    });
-    assert.match(promptRes.systemPrompt, /Current working directory: \/home\/dev\/app \(remote workspace dev-host:\/home\/dev\/app, platform: linux\)/);
-    assert.doesNotMatch(promptRes.systemPrompt, new RegExp(localCwd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    const options = { cwd: localCwd, sections: {} };
+    assert.equal(await events.get("before_agent_start")({ systemPromptOptions: options }), undefined);
+    assert.equal(options.cwd, "/home/dev/app");
+    assert.match(options.sections.remote_workspace, /dev-host \(linux\)/);
+    assert.equal(options.forceSystemPrompt, undefined);
   } finally {
     rmSync(localCwd, { recursive: true, force: true });
   }
@@ -279,6 +278,23 @@ test("grep falls back from rg to POSIX grep -rn and then to remote filesystem wa
     assert.match(resC.content[0].text, /one\.txt-1- first/);
     assert.match(resC.content[0].text, /one\.txt:2: NEEDLE line/);
     assert.match(resC.content[0].text, /one\.txt-3- last/);
+  } finally {
+    rmSync(localCwd, { recursive: true, force: true });
+  }
+});
+
+test("remote grep clips the original line at a grapheme boundary", async () => {
+  const localCwd = mkdtempSync(path.join(tmpdir(), "remote-grep-"));
+  try {
+    const prefix = "a".repeat(498);
+    const remote = makeMemoryRemote({
+      platform: "linux", homeDir: "/home/dev",
+      initialFiles: { "/home/dev/repo/a.txt": prefix + "👩‍💻end" },
+      processHandler: () => { throw new Error("ENOENT: search unavailable"); },
+    });
+    const { registered } = mountExtension(remote, { remotePath: "/home/dev/repo", platform: "linux", localCwd });
+    const result = await registered.get("grep").execute("grep", { pattern: "end" });
+    assert.ok(result.content[0].text.includes(prefix + "... [truncated]"));
   } finally {
     rmSync(localCwd, { recursive: true, force: true });
   }

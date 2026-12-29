@@ -4,6 +4,21 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { boundedState } from "../runtime/desktop-output.mjs";
+
+test("state accounts for escaped JSON, UTF-8 and the whole envelope before adding metadata", () => {
+  const mcp = { structuredContent: "🌙".repeat(16000) };
+  const large = "\0".repeat(2 * 1024 * 1024 - 1000);
+  const state = { type: "state", leafId: "leaf", tree: [], sessions: [], resources: {},
+    messages: [{ text: large }, { text: "latest", tools: [{ id: "call", mcp }] }] };
+  const reduced = boundedState(state, 2);
+  assert.equal(reduced.messages.length, 2);
+  assert.equal(reduced.messages[1].tools[0].mcp, undefined);
+  assert.ok(Buffer.byteLength(JSON.stringify(reduced) + "\n") <= 12 * 1024 * 1024);
+  const overflow = boundedState({ ...state, resources: { text: "🌙".repeat(4096) } }, 2);
+  assert.deepEqual(overflow.indexedHistory, { leafId: "leaf", totalMessages: 2 });
+  assert.deepEqual(overflow.messages.map(row => row.text), ["latest"]);
+});
 
 const moduleURL = new URL("../runtime/desktop-output.mjs", import.meta.url);
 const delta = text => ({ type: "delta", text });

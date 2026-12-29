@@ -15,6 +15,17 @@ from app.transcripts import preview
 
 
 class TranscriptIndexTests(unittest.TestCase):
+    def test_text_limits_and_pages_keep_graphemes(self):
+        from app.text_limits import clip_text, text_chunks
+
+        for cluster in ('👩‍💻', '👍🏽', '🇯🇵', '👨‍👩‍👧‍👦', 'e\u0301'):
+            with self.subTest(cluster=cluster):
+                text = '🌙a' + cluster + 'z🌙'
+                self.assertEqual(clip_text(text, 3), '🌙a')
+                self.assertEqual(clip_text(text, 3, tail=True), 'z🌙')
+                self.assertEqual(list(text_chunks(text, 2)), ['🌙a', cluster, 'z🌙'])
+                self.assertEqual(''.join(transcript_index.text_fragments(text, 3)), text)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.path = Path(self.temp.name)
@@ -29,6 +40,42 @@ class TranscriptIndexTests(unittest.TestCase):
 
     def message(self, id, parent, role, text, **values):
         return {'type':'message', 'id':id, 'parentId':parent, 'message':{'role':role, 'content':text, **values}}
+
+    def test_rebuild_version_14_cache_without_subagent_table(self):
+        self.write([self.message('u', None, 'user', 'hello')])
+        snapshot = self.repo.open(self.file)
+        with transcript_index.connect(snapshot.database) as db:
+            db.execute('DROP TABLE subagents')
+            db.execute("UPDATE meta SET value='14' WHERE key='schema'")
+        refreshed = TranscriptRepository(self.path / 'cache').open(self.file)
+        self.assertGreater(refreshed.revision, snapshot.revision)
+        self.assertEqual(refreshed.subagent_rows, ())
+        self.assertEqual(refreshed.row(0)['text'], 'hello')
+
+    def test_legacy_tool_preview_replaces_lone_surrogates_before_clipping(self):
+        from app.text_limits import clip_text, text_chunks
+
+        prefix = 'a' * 8191
+        entries = [{'type': 'session', 'id': 'fixture', 'cwd': str(self.path)},
+                   self.message('a', None, 'assistant', [dict(type='toolCall', id='c', name='read', arguments={})]),
+                   self.message('b', 'a', 'toolResult', prefix + '\ud800!', toolCallId='c')]
+        raw = ''.join(json.dumps(entry) + '\n' for entry in entries).encode()
+        self.file.write_bytes(raw)
+        self.assertEqual(preview(self.file)[0][0]['tools'][0]['result'], prefix + '�')
+        self.assertEqual(self.file.read_bytes(), raw)
+        self.assertEqual(clip_text('x\udfff', 8), 'x�')
+        self.assertEqual(list(text_chunks('a\ud800b', 2)), ['a�', 'b'])
+
+    def test_mcp_history_filters_private_ui_and_repairs_surrogates(self):
+        metadata = {'_meta': {'ui': {'resourceUri': 'ui://fixture/card', 'token': 'hidden'}, 'private': 'hidden'},
+                    'structuredContent': {'bad\ud800': ['a\udfffb', 10**20, 10**20 + 1, '🌙']}}
+        entries = [{'type': 'session', 'id': 'fixture', 'cwd': str(self.path)},
+                   self.message('a', None, 'assistant', [dict(type='toolCall', id='c', name='mcp__test__list')]),
+                   self.message('b', 'a', 'toolResult', 'ok', toolCallId='c', details={'umekoMcp': metadata})]
+        self.file.write_text(''.join(json.dumps(e) + '\n' for e in entries), encoding='utf-8')
+        tool = self.repo.open(self.file).row(0)['tools'][0]
+        self.assertEqual(tool['mcp'], {'_meta': {'ui': {'resourceUri': 'ui://fixture/card'}},
+                                       'structuredContent': {'bad�': ['a�b', str(10**20), str(10**20 + 1), '🌙']}})
 
     def test_batch_snapshots_join_their_own_tool_call_on_reopen(self):
         entries = [self.message("launch", None, "assistant", [

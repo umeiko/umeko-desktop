@@ -579,11 +579,20 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         self.changed.emit()
 
     def _submit(self, fn, done):
+        if self._closed:
+            return
+
         def complete(task):
             error = task.exception()
             if not self._closed:
                 self._completed.emit(done, None if error else task.result(), error)
-        self.daemon.worker.submit(fn).add_done_callback(complete)
+        try:
+            task = self.daemon.worker.submit(fn)
+        except RuntimeError:
+            if not self._closed:
+                raise
+            return
+        task.add_done_callback(complete)
 
     @Slot(object, object, object)
     def _finish(self, done, result, error):
@@ -1485,7 +1494,9 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
             self._asks[key] = event.get('args') or {}
             return
         args = self._asks.pop(key, {}) or event.get('args') or {}
-        data = event.get('result') or {}
+        data = event.get('result')
+        if not isinstance(data, dict):
+            data = {'status': 'failed'}
         if isinstance(data.get('data'), dict):
             data = {**data, **data['data']}
         row = {k: data[k] for k in ('source_id', 'scope', 'scope_id', 'sql', 'row_count', 'duration_ms', 'error',
@@ -1542,6 +1553,8 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         self.changed.emit()
 
     def close(self):
+        if self._closed:
+            return
         self._closed = True
         self.timer.stop()
         self.renewal.stop()

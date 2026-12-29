@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInputQueue } from "./input-queue.mjs";
+import { clipText, toolPreview } from "./tool-spill.mjs";
 import { chatboxItems } from "./chatbox.mjs";
 import { isMcpTool, restoredMcpToolsKey } from "./mcp-connection-pool.mjs";
 import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
@@ -19,7 +20,7 @@ const notificationText = text => text.replaceAll("&", "&amp;").replaceAll("<", "
 const sessionHook = Symbol.for("umeko:subagent-session");
 const boundedArgs = args => {
   const json = JSON.stringify(args || {});
-  return json.length <= 16384 ? args || {} : {preview:json.slice(0,8192),truncated:true};
+  return json.length <= 16384 ? args || {} : {preview:clipText(json,8192),truncated:true};
 };
 
 function modelSelectionHelp(message, args, ctx) {
@@ -41,7 +42,13 @@ export function childMessages(session, {limit=32768, tail=false} = {}) {
   const pending = session.agent?.state?.pendingToolCalls;
   const rows = [], tools = new Map();
   let budget = 512 * 1024, clipped = false;
-  const take = value => { value = String(value || ""); const count=Math.min(limit,budget); const result = tail ? value.slice(-count) : value.slice(0,count); clipped ||= result.length < value.length; budget -= result.length; return result; };
+  const take = value => {
+    value = String(value || "");
+    const result = clipText(value, Math.min(limit, budget), tail);
+    clipped ||= result.length < value.length;
+    budget -= result.length;
+    return result;
+  };
   for (const message of source.slice(-200)) {
     if (!budget) break;
     if (message.role === "toolResult") {
@@ -69,24 +76,27 @@ export function childMessages(session, {limit=32768, tail=false} = {}) {
 function childEvent(event) {
   const message = event.message;
   if (event.type === "message_start" && ["user", "assistant"].includes(message?.role))
-    return {type:message.role === "user" ? "user_start" : "assistant_start", text:(typeof message.content === "string" ? message.content : textOf(message.content)).slice(-131072),timestamp:message.timestamp};
+    return {type:message.role === "user" ? "user_start" : "assistant_start", text:clipText(typeof message.content === "string" ? message.content : textOf(message.content), 131072, true),timestamp:message.timestamp};
   if (event.type === "message_update") {
     const update = event.assistantMessageEvent;
     if (["text_delta","thinking_delta"].includes(update?.type)) return {type:update.type === "text_delta" ? "delta" : "thinking_delta",text:update.delta};
   }
   if (event.type === "message_end" && message?.role === "assistant")
-    return {type:"message",text:textOf(message.content).slice(-131072),thinking:(message.content || []).filter(item=>item.type==="thinking").map(item=>item.thinking || "").join("\n").slice(-131072),error:message.stopReason === "error",errorMessage:message.stopReason === "error" ? message.errorMessage || "" : "",stopReason:message.stopReason,timestamp:message.timestamp};
+    return {type:"message",text:clipText(textOf(message.content), 131072, true),
+      thinking:clipText((message.content || []).filter(item=>item.type==="thinking").map(item=>item.thinking || "").join("\n"), 131072, true),
+      error:message.stopReason === "error",errorMessage:message.stopReason === "error" ? message.errorMessage || "" : "",stopReason:message.stopReason,timestamp:message.timestamp};
   if (event.type.startsWith("tool_execution_")) return {type:"tool",id:event.toolCallId,name:event.toolName,args:boundedArgs(event.args),
     state:event.type === "tool_execution_end" ? event.isError ? "error" : "done" : "running",
     media:event.type === "tool_execution_end" ? chatboxItems(event.toolName, {...event.result,isError:event.isError}) : undefined,
-    result:event.type === "tool_execution_end" ? textOf(event.result?.content).slice(0,8192) : undefined};
+    mcp:event.type === "tool_execution_end" && isMcpTool(event.toolName) ? event.result?.details?.umekoMcp : undefined,
+    result:event.type === "tool_execution_end" ? toolPreview(event.result?.content) : undefined};
 }
 
 function resumeCard(id, args, state, child) {
   return {
     id, resumeCall: true,
     type: child?.type || args.subagent_type || "general-purpose",
-    task: String(args.prompt || child?.task || "").slice(0, 2000),
+    task: clipText(String(args.prompt || child?.task || ""), 2000),
     status: child?.status || ({ running: "running", done: "completed", error: "error" })[state] || "stopped",
     ...(child?.avatarSlot !== undefined ? { avatarSlot: child.avatarSlot } : {}),
     ...(child?.character ? { character: child.character } : {}),
@@ -186,13 +196,13 @@ export function subagentTool(previous, channel, event, record = {}, invocation =
     : record.status || event.status || (channel === "completed" || channel === "resumed" ? "completed" : old.status || "queued");
   const subagent = {
     ...old, id: event.id, type: event.type || record.type || old.type || invocation.subagent_type || "general-purpose",
-    task: String(old.task || invocation.prompt || record.description || event.description || "").slice(0,2000),
+    task: clipText(String(old.task || invocation.prompt || record.description || event.description || ""), 2000),
     status, isBackground: record.isBackground ?? event.isBackground ?? old.isBackground ?? !!invocation.run_in_background,
     toolUses: record.toolUses ?? event.toolUses ?? old.toolUses ?? 0,
     activity: event.activity ?? event.message ?? (continuing ? "Continuing" : old.activity || ""),
     continued: continuing || old.continued || false,
-    result: active.has(status) ? "" : String(record.result ?? event.result ?? old.result ?? "").slice(0,8192),
-    error: active.has(status) ? "" : String(record.error ?? event.error ?? old.error ?? "").slice(0,8192),
+    result: active.has(status) ? "" : clipText(String(record.result ?? event.result ?? old.result ?? ""), 8192),
+    error: active.has(status) ? "" : clipText(String(record.error ?? event.error ?? old.error ?? ""), 8192),
     outputFile: record.outputFile || old.outputFile || "",
     startedAt: record.startedAt || old.startedAt || Date.now(),
     completedAt: record.completedAt || (active.has(status) ? undefined : old.completedAt),
@@ -452,7 +462,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       if (starting || event.type === "auto_retry_end") retryAssistant = false;
       if (["tool_execution_start","tool_execution_end"].includes(event.type)) {
         const row = rows.get(id);
-        if (row) update("progress",{id,activity:event.toolName + " · " + String(event.args?.path || event.args?.command || "").slice(0,160)},
+        if (row) update("progress",{id,activity:event.toolName + " · " + clipText(String(event.args?.path || event.args?.command || ""), 160)},
           restoring.has(id) ? {...row.tool.subagent,toolUses:row.tool.subagent.toolUses + (event.type === "tool_execution_end" ? 1 : 0)} : undefined);
       }
     });
@@ -574,7 +584,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
         api.sendMessage?.({ customType: "subagent-update", content: `Subagent ${id}: ${message}`, display: true }, { triggerTurn: false });
       };
       session = await restoreSession(row, restoreContext(id), resumeTools?.(message => {
-        question = message.slice(0, 8192);
+        question = clipText(message, 8192);
         report(message);
       }, report) || []);
       if (!current() || resumeSignal.aborted) return;
@@ -962,7 +972,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
                         customType: "subagent-notification",
                         content: ["<task-notification>", `<task-id>${notificationText(outcome.id)}</task-id>`,
                           `<status>${outcome.status}</status>`,
-                          `<result>${notificationText((outcome.pendingQuestion || outcome.error || outcome.result).slice(0, 500))}</result>`,
+                          `<result>${notificationText(clipText(outcome.pendingQuestion || outcome.error || outcome.result, 500))}</result>`,
                           "</task-notification>", "Use get_subagent_result to collect this subagent's outcome."].join("\n"),
                         display: true, details: { id: outcome.id },
                       }, { deliverAs: "followUp", triggerTurn: true });
@@ -1008,7 +1018,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
                     "<task-notification>",
                     `<task-id>${notificationText(agentId)}</task-id>`,
                     `<status>${status}</status>`,
-                    `<result>${notificationText(String(summary || "").slice(0, 500))}</result>`,
+                    `<result>${notificationText(clipText(String(summary || ""), 500))}</result>`,
                     "</task-notification>",
                     "Use get_subagent_result to collect this subagent's outcome.",
                   ].join("\n"),
