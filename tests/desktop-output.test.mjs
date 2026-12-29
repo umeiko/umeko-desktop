@@ -4,6 +4,21 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { boundedState } from "../runtime/desktop-output.mjs";
+
+test("state accounts for escaped JSON, UTF-8 and the whole envelope before adding metadata", () => {
+  const mcp = { structuredContent: "🌙".repeat(16000) };
+  const large = "\0".repeat(2 * 1024 * 1024 - 1000);
+  const state = { type: "state", leafId: "leaf", tree: [], sessions: [], resources: {},
+    messages: [{ text: large }, { text: "latest", tools: [{ id: "call", mcp }] }] };
+  const reduced = boundedState(state, 2);
+  assert.equal(reduced.messages.length, 2);
+  assert.equal(reduced.messages[1].tools[0].mcp, undefined);
+  assert.ok(Buffer.byteLength(JSON.stringify(reduced) + "\n") <= 12 * 1024 * 1024);
+  const overflow = boundedState({ ...state, resources: { text: "🌙".repeat(4096) } }, 2);
+  assert.deepEqual(overflow.indexedHistory, { leafId: "leaf", totalMessages: 2 });
+  assert.deepEqual(overflow.messages.map(row => row.text), ["latest"]);
+});
 
 const moduleURL = new URL("../runtime/desktop-output.mjs", import.meta.url);
 const delta = text => ({ type: "delta", text });
@@ -229,20 +244,26 @@ test("callbacks observe their own write before reentrant events", t => {
   assert.deepEqual(events, [...["first", "pending", "callback", "nested"].map(delta), { type: "done" }]);
 });
 
-test("external bridge drains on incoming stop and abort even without a reply", t => {
+test("external bridge drains before stop and abort acknowledgments", t => {
   const events = run(t, async () => {
     await import(externalBridge);
     for (const type of ["stop", "abort"]) {
       emit(delta("head"));
       emit(delta(type));
       process.stdin.emit("data", Buffer.from(JSON.stringify({ type }) + "\n"));
-      assert.deepEqual(read().at(-1), delta(type));
+      const tail = read().slice(-3);
+      assert.deepEqual(tail[0], delta(type));
+      assert.deepEqual(tail.slice(1).map(e => [e.type, e.state]),
+        [["stop_state", "cleaning"], ["stop_state", "done"]]);
+      await Promise.resolve(); // Release the stop slot before stdin reaches EOF.
     }
     emit(delta("last"));
     emit(delta("tail"));
     process.stdin.emit("data", Buffer.from('{"type":"shutdown"}\n'));
   });
-  assert.deepEqual(events, ["head", "stop", "head", "abort", "last", "tail"].map(delta));
+  assert.deepEqual(events.filter(e => e.type === "delta"),
+    ["head", "stop", "head", "abort", "last", "tail"].map(delta));
+  assert.equal(events.length, 10);
 });
 
 test("metadata, non-strings, unpaired surrogates, large chunks and custom serialization pass through", t => {

@@ -30,6 +30,19 @@ function fixture(t) {
   return { root, enabled: true, sessionFile, sessionManager, activeSpillIds: new Set() };
 }
 
+test('9000-character MCP text retains the missing middle in the archive', async t => {
+  const { withDesktopMcpResult } = await import('../runtime/mcp-connection-pool.mjs');
+  const ctx = fixture(t);
+  const text = 'a'.repeat(4497) + 'MIDDLE' + 'b'.repeat(4497);
+  const name = 'mcp__fixture__text';
+  const tool = withDesktopMcpResult({ name, execute: () => convertMcpResult('fixture', 'text', {content: blocks(text)}) });
+  const response = await tool.execute();
+  assert.equal(response.details.truncated, true);
+  const saved = await spill({toolName: name, ...response}, ctx);
+  assert.ok(saved);
+  assert.equal(disk(ctx, saved), text);
+});
+
 test('8191/8192 bytes inclusive and short array samples by index', async t => {
   const ctx = fixture(t);
   const array = n => JSON.stringify(['x'.repeat(n - 4)]);

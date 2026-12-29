@@ -30,6 +30,17 @@ class TranscriptIndexTests(unittest.TestCase):
     def message(self, id, parent, role, text, **values):
         return {'type':'message', 'id':id, 'parentId':parent, 'message':{'role':role, 'content':text, **values}}
 
+    def test_mcp_history_filters_private_ui_and_repairs_surrogates(self):
+        metadata = {'_meta': {'ui': {'resourceUri': 'ui://fixture/card', 'token': 'hidden'}, 'private': 'hidden'},
+                    'structuredContent': {'bad\ud800': ['a\udfffb', 10**20, 10**20 + 1, '🌙']}}
+        entries = [{'type': 'session', 'id': 'fixture', 'cwd': str(self.path)},
+                   self.message('a', None, 'assistant', [dict(type='toolCall', id='c', name='mcp__test__list')]),
+                   self.message('b', 'a', 'toolResult', 'ok', toolCallId='c', details={'umekoMcp': metadata})]
+        self.file.write_text(''.join(json.dumps(e) + '\n' for e in entries), encoding='utf-8')
+        tool = self.repo.open(self.file).row(0)['tools'][0]
+        self.assertEqual(tool['mcp'], {'_meta': {'ui': {'resourceUri': 'ui://fixture/card'}},
+                                       'structuredContent': {'bad�': ['a�b', str(10**20), str(10**20 + 1), '🌙']}})
+
     def test_batch_snapshots_join_their_own_tool_call_on_reopen(self):
         entries = [self.message("launch", None, "assistant", [
             dict(type="toolCall", id="plan", name="batch_plan", arguments={})])]

@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import QAbstractListModel, QModelIndex, Qt, Property, Signal, Slot
 from .message_attachments import split_attachments
 from .chatbox import media_view
+from .transcripts import desktop_mcp
 
 RENDER_ROWS = 1
 MAX_PREPARED_ROWS = 8
@@ -708,7 +709,14 @@ class ChatModel(QAbstractListModel):
         # Never read a transcript synchronously for a QML delegate.
         message = self._prepared.get(row, {}) if row < self.base_count else self.message(row)
         activity = message.get('activity', ())
-        return activity[step] if 0 <= step < len(activity) else {}
+        if not 0 <= step < len(activity):
+            return {}
+        detail = activity[step]
+        tools = detail.get('tools', ())
+        if any('mcp' in tool for tool in tools):
+            return {**detail, 'tools': [{**tool, 'mcp': desktop_mcp(tool['mcp'])} if 'mcp' in tool else tool
+                                       for tool in tools]}
+        return detail
 
     def update(self, messages, dirty_from=None, preparing_tools=()):
         source = messages

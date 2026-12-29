@@ -1,4 +1,4 @@
-import { desktopEventWriter } from "./desktop-output.mjs";
+import { boundedState, desktopEventWriter } from "./desktop-output.mjs";
 import { createMcpToolName, mcpNamespace } from "@earendil-works/pi-mcp";
 import { registerSessionResourceCleanup, uuidv7 } from "@earendil-works/pi-ai";
 import { excludedSessionTools, toolSelection, collectToolCatalog } from "./session-capabilities.mjs";
@@ -38,7 +38,7 @@ import { createSandboxPreparation, resolveOrdinaryBash, prepareSandboxSearch, re
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
 import { DATABASE_SERVER_NAME, LazyDatabaseMcpTransport } from "./database-mcp.mjs";
 import { toolPreview } from "./tool-spill.mjs";
-import { databaseTraceResult, isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
+import { databaseTraceResult, desktopMcp, isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
@@ -2205,7 +2205,14 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
     return [first];
   });
   const characters = candidates.reduce((sum, e) => sum + (typeof e.message?.content === "string" ? e.message.content.length : (Array.isArray(e.message?.content) ? e.message.content : []).reduce((n, block) => n + (block.text || block.thinking || "").length, 0)) + (e.message?.output?.length || 0), 0);
-  const paged = candidates.length > 256 || characters > 1024 * 1024;
+  let historySize = characters;
+  if (candidates.length <= 256) {
+    for (const result of results.values()) {
+      if (historySize > 1024 * 1024) break;
+      if (result.details?.umekoMcp) historySize += Buffer.byteLength(JSON.stringify(result.details.umekoMcp));
+    }
+  }
+  const paged = candidates.length > 256 || historySize > 1024 * 1024;
   const selected = config.globalCoordinator ? candidates.slice(-64) : paged ? candidates.slice(-128) : candidates;
   const messages = projectSubagents(branch, selected.map(e => {
     if (e.customType === "umeko-batch") return {role:"assistant", text:e.data.text, entryId:e.id};
@@ -2257,7 +2264,7 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
       let path = args.path || args.file_path || args.filePath || "";
       path = path && typeof path === "string" && !path.includes("://") ? canonicalPath(resolve(manager.getCwd(), path.replace(/^~(?=[/\\]|$)/,homedir()))) : "";
       const row = {id:call.id, name:call.name, arguments:args, path, state:result ? result.isError ? "error" : "done" : "interrupted", result:result ? toolPreview(result.content) : ""};
-      if (isMcpTool(call.name) && details?.umekoMcp) row.mcp = details.umekoMcp;
+      if (isMcpTool(call.name) && details?.umekoMcp) row.mcp = desktopMcp(details.umekoMcp);
       if (call.name === APPLY_PATCH && !result?.isError && Array.isArray(details?.patchFiles))
         row.patchFiles = details.patchFiles.map(file => file.path);
       const media = chatboxItems(call.name, result);
@@ -2300,7 +2307,7 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
       }];
     }
   }
-  emit({ type: "state", session: sessionSummary,
+  emit(boundedState({ type: "state", session: sessionSummary,
     sessions: sessionsPayload,
     messages: config.globalCoordinator ? messages.map(row=>({...row,text:row.text?.slice(0,row.scheduledWake ? 8000 : 6000),thinking:row.thinking?.slice(0,6000),tools:row.tools?.slice(0,8)})) : messages,
     resources: await capabilities({ refreshMcp }),
@@ -2308,7 +2315,7 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
     leafId: manager.getLeafId(),
     tree: paged || config.globalCoordinator ? [] : branch.filter(e => e.type === "message").map(e => ({ id: e.id, role: e.message.role, text: textOf(e.message.content).slice(0, 80) })),
     ...(paged ? {indexedHistory:{leafId:manager.getLeafId(), totalMessages:candidates.length}} : {}),
-  });
+  }, candidates.length));
 }
 
 async function refreshMcpStatus(session) {

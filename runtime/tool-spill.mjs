@@ -336,7 +336,9 @@ export async function handleToolResultSpill(event, ctx) {
     if (!text.isWellFormed()) return; // UTF-8 conversion would silently corrupt the archived source.
     const bytes = size(text);
     const data = detectDataset(text);
-    if (!data && Math.ceil(bytes / 3.5) <= GENERIC_MIN_TOKENS) return;
+    // MCP previews can lose their middle before the generic token threshold.
+    const clippedMcp = event.toolName.startsWith('mcp__') && source.upstreamTruncated;
+    if (!data && !clippedMcp && Math.ceil(bytes / 3.5) <= GENERIC_MIN_TOKENS) return;
     const pageSignature = data && computePageSignature(event, data);
     const prior = findBranchPriorPage(sessionManager, pageSignature);
     spillId = 'sp_' + randomUUID().replaceAll('-', '');

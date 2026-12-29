@@ -6,6 +6,19 @@ from app.transcript_index import GROUP_MESSAGES, FRAGMENT_CHARS, FOLDED_CHARS, e
 
 
 class ChatModelTests(unittest.TestCase):
+    def test_mcp_activity_detail_is_safe_for_qt_javascript(self):
+        from PySide6.QtCore import QCoreApplication
+        from PySide6.QtQml import QJSEngine
+        app = QCoreApplication.instance() or QCoreApplication([])
+        model = ChatModel()
+        self.addCleanup(model.close)
+        model.update([{'role': 'assistant', 'tools': [{'id': 'id', 'name': 'mcp__test__read',
+                      'mcp': {'structuredContent': [10**20, -(2**53), 2**53 - 1, False]}}]}])
+        engine = QJSEngine()
+        engine.globalObject().setProperty('chat', engine.newQObject(model))
+        result = engine.evaluate('JSON.stringify(chat.activityDetail(0,0).tools[0].mcp.structuredContent)')
+        self.assertEqual(result.toString(), '["100000000000000000000","-9007199254740992",9007199254740991,false]')
+
     def test_continuous_work_uses_one_header_despite_hidden_text_or_step_count(self):
         for name, count, reasoning, result in (
                 ('bash', 10, 800, 3000), ('analyze_image', 13, 1350, 4700),

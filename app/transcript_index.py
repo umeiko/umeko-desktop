@@ -26,7 +26,7 @@ from .chat_model import ACTIVITY_BATCH_SIZE, ChatModel
 from .message_attachments import split_attachments
 from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, automatic_vision_view, background_job_view, widget_message_view
 
-SCHEMA = 13
+SCHEMA = 14
 LARGE_FILE = 256 * 1024
 # Direct openSession() parses only tiny files inline; anything larger loads off the UI thread.
 SYNC_PREVIEW_MAX_BYTES = 16 * 1024
@@ -1571,7 +1571,8 @@ class TranscriptRepository:
                     for part, value in enumerate(display_fragments(row)):
                         hint = estimated_height(value)
                         continuation = group_continuation or part > 0
-                        body = zlib.compress(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode(), 1)
+                        # Older child snapshots may contain split UTF-16 pairs.
+                        body = zlib.compress(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode(errors='replace'), 1)
                         db.execute('INSERT INTO display VALUES(?,?,?,?,?,?,?,?,?)', (seq, first, last, row['role'], hint, body, logical, int(continuation), 1))
                         if seq and continuation:
                             db.execute('UPDATE display SET last=0 WHERE seq=? AND logical=?', (seq - 1, logical))

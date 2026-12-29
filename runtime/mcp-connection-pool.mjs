@@ -6,33 +6,76 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 // in the matching desktop call, even for overlapping calls on one transport.
 const desktopCall = new AsyncLocalStorage();
 
-function boundedObject(value, bytes) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+function boundedJson(value, bytes, desktop = false) {
+  if (!desktop && (!value || typeof value !== 'object' || Array.isArray(value))) return;
   // Check before serialization: a very deep or large reply must not force a
   // second unbounded allocation. Never truncate a JSON object mid-field.
   let remaining = bytes;
   function fits(item, depth) {
     if (depth > 24 || --remaining < 0) return false;
-    if (typeof item === 'string') return (remaining -= item.length) >= 0 && item.isWellFormed();
+    if (typeof item === 'string') return (remaining -= item.length) >= 0 && (desktop || item.isWellFormed());
     if (typeof item === 'number') return Number.isFinite(item);
-    if (!item || typeof item !== 'object') return true;
+    if (item === null || typeof item === 'boolean') return true;
+    if (typeof item !== 'object') return false;
     if (Array.isArray(item) && item.length > remaining) return false;
     for (const key in item) {
       if (!Object.hasOwn(item, key)) continue;
-      if ((remaining -= key.length) < 0 || !key.isWellFormed() || !fits(item[key], depth + 1)) return false;
+      if ((remaining -= key.length) < 0 || (!desktop && !key.isWellFormed()) || !fits(item[key], depth + 1)) return false;
     }
     return true;
   }
   try {
-    if (fits(value, 0) && Buffer.byteLength(JSON.stringify(value)) <= bytes) return value;
+    if (!fits(value, 0)) return;
+    const safe = desktop ? desktopValue(value) : value;
+    if (Buffer.byteLength(JSON.stringify(safe)) <= bytes) return safe;
   } catch { /* Optional metadata cannot invalidate a completed call. */ }
+}
+
+function desktopValue(value) {
+  if (typeof value === 'string') return value.toWellFormed();
+  if (Number.isInteger(value) && !Number.isSafeInteger(value)) return String(value);
+  if (Array.isArray(value)) return value.map(desktopValue);
+  if (value && typeof value === 'object')
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k.toWellFormed(), desktopValue(v)]));
+  return value;
+}
+
+function isOrigin(value) {
+  if (typeof value !== 'string' || !/^(?:https?|wss?):\/\/(?:\*\.)?[\w.-]+(?::\d+)?\/?$/i.test(value)) return false;
+  return URL.canParse(value);
+}
+
+// Never copy the server's arbitrary _meta bag, even inside UI or CSP.
+function desktopUi(ui) {
+  if (!ui || typeof ui !== 'object' || Array.isArray(ui)) return;
+  const result = {};
+  const { resourceUri, visibility, prefersBorder, csp } = ui;
+  if (typeof resourceUri === 'string' && resourceUri.length <= 8192 && resourceUri.isWellFormed() &&
+      /^ui:\/\/[^\s@/?#]+(?:\/[^\s?#]*)?$/.test(resourceUri) && URL.canParse(resourceUri))
+    result.resourceUri = resourceUri;
+  if (Array.isArray(visibility) && visibility.length <= 2 && visibility.every(v => v === 'app' || v === 'model'))
+    result.visibility = visibility;
+  if (typeof prefersBorder === 'boolean') result.prefersBorder = prefersBorder;
+  for (const key of ['connectDomains', 'resourceDomains', 'frameDomains', 'baseUriDomains']) {
+    const origins = csp?.[key];
+    if (Array.isArray(origins) && origins.length <= 8192 / 8 && origins.every(isOrigin))
+      (result.csp ??= {})[key] = origins;
+  }
+  if (Object.keys(result).length) return boundedJson(result, 8192);
+}
+
+export function desktopMcp(metadata) {
+  const ui = desktopUi(metadata?._meta?.ui);
+  const structuredContent = boundedJson(metadata?.structuredContent, 64 * 1024, true);
+  if (!ui && structuredContent === undefined) return;
+  return { ...(ui && { _meta: { ui } }), ...(structuredContent !== undefined && { structuredContent }) };
 }
 
 // Database owns a separate SQL/CSV trace, outside ordinary tool previews.
 // Leave room for the envelope and arguments under the 16 MiB event limit.
 export function databaseTraceResult(raw) {
   const data = Array.isArray(raw?.content) ? raw.structuredContent : raw;
-  return boundedObject(data, 8 * 1024 * 1024) ?? { status: 'failed', error: 'Invalid or oversized Database trace' };
+  return boundedJson(data, 8 * 1024 * 1024) ?? { status: 'failed', error: 'Invalid or oversized Database trace' };
 }
 
 // Pi already limits converted MCP text by bytes. Apply the tighter character
@@ -55,9 +98,8 @@ export function withDesktopMcpResult(tool) {
     const call = {};
     const result = limitModelText(await desktopCall.run(call, () => tool.execute(...args)));
     if (tool.name.startsWith('mcp__umeko_database__')) return result;
-    const structuredContent = boundedObject(result.structuredContent?.structuredContent, 64 * 1024);
-    if (!call.ui && !structuredContent) return result;
-    const mcp = { ...(call.ui && { _meta: { ui: call.ui } }), ...(structuredContent && { structuredContent }) };
+    const mcp = desktopMcp({ _meta: { ui: call.ui }, structuredContent: result.structuredContent?.structuredContent });
+    if (!mcp) return result;
     return { ...result, details: { ...result.details, umekoMcp: mcp } };
   } };
 }
@@ -285,7 +327,7 @@ class McpConnectionLease {
   async callTool(name, args, options) {
     const result = await this.#request('callTool', [name, args], options);
     const call = desktopCall.getStore();
-    if (call) call.ui = boundedObject(result?._meta?.ui, 8192);
+    if (call) call.ui = result?._meta?.ui;
     return result;
   }
   async readResource(uri, options) { return this.#request('readResource', [uri], options); }

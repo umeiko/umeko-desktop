@@ -90,6 +90,59 @@ def _local_tool_path(raw, cwd, cache):
     return resolved
 
 
+_SURROGATES = re.compile(r'[\ud800-\udfff]')
+_CSP_ORIGIN = re.compile(r'(?:https?|wss?)://(?:\*\.)?[\w.-]+(?::\d+)?/?', re.ASCII | re.I)
+
+
+def _desktop_json(value, depth=0):
+    if depth > 24:
+        raise ValueError('MCP nesting limit')
+    if isinstance(value, str):
+        return _SURROGATES.sub('�', value)
+    if isinstance(value, int) and abs(value) >= 2**53:
+        return str(value)
+    if isinstance(value, list):
+        return [_desktop_json(v, depth + 1) for v in value]
+    if isinstance(value, dict):
+        return {_SURROGATES.sub('�', k): _desktop_json(v, depth + 1) for k, v in value.items()}
+    return value
+
+
+def desktop_mcp(metadata):
+    """Project legacy JSONL and live results through the same UI allowlist."""
+    if not isinstance(metadata, dict):
+        return {}
+    result = {}
+    meta = metadata.get('_meta')
+    ui = meta.get('ui') if isinstance(meta, dict) else None
+    if isinstance(ui, dict):
+        safe = {}
+        uri = ui.get('resourceUri')
+        if (isinstance(uri, str) and re.fullmatch(r'ui://[^\s@/?#]+(?:/[^\s?#]*)?', uri)
+                and not _SURROGATES.search(uri)):
+            safe['resourceUri'] = uri
+        visibility = ui.get('visibility')
+        if isinstance(visibility, list) and len(visibility) <= 2 and all(v in ('model', 'app') for v in visibility):
+            safe['visibility'] = visibility
+        if isinstance(ui.get('prefersBorder'), bool):
+            safe['prefersBorder'] = ui['prefersBorder']
+        if isinstance(ui.get('csp'), dict):
+            for key in ('connectDomains', 'resourceDomains', 'frameDomains', 'baseUriDomains'):
+                origins = ui['csp'].get(key)
+                if isinstance(origins, list) and all(isinstance(v, str) and _CSP_ORIGIN.fullmatch(v) for v in origins):
+                    safe.setdefault('csp', {})[key] = origins
+        if safe and len(json.dumps(safe, ensure_ascii=False, separators=(',', ':')).encode()) <= 8192:
+            result['_meta'] = {'ui': safe}
+    if 'structuredContent' in metadata:
+        try:
+            data = _desktop_json(metadata['structuredContent'])
+            if len(json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()) <= 65536:
+                result['structuredContent'] = data
+        except ValueError:
+            pass
+    return result
+
+
 def tool_view(tool_id, name, arguments, cwd, result=None, *, _path_cache=None):
     arguments = arguments if isinstance(arguments, dict) else {}
     result = result if isinstance(result, dict) else None
@@ -114,7 +167,8 @@ def tool_view(tool_id, name, arguments, cwd, result=None, *, _path_cache=None):
         "state": "running" if result is None else "error" if result.get("isError") else "done",
         "result": content_text(result.get("content", []))[:8192] if result else ""}
     if isinstance(name, str) and name.startswith('mcp__') and isinstance(details, dict) and isinstance(details.get('umekoMcp'), dict):
-        row['mcp'] = details['umekoMcp']
+        if mcp := desktop_mcp(details['umekoMcp']):
+            row['mcp'] = mcp
     media = result_media(name, result)
     if media: row["media"] = media
     if name == 'apply_patch' and row['state'] == 'done' and isinstance(details, dict):

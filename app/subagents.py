@@ -14,7 +14,7 @@ from .chat_model import ChatModel
 from .model_groups import GROUP_MODEL, composer_selection, select_route
 from .conversation_state import ConversationState
 from .subagent_roster import ENTRY_ROLE, ActiveSubagentRoster, SubagentRoster
-from .transcripts import preview, tool_view
+from .transcripts import desktop_mcp, preview, tool_view
 
 
 ACTIVE = {"queued", "running"}
@@ -752,6 +752,8 @@ class Subagents(QObject):
                     tool = tool_view(event["id"], event["name"], event.get("args", {}), self.owner.workspace)
                     tools.append(tool)
                 tool["state"] = event["state"]
+                if event["name"].startswith("mcp__") and isinstance(event.get("mcp"), dict):
+                    tool["mcp"] = desktop_mcp(event["mcp"])
                 for key in ("result", "media"):
                     if event.get(key) is not None:
                         tool[key] = event[key]

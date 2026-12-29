@@ -1,12 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createSubagentExtension, projectSubagents, subagentTool } from "../runtime/subagents.mjs";
+import { childMessages, createSubagentExtension, projectSubagents, subagentTool } from "../runtime/subagents.mjs";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import http from "node:http";
 import { NETWORK_RETRY } from "../runtime/network-retry.mjs";
 import { upstreamFailure } from "../runtime/network-retry.mjs";
+
+test("child snapshots never split emoji at either end of the UTF-16 budget", () => {
+  const text = "a".repeat(32767);
+  for (const tail of [false, true]) {
+    const content = tail ? "🌙" + text : text + "🌙";
+    const view = childMessages({ messages: [{ role: "assistant", content }] }, { tail });
+    assert.ok(view.truncated);
+    assert.ok(view.messages[0].text.isWellFormed());
+    assert.equal(view.messages[0].text, text);
+  }
+});
 
 test("state projection preserves nested children, latest snapshots and continuation ownership", () => {
   const call = (id, name = "subagent") => ({ type: "toolCall", id, name, arguments: {} });
