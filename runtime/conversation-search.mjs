@@ -388,18 +388,19 @@ function repeatCache(job,query,options,cache,last) {
   const key=JSON.stringify([cache,job.rg,query,options]);
   const prior=last.key===key ? last.rows : null;
   const rows=new Map();
-  let remaining=512,bytes=1024*1024;
+  let remaining=512,bytes=1024*1024-key.length*2;
   function save(value,hits) {
     remaining-=hits.length;
-    if (remaining<0 || rows.size>=512 || value.session.live?.length || !value.source) return;
+    if (remaining<0 || bytes<=0 || rows.size>=512 || value.session.live?.length || !value.source) return;
     // Detach short snippets from potentially very large source strings.
     const existing=prior?.get(value.file);
     const row=existing?.hits===hits ? existing : {
-      generation:value.generation,title:value.session.title,revision:value.mtime,
-      bytes:JSON.stringify(hits).length*2,hits:structuredClone(hits)
+      generation:value.generation,title:value.session.title,revision:value.mtime,hits
     };
-    bytes-=row.bytes;
-    if(bytes>=0)rows.set(value.file,row);
+    const cost=row.bytes ?? 2*JSON.stringify([value.file,row]).length+32;
+    if(cost>bytes)return;
+    bytes-=cost;
+    rows.set(value.file,row===existing ? row : structuredClone({...row,bytes:cost}));
   }
   return {
     read(value) {
@@ -409,8 +410,13 @@ function repeatCache(job,query,options,cache,last) {
     },
     save,
     commit() {
-      last.key=key;
+      last.key=rows.size ? key : undefined;
       last.rows=rows;
+      last.sources=null;
+      if(job.sessions.length<=512) {
+        const sources=new Set(job.sessions.map(row=>row.file));
+        if(JSON.stringify([...sources]).length*2<=bytes)last.sources=sources;
+      }
     }
   };
 }
@@ -457,12 +463,12 @@ export async function search(job, signal, emit, last={}) {
   }
 
   // Keep one batch ahead of rg. Index by input position, never by completion
-  // time. At most two relative paths per session fit the Windows argument limit.
+  // time. The rg command-line budget is applied separately after preparation.
   async function prepareBatch(rows) {
     let next=0;
     const results=new Array(rows.length);
     await Promise.allSettled(Array.from({length:Math.min(8,rows.length)},async()=>{
-      while(next<rows.length){
+      while(next<rows.length && !state.limitHit){
         check(signal);
         const index=next++;
         results[index]=await prepare(rows[index]);
@@ -472,6 +478,8 @@ export async function search(job, signal, emit, last={}) {
   }
   let cursor=0;
   function take(size) {
+    check(signal);
+    if(state.limitHit)return null;
     const rows=job.sessions.slice(cursor,cursor+size);
     cursor+=rows.length;
     return rows.length ? prepareBatch(rows) : null;
@@ -482,7 +490,7 @@ export async function search(job, signal, emit, last={}) {
   const batchSize=warm ? (job.sessions.some(row=>row.live?.length) ? 180 : 360) : 96;
   let pendingBatch=take(warm || job.sessions.length<=32 ? batchSize : 12);
   try {
-    while(pendingBatch) {
+    while(pendingBatch && !state.limitHit) {
       const rows=await pendingBatch;
       check(signal);
       const projections=new Map();
@@ -492,30 +500,27 @@ export async function search(job, signal, emit, last={}) {
         projections.set(value.file,value);
       }
       pendingBatch=take(batchSize);
-      if(!projections.size || state.limitHit)continue;
+      if(!projections.size)continue;
       if(!started){started=true;emit({type:'searching'});}
       await searchBatch(job,query,options,cache,projections,state,signal,emit,repeat,limit);
     }
-    check(signal);
-    if(!state.limitHit && !state.skipped) {
-      repeat.commit();
-      last.sources=job.sessions.length<=512 ? new Set(job.sessions.map(row=>row.file)) : null;
-    }
-    emit({type:'done',...state});
   } finally {
     // Do not acknowledge cancellation until outstanding writers have closed.
     await pendingBatch;
   }
+  check(signal);
+  if(!state.limitHit && !state.skipped)repeat.commit();
+  emit({type:'done',...state});
 }
 
 async function searchBatch(job,query,options,cache,projections,state,signal,emit,repeat,limit) {
   check(signal);
   let batch=[],lastFlush=Date.now();
   const flush=()=>{if(batch.length){emit({type:'matches',items:batch});batch=[];}lastFlush=Date.now();};
-  function add(hit) {
+  function add(hit,replaying=false) {
     batch.push(hit);
     if(++state.count>=limit)state.limitHit=true;
-    if(batch.length>=50 || Date.now()-lastFlush>=35)flush();
+    if(batch.length>=50 || (!replaying && Date.now()-lastFlush>=35))flush();
   }
 
   // Single-threaded rg visits explicit paths in argument order. Interleave
@@ -526,26 +531,89 @@ async function searchBatch(job,query,options,cache,projections,state,signal,emit
     if(!value.hits)files.push(relative(cache,value.file));
   }
   let next=0;
-  function replayBefore(current) {
+  async function currentFiles(value) {
+    const [text,source]=await Promise.all([
+      matchesText(value.file,value),
+      value.source ? fs.stat(value.source).catch(()=>null) : null
+    ]);
+    return text && (!value.source || (source && String(source.ino)===value.identity &&
+        source.size===value.size && source.mtimeMs===value.mtime && source.ctimeMs===value.ctime));
+  }
+  function changed(value) {
+    projections.delete(value.file);
+    state.skipped++;
+    emit({type:'source_error',sessionId:value.session.id,message:'Search cache changed during search'});
+  }
+  async function replayBefore(current) {
     while(next<ordered.length && ordered[next]!==current && !state.limitHit) {
       check(signal);
-      const value=ordered[next++];
-      if(!value.hits)continue;
-      for(const hit of value.hits) {
-        add(hit);
+      // Validate in parallel up to the next output boundary. Do not check
+      // later files before a matches callback can replace them.
+      const group=[];
+      let room=Math.max(1,Math.min(50-batch.length,limit-state.count));
+      while(next<ordered.length && ordered[next]!==current && group.length<50 && room>0) {
+        const value=ordered[next++];
+        if(!value.hits)continue;
+        group.push({value,position:next});
+        room-=value.hits.length;
+      }
+      const valid=await Promise.all(group.map(({value})=>currentFiles(value)));
+      for(const [index,{value,position}] of group.entries()) {
+        check(signal);
+        if(!valid[index]){changed(value);next=position;break;}
+        for(const hit of value.hits) {
+          add(hit,true);
+          if(state.limitHit)break;
+        }
         if(state.limitHit)break;
       }
+      if(Date.now()-lastFlush>=35)flush();
     }
     if(current)next++;
   }
-  function finish() {
-    replayBefore();
-    flush();
-    if(state.count<=512 && !state.limitHit) {
-      for(const value of projections.values())repeat.save(value,value.hits || []);
-    }
+  for(const command of commands(job.rg,query,options,files)) {
+    check(signal);
+    if(state.limitHit)break;
+    await runRg(job.rg,command,cache,signal,async data=>{
+      const path=data.path.text ?? Buffer.from(data.path.bytes,'base64').toString('utf8');
+      const projection=projections.get(resolve(cache,path));
+      if(!projection)return false;
+      if(!projection.opened) {
+        await replayBefore(projection);
+        if(state.limitHit)return true;
+        const valid=await currentFiles(projection);
+        check(signal);
+        if(!valid){changed(projection);return false;}
+        projection.opened=true;
+      }
+      for(const hit of mapMatch(data,projection,options)) {
+        if(state.count<512)(projection.hits??=[]).push(hit);
+        add(hit);
+        if(state.limitHit)return true;
+      }
+      return false;
+    });
   }
-  if(!files.length){finish();return;}
+  await replayBefore();
+  flush();
+  if(state.count<=512 && !state.limitHit) {
+    for(const value of projections.values())repeat.save(value,value.hits || []);
+  }
+}
+
+// libuv quote_cmd_arg: count UTF-16 units including the separator (or final NUL).
+function argumentSize(arg) {
+  if(arg && !/[ \t"]/.test(arg))return arg.length+1;
+  let size=arg.length+3,slashes=0;
+  for(const ch of arg) {
+    if(ch==='"')size+=slashes+1;
+    slashes=ch==='\\' ? slashes+1 : 0;
+  }
+  return size+slashes;
+}
+
+function* commands(rg,query,options,files) {
+  if(!files.length)return;
   const args=['--json','--no-config','--no-ignore','--hidden','--glob','*.txt','--color','never','--crlf'];
   if(!options.regex)args.push('--fixed-strings');else args.push('--engine','auto');
   if(!options.caseSensitive)args.push('--ignore-case');
@@ -553,43 +621,55 @@ async function searchBatch(job,query,options,cache,projections,state,signal,emit
   // Multiline matches get complete byte offsets as in VS Code's rg provider.
   if(query.includes('\n'))args.push('--multiline');
   // Explicit paths exclude stale sessions and avoid a directory walk.
-  args.push('--no-mmap','--threads','1','--',query,...files);
-  const process=spawn(job.rg,args,{cwd:cache,windowsHide:true,stdio:['ignore','pipe','pipe']});
-  const abort=()=>process.kill();signal.addEventListener('abort',abort,{once:true});
-  const decoder=createInterface({input:process.stdout,crlfDelay:Infinity});
+  args.push('--no-mmap','--threads','1');
+  const budget=process.platform==='win32' ? 24000 : Infinity;
+  const base=[rg,...args].reduce((sum,arg)=>sum+argumentSize(arg),0);
+  const sizes=files.map(argumentSize);
+  const stdin=base+argumentSize('--')+argumentSize(query)+Math.max(...sizes)>budget;
+  // -f reads one pattern per line. Never silently turn multiline into OR.
+  if(stdin && /[\r\n]/.test(query))throw new Error('Multiline search pattern is too long');
+  const pattern=stdin ? ['-f','-','--'] : ['--',query];
+  const fixed=pattern.reduce((sum,arg)=>sum+argumentSize(arg),base);
+  for(let start=0;start<files.length;) {
+    let end=start,size=fixed;
+    while(end<files.length && size+sizes[end]<=budget)size+=sizes[end++];
+    if(end===start)throw new Error('Search command path is too long');
+    yield {args:[...args,...pattern,...files.slice(start,end)],input:stdin ? query : null};
+    start=end;
+  }
+}
+
+async function runRg(rg,{args,input},cache,signal,onMatch) {
+  const child=spawn(rg,args,{cwd:cache,windowsHide:true,stdio:[input ? 'pipe':'ignore','pipe','pipe']});
+  const abort=()=>child.exitCode===null && child.signalCode===null && child.kill();
+  signal.addEventListener('abort',abort,{once:true});
+  const decoder=createInterface({input:child.stdout,crlfDelay:Infinity});
   let stderr='';
-  process.stderr.on('data',bytes=>{if(stderr.length<8000)stderr+=bytes.toString('utf8');});
-  const completed=new Promise((resolve,reject)=>{process.on('error',reject);process.on('close',code=>resolve(code));});
+  child.stderr.on('data',bytes=>{if(stderr.length<8000)stderr+=bytes.toString('utf8');});
+  let failure,stopped=false;
+  child.on('error',error=>{failure=error;});
+  const completed=new Promise(resolve=>child.once('close',resolve));
   try {
+    if(input) {
+      child.stdin.on('error',error=>{failure??=error;});
+      child.stdin.end(input);
+    }
     for await(const line of decoder) {
       check(signal);
       const event=JSON.parse(line);if(event.type!=='match')continue;
-      const path=event.data.path.text ?? Buffer.from(event.data.path.bytes,'base64').toString('utf8');
-      const projection=projections.get(resolve(cache,path));
-      if(!projection)continue; // stale/deleted conversations never leak into results
-      // rg opens each file once. Reject a replacement between preparation
-      // and that open instead of applying offsets from a different branch.
-      if (!projection.opened) {
-        replayBefore(projection);
-        if(state.limitHit){process.kill();break;}
-        if (!await matchesText(projection.file,projection)) {
-          projections.delete(projection.file);
-          state.skipped++;
-          emit({type:'source_error',sessionId:projection.session.id,message:'Search cache changed during search'});
-          continue;
-        }
-        projection.opened=true;
-      }
-      for(const hit of mapMatch(event.data,projection,options)) {
-        if(state.count<512)(projection.hits??=[]).push(hit);
-        add(hit);
-        if(state.limitHit){process.kill();break;}
-      }
-      if(state.limitHit)break;
+      if(await onMatch(event.data)){stopped=abort();break;}
     }
-    const code=await completed;check(signal);finish();
-    if(!state.limitHit && code!==0 && code!==1)throw new Error(stderr.trim() || 'ripgrep could not search');
-  } finally {signal.removeEventListener('abort',abort);decoder.close();if(process.exitCode===null)process.kill();}
+    const code=await completed;
+    check(signal);
+    if(failure)throw failure;
+    if(code!==0 && code!==1 && !(stopped && child.signalCode==='SIGTERM'))
+      throw new Error(stderr.trim() || 'ripgrep could not search');
+  } finally {
+    signal.removeEventListener('abort',abort);
+    decoder.close();
+    if(!child.killed)abort();
+    await completed;
+  }
 }
 
 export function serve(input=process.stdin,output=process.stdout) {

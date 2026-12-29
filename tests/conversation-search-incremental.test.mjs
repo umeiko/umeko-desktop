@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import {unlinkSync,writeFileSync} from 'node:fs';
+import childProcess from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -17,16 +19,106 @@ async function fixture(t) {
   const sessions=[{id:'one',file,title:'Title'}];
   const cache=join(root,'cache'),last={};
   const rg=resolve('runtime/releases/coding-1.5.2/bin/rg'+(process.platform==='win32'?'.exe':''));
-  async function run(query,options={},onEvent=()=>{}) {
+  async function run(query,options={},onEvent=()=>{},signal=new AbortController().signal) {
     const hits=[];
-    await search({query,sessions,cache,rg,...options},new AbortController().signal,event=>{
+    await search({query,sessions,cache,rg,...options},signal,event=>{
       onEvent(event);
       if(event.items)hits.push(...event.items);
     },last);
     return hits;
   }
-  return {file,sessions,run};
+  return {file,sessions,run,last,cache};
 }
+
+for(const target of ['projection','source'])test('warm replay rejects a replaced '+target,async t=>{
+  const {file,run,last}=await fixture(t);
+  await fs.writeFile(file,line('a',null,'old'));
+  assert.equal((await run('old')).length,1);
+  const [projection]=last.rows.keys();
+  const events=[];
+  const hits=await run('old',{},event=>{
+    events.push(event);
+    if(event.type==='searching'){
+      if(target==='projection')unlinkSync(projection);
+      else writeFileSync(file,line('b',null,'changed'));
+    }
+  });
+  assert.deepEqual(hits,[]);
+  assert.equal(events.at(-1).skipped,1);
+  assert.equal(events.find(e=>e.type==='source_error').sessionId,'one');
+});
+
+test('a failed rg scan cannot be hidden by a later capped cached hit',async t=>{
+  const {file,run,last,sessions}=await fixture(t);
+  await fs.writeFile(file,line('a',null,'hit'));
+  sessions.push({...sessions[0],id:'two'});
+  assert.equal((await run('hit')).length,2);
+  const [first]=last.rows.keys();
+  sessions[0].title='uncached';
+  await assert.rejects(run('hit',{maxResults:1},event=>{
+    if(event.type==='searching')unlinkSync(first);
+  }),/\.txt/);
+});
+
+async function catalog(t,text) {
+  const f=await fixture(t);
+  await fs.writeFile(f.file,line('a',null,text));
+  for(let i=1;i<360;i++)f.sessions.push({...f.sessions[0],id:String(i)});
+  return f;
+}
+
+test('360 warm sources fit with an 8000 character query and escaped quotes',async t=>{
+  const query='ab" '.repeat(2000);
+  const {run,sessions}=await catalog(t,query);
+  await run('missing');
+  const hits=await run(query,{options:{caseSensitive:true}});
+  assert.deepEqual(hits.map(h=>h.sessionId),sessions.map(s=>s.id));
+});
+
+test('a single oversized pattern stays literal and out of the Windows command line',async t=>{
+  const {file,run}=await fixture(t);
+  const query='x.'.repeat(18000);
+  await fs.writeFile(file,line('a',null,query));
+  assert.equal((await run(query,{options:{caseSensitive:true}})).length,1);
+});
+
+test('cancellation waits for the active rg child to close',async t=>{
+  const {file,run}=await fixture(t);
+  await fs.writeFile(file,line('a',null,'hit '.repeat(10000)));
+  const controller=new AbortController();
+  const spawn=childProcess.spawn;
+  let closed=false;
+  const hook=t.mock.method(childProcess,'spawn',(...args)=>{
+    const child=spawn(...args);
+    child.once('spawn',()=>controller.abort());
+    child.once('close',()=>{closed=true;});
+    return child;
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(run('hit',{},()=>{},controller.signal),{name:'AbortError'});
+    assert.equal(closed,true);
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('a result cap stops prefetch before the rest of 360 sources',async t=>{
+  const {run,cache}=await catalog(t,'hit');
+  assert.equal((await run('hit',{maxResults:1})).length,1);
+  const files=await fs.readdir(cache,{recursive:true});
+  assert.ok(files.filter(name=>name.endsWith('.txt')).length<=12+96);
+  assert.ok(!files.some(name=>name.endsWith('.tmp')));
+});
+
+test('a zero-hit row with a huge title exceeds the repeat cache budget',async t=>{
+  const {file,run,last,sessions}=await fixture(t);
+  sessions[0].title='大'.repeat(600000);
+  await fs.writeFile(file,line('a',null,'other'));
+  assert.deepEqual(await run('absent'),[]);
+  assert.equal(last.rows.size,0);
+});
 
 test('a rewritten prefix with unchanged tail followed by append discards cached text',async t=>{
   const {file,run}=await fixture(t);
