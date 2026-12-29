@@ -23,10 +23,10 @@ class ProviderSpec(NamedTuple):
 
 PROVIDERS = {
     'speech-input': ProviderSpec(ASR, 'transcription', 'haidass-asr-zh-en', 'Haidass ASR'),
-    IRODORI_CAPABILITY: ProviderSpec(IRODORI_SERVICE, 'speech', IRODORI_DEFAULT_MODEL, 'Irodori-TTS'),
-    'speech-output': ProviderSpec(TTS, 'speech', 'umeko-local-tts', 'Umeko Local TTS', 'provider-tts'),
     'speech-irodori': ProviderSpec(IRODORI_TTS, 'speech', irodori.MODEL, 'Haidass Irodori-TTS v5', 'irodori-engine'),
+    'speech-output': ProviderSpec(TTS, 'speech', 'umeko-local-tts', 'Umeko Local TTS', 'provider-tts'),
     'speech-qwen3': ProviderSpec(QWEN_TTS, 'speech', QWEN_BASE, 'Haidass Qwen3-TTS', 'qwen3-tts-engine'),
+    IRODORI_CAPABILITY: ProviderSpec(IRODORI_SERVICE, 'speech', IRODORI_DEFAULT_MODEL, 'Irodori-TTS'),
     'image-q8': ProviderSpec(IMAGE, 'image', 'haidass-image-q8', 'Haidass 生图 0.2.0 · 轻量版', 'provider-image-q8'),
     'image-bf16': ProviderSpec(IMAGE_BF16, 'image', 'haidass-image-bf16', 'Haidass 生图 0.2.0 · BF16', 'provider-image-bf16'),
 }

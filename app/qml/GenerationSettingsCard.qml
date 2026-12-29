@@ -50,7 +50,9 @@ SectionCard {
     onIsIrodoriAccountChanged: if (isIrodoriAccount) showExternalIrodori = false
     readonly property string savedImagePromptInstructions: account?.imagePromptInstructions || ""
     readonly property string imagePromptSource: JSON.stringify([providerId, savedImagePromptInstructions])
-    readonly property bool toolReady: !!account && !!modelId && (kind !== "speech" || account.api === "plugin" || isIrodoriAccount || !!voiceValue)
+    readonly property bool toolReady: !!account && !!modelId
+        && (!isIrodoriAccount || !!backend.irodoriTts?.state?.ready)
+        && (kind !== "speech" || account.api === "plugin" || isIrodoriAccount || !!voiceValue)
     readonly property var imagePreset: kind === "image" && account ? imagePresets.find(p => p.id === (account.imagePresetId || account.presetId) && !p.custom) || null : null
     readonly property var imageLimits: imagePreset ? imagePreset.modelDetails.find(m => m.id === modelId) || null : null
     readonly property var choices: defaultChoices(accounts, kind, allPresets)

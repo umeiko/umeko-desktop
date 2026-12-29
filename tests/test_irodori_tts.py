@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -483,7 +484,7 @@ class IrodoriTtsTests(unittest.TestCase):
         custom = 'http://192.168.1.5:7865'
         for url, explicit, expected in [
             ('', True, False), (DEFAULT_SERVER_URL, None, False), (DEFAULT_SERVER_URL, True, True),
-            (custom + '/', None, True), (custom, False, False), ('invalid', True, False),
+            ('HTTP://127.0.0.1:7865/', True, True), (custom + '/', None, True), (custom, False, False), ('invalid', True, False),
         ]:
             raw = {'deployMode': 'url', 'serverUrl': url}
             if explicit is not None:
@@ -586,29 +587,66 @@ class IrodoriTtsTests(unittest.TestCase):
             finally:
                 c.close()
 
-    def test_legacy_default_url_never_connects(self):
-        profile = self.dir / 'legacy-url'
+    @contextmanager
+    def _legacy_controller(self, url='http://127.0.0.1:7865/'):
+        profile = Path(tempfile.mkdtemp(dir=self.dir))
         store = Store(profile)
         store.data['providers'].append({
             'id': 'local-irodori-tts', 'name': 'Irodori-TTS', 'api': 'speech', 'models': [],
             'localCapability': IRODORI_CAPABILITY, 'generationCapabilities': ['speech'],
             'generationModels': [IRODORI_DEFAULT_MODEL],
-            'irodori': {'deployMode': 'url', 'serverUrl': 'http://127.0.0.1:7865/'},
+            'irodori': {'deployMode': 'url', 'serverUrl': url},
         })
-        store.data['multimodal']['speech'].update(providerId='local-irodori-tts', model=IRODORI_DEFAULT_MODEL)
+        store.data['multimodal']['speech'].update(providerId='local-irodori-tts', model=IRODORI_DEFAULT_MODEL, toolEnabled=True)
         store.save()
         with patch.dict(os.environ, {'UMEKO_DATA_DIR': str(profile)}), patch('app.provider_plugins.BundledProviders.sync', return_value=[]):
             c = Controller(ROOT)
             try:
+                yield c
+            finally:
+                c.close()
+
+    def test_legacy_default_url_never_connects(self):
+        for url in ('http://127.0.0.1:7865/', 'HTTP://127.0.0.1:7865', 'Http://127.0.0.1:7865/'):
+            with self.subTest(url=url), self._legacy_controller(url) as c:
                 with patch('socket.socket.connect', side_effect=AssertionError('unexpected connection')) as connect:
                     self.assertIsNotNone(c.irodoriTts.account())
                     self.assertFalse(c.irodoriTts.is_ready())
                     self.assertIsNone(generation_config(c.store.data)['speech'])
                     with self.assertRaisesRegex(ValueError, '请先填写'):
-                        c.irodoriTts._prepare_test_snapshot({'checkOnly': True})
+                        c.irodoriTts.run_test({'checkOnly': True})
                     connect.assert_not_called()
-            finally:
-                c.close()
+
+    def test_legacy_pet_requires_ready_service(self):
+        with self._legacy_controller() as c:
+            pet = c.desktopPlugins.pet.status()['umekoSpeech']
+            self.assertFalse(pet['ready'])
+            self.assertFalse(pet['irodori'])
+
+    def test_unready_default_voice_stays_provider_local(self):
+        with self._legacy_controller() as c:
+            previous = c.store.data['multimodal']['speech']['voice']
+            added = c.irodoriTts.add_voice_dict({'mode': 'voice_caption', 'name': '旁白',
+                                                'voiceCaption': '清晰女声', 'setDefault': True})
+            self.assertEqual(c.irodoriTts.account()['irodori']['voice'], added['voice']['id'])
+            self.assertEqual(c.store.data['multimodal']['speech']['voice'], previous)
+            self.assertIsNone(generation_config(c.store.data)['speech'])
+
+    def test_legacy_draft_requires_explicit_enable(self):
+        for draft, enable in [({}, {'activate': True}), ({'activate': False}, {'toolEnabled': True})]:
+            with self.subTest(draft=draft), self._legacy_controller() as c:
+                iro = c.irodoriTts
+                self.assertTrue(c.store.data['multimodal']['speech']['toolEnabled'])
+                self.assertFalse(iro.is_ready())
+                iro.configure_dict({'serverUrl': 'http://127.0.0.1:9012', **draft})
+                self.assertTrue(iro.is_ready())
+                self.assertFalse(c.store.data['multimodal']['speech']['toolEnabled'])
+                self.assertFalse(iro.state['active'])
+                self.assertIsNone(generation_config(c.store.data)['speech'])
+                iro.configure_dict(enable)
+                iro.configure_dict({'speed': 1.1})
+                self.assertTrue(iro.state['active'])
+                self.assertIsNotNone(generation_config(c.store.data)['speech'])
 
     def test_m1_expressive_prompt_mode_off_vs_on_and_i1_managed_readiness(self):
         provider_url = {
@@ -914,6 +952,55 @@ class IrodoriTtsTests(unittest.TestCase):
                 self.assertGreaterEqual(refresh_mock.call_count, 1)
             finally:
                 c.close()
+
+    def test_irodori_clone_worker_lifecycle(self):
+        wav = self.dir / 'sample.wav'
+        wav.write_bytes(_make_wav_bytes())
+        with patch.dict(os.environ, {'UMEKO_DATA_DIR': str(self.dir / 'clone')}), \
+                patch('app.provider_plugins.BundledProviders.sync', return_value=[]):
+            c = Controller(ROOT)
+            self.addCleanup(c.close)
+            vc = c.voiceCloning
+
+            def generate():
+                vc.begin(IRODORI_CAPABILITY)
+                vc.importFile(QUrl.fromLocalFile(str(wav)).toString())
+                vc.generate('测试音色', 'zh', '', True)
+
+            def wait_exit():
+                end = time.monotonic() + 3
+                while vc.state['busy'] and time.monotonic() < end:
+                    APP.processEvents()
+                    time.sleep(0.01)
+                self.assertFalse(vc.state['busy'], vc.state)
+                self.assertFalse(vc.occupies(IRODORI_CAPABILITY))
+
+            generate()
+            wait_exit()
+            self.assertTrue(vc.state['preview'])
+            self.assertTrue(vc.save(), vc.state)
+
+            with patch.object(c.irodoriTts, '_discovered', return_value={'binary': 'iro', 'codec': 'codec'}), \
+                    patch('app.irodori_tts._run_cancellable_pack_speaker', side_effect=ValueError('pack failed')):
+                generate()
+                wait_exit()
+                self.assertEqual(vc.state['error'], 'pack failed')
+
+            def pack(*args, cancelled, **kwargs):
+                cancelled.wait(3)
+
+            with patch.object(c.irodoriTts, '_discovered', return_value={'binary': 'iro', 'codec': 'codec'}), \
+                    patch('app.irodori_tts._run_cancellable_pack_speaker', side_effect=pack):
+                generate()
+                self.assertTrue(vc.occupies(IRODORI_CAPABILITY))
+                vc.cancel()
+                wait_exit()
+                self.assertFalse(vc.state['preview'])
+
+            with patch('threading.Thread.start', side_effect=RuntimeError('start failed')):
+                generate()
+            wait_exit()
+            self.assertEqual(vc.state['error'], 'start failed')
 
     def test_i3_m5_voice_cloning_preserves_source_and_48k_sample_rate(self):
         wav_48k = self.dir / 'ref_48k.wav'

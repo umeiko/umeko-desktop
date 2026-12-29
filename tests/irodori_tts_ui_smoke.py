@@ -156,6 +156,10 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         }, None)
         QTest.qWait(100)
 
+        speech_ids = [row['id'] for row in manager.providerRows
+                      if row['id'].startswith('speech-') and row['id'] != 'speech-input']
+        assert speech_ids == ['speech-irodori', 'speech-output', 'speech-qwen3', 'speech-irodori-service'], speech_ids
+
         # 1. Verify Local Capabilities shows speech-irodori as #1 in speech section and hides uninstalled legacy TTS
         window.openLocalCapabilities('')
         until(lambda: window.findChild(QObject, 'localCapabilitiesDialog') is not None
@@ -299,6 +303,17 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         assert persisted['multimodal']['speech']['expressivePromptEnabled'] is True
         assert persisted['multimodal']['speech']['expressivePromptExtra'] == '自然温和，少用标签'
         assert persisted['multimodal']['speech']['voice'] == saved_voice_id
+
+        card = require(window.contentItem(), 'speechGenerationSettings')
+        assert card.property('isIrodoriAccount') and card.property('toolReady')
+        legacy = backend.irodoriTts.account()['irodori']
+        legacy['serverUrl'] = 'HTTP://127.0.0.1:7865'
+        legacy.pop('serverUrlExplicit', None)
+        backend.irodoriTts.changed.emit()
+        QTest.qWait(50)
+        assert not card.property('toolReady')
+        switch = require(card, 'speechToolEnabled')
+        assert not switch.isEnabled() and not switch.property('checked')
 
         assert not warnings, f'QML warnings/errors detected: {warnings}'
         print('IRODORI_TTS_UI_SMOKE_OK zh+en, recommended #1, language/expressive/voices/persistence, 0 QML warnings')

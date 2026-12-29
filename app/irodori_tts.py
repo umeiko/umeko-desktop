@@ -344,8 +344,10 @@ def normalize_irodori_config(raw) -> dict:
         try:
             result['serverUrl'] = validate_server_url(raw['serverUrl'])
             explicit = raw.get('serverUrlExplicit')
-            result['serverUrlExplicit'] = (explicit if isinstance(explicit, bool)
-                                           else result['serverUrl'] != DEFAULT_SERVER_URL)
+            parsed = urllib.parse.urlsplit(result['serverUrl'])
+            endpoint = (parsed.scheme.lower(), (parsed.hostname or '').lower(), parsed.port, parsed.path.rstrip('/'))
+            legacy_default = endpoint == ('http', '127.0.0.1', 7865, '')
+            result['serverUrlExplicit'] = explicit if isinstance(explicit, bool) else not legacy_default
         except ValueError:
             pass
     if raw.get('backend') in IRODORI_BACKENDS:
@@ -1934,6 +1936,7 @@ class IrodoriTtsService(QObject):
         acct_id = existing_acct['id'] if existing_acct is not None else IRODORI_PROVIDER_ID
         current_provider_id = old_speech.get('providerId', '')
         was_selected_provider = existing_acct is not None and current_provider_id == acct_id
+        was_ready = is_irodori_config_ready(old_iro)
         new_ready = is_irodori_config_ready(new_iro)
         should_activate = activate is True
         if should_activate and not new_ready:
@@ -1964,6 +1967,9 @@ class IrodoriTtsService(QObject):
                     speech_patch['toolEnabled'] = True
             elif 'toolEnabled' in validated_speech:
                 speech_patch['toolEnabled'] = validated_speech['toolEnabled']
+            elif not was_ready:
+                # A stale selection must not enable speech when a draft becomes usable.
+                speech_patch['toolEnabled'] = False
 
             for key in ('model', 'language', 'steps', 'decoder', 'expressivePromptEnabled',
                         'expressivePromptExtra', 'voice', 'format', 'speed'):
@@ -2063,7 +2069,7 @@ class IrodoriTtsService(QObject):
                 self.b.store.data['providers'] = [
                     updated if p.get('id') == acct['id'] else p for p in self.b.store.data['providers']
                 ]
-            if acct and speech.get('providerId') == acct['id']:
+            if acct and speech.get('providerId') == acct['id'] and self.is_ready():
                 self.b.store.data['multimodal']['speech']['voice'] = entry['id']
         self.b.store.save()
         if generation_config(self.b.store.data) != old_gen_cfg:
