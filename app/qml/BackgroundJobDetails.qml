@@ -36,7 +36,7 @@ Popup {
     property string stdin: ""
     property string previewError: ""
     readonly property string selectedPath: commandText.selectedText || streamText.selectedText
-    readonly property var fileReferences: streams.currentIndex === 2 ? [] : findFileReferences(selectedOutput)
+    readonly property var fileReferences: streams.currentIndex === 2 ? [] : findFileReferences(selectedOutput, finished, selectedTruncated)
 
     readonly property int retainedCharacters: 64 * 1024
     readonly property string shellFontFamily: Qt.platform.os === "windows" ? "Consolas" : Qt.platform.os === "osx" ? "Menlo" : "monospace"
@@ -46,19 +46,39 @@ Popup {
     readonly property color outputInk: streams.currentIndex === 1 ? "#ffb8b8" : streams.currentIndex === 2 ? "#a9ceff" : "#e3eaf5"
     readonly property real tailY: viewport ? viewport.originY + Math.max(0, viewport.contentHeight - viewport.height) : 0
 
-    function findFileReferences(output) {
+    function unprefixedFilePath(path) {
+        // A whole unquoted relative path, not a filename found inside prose.
+        const parts = path.split(/[\\/]/)
+        const name = parts.pop()
+        if (!parts.every(part => /^[\w.\-\u3400-\u9fff]+$/.test(part) && part !== "." && part !== "..")) return false
+        if (/^[\w.\-\u3400-\u9fff]+$/.test(name)) return true
+        // Spaces without quotes/prefix are ambiguous; recognize isolated Han name
+        // tokens only. Other ambiguous paths are still available by selection.
+        if (!/\.[a-z0-9]+$/i.test(name)) return false
+        const stem = name.slice(0, name.lastIndexOf("."))
+        const words = stem.split(/ +/)
+        return words.length > 1 && words.every(word => /^[\w.\-\u3400-\u9fff]+$/.test(word) && /[\u3400-\u9fff]/.test(word))
+    }
+
+    function findFileReferences(output, finished, truncated) {
         // Recognize only complete, standalone file paths in recent output.
         // Do not inspect the filesystem until the user picks one.
-        const end = output.lastIndexOf("\n")
+        const end = finished ? output.length : output.lastIndexOf("\n")
         if (end < 0) return []
-        const start = end > 8192 ? output.indexOf("\n", end - 8192) + 1 : 0
+        let start = 0
+        if (end > 8192 || truncated) {
+            const newline = output.indexOf("\n", Math.max(0, end - 8192))
+            if (newline < 0 || newline >= end) return [] // Don't guess a cut-off path prefix.
+            start = newline + 1
+        }
         const lines = output.slice(start, end).split("\n")
         const files = []
         for (let i = lines.length - 1; i >= 0 && files.length < 2; --i) {
             const path = lines[i].trim()
-            if (/^(?:"[^"]+\.[a-z0-9]+"|'[^']+\.[a-z0-9]+'|[\w.\-]+\.[a-z0-9]+|(?:[a-z]:[\\/]|\.{0,2}[\\/])[^<>|*?]+)\s*$/i.test(path)
-                    && /\.(pyw?|txt|md|json|csv|log|js|ts|rs|yaml|yml|toml)["']?$/i.test(path)
-                    && path.length <= 4096 && !files.includes(path))
+            if (path.length > 4096 || !/\.(pyw?|txt|md|json|csv|log|js|ts|rs|yaml|yml|toml)["']?$/i.test(path)
+                    || files.includes(path)) continue
+            if (/^(?:"[^"]+\.[a-z0-9]+"|'[^']+\.[a-z0-9]+'|(?:[a-z]:[\\/]|\.{0,2}[\\/])[^<>|*?]+)\s*$/i.test(path)
+                    || unprefixedFilePath(path))
                 files.push(path)
         }
         return files
@@ -220,7 +240,12 @@ Popup {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 active: filePreview.visible
-                sourceComponent: DocumentSurface { preview: backend.backgroundFilePreview; webviewAvailable: false }
+                // Load the native text types only when the preview is opened.
+                // Supply the task reader before the surface is instantiated.
+                onActiveChanged: {
+                    if (active) setSource("DocumentSurface.qml", {preview: backend.backgroundFilePreview, webviewAvailable: false})
+                    else source = ""
+                }
             }
         }
     }
