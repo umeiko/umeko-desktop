@@ -40,20 +40,37 @@ const joined = blocks => blocks.map(b => b?.type === 'text' ? b.text :
   b?.type === 'resource' ? b.resource?.text : undefined).filter(text => typeof text === 'string').join('\n');
 const size = text => Buffer.byteLength(text, 'utf8');
 
-// Keep previews bounded without joining the entire output or emitting half
-// of a UTF-16 surrogate pair at the desktop protocol boundary.
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+export function clipText(value, count, tail = false) {
+  if (count <= 0) return "";
+  if (value.length <= count) return value.toWellFormed();
+  // Move the cut inward, keeping the UTF-16 budget even for long clusters.
+  const cut = tail ? value.length - count : count;
+  const { index, segment } = graphemes.segment(value).containing(cut);
+  const start = index === cut ? cut : index + segment.length;
+  return (tail ? value.slice(start) : value.slice(0, index)).toWellFormed();
+}
+
+// Stop at the first clipped block so later text cannot fill a partial cluster's space.
 export function toolPreview(content) {
   const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
   if (!Array.isArray(blocks)) return '';
   let preview = '', separator = '';
   for (const block of blocks) {
     if (block?.type !== 'text' || typeof block.text !== 'string') continue;
-    if (separator) preview += separator;
-    preview += block.text.slice(0, 8192 - preview.length);
-    if (preview.length === 8192) break;
+    if (preview.length === 8192) {
+      // The next separator would form a single CRLF with a trailing CR.
+      if (preview.endsWith('\r')) preview = preview.slice(0, -1);
+      break;
+    }
+    preview += separator;
+    const room = 8192 - preview.length;
+    // One full code point beyond the cut suffices to detect a boundary.
+    preview += clipText(block.text.slice(0, room + 2), room);
+    if (block.text.length > room) break;
     separator = '\n';
   }
-  return preview.replace(/[\uD800-\uDBFF]$/, '').toWellFormed();
+  return preview;
 }
 
 function trustedOutput(file, roots) {

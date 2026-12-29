@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { existsSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInputQueue } from "./input-queue.mjs";
-import { toolPreview } from "./tool-spill.mjs";
+import { clipText, toolPreview } from "./tool-spill.mjs";
 import { chatboxItems } from "./chatbox.mjs";
 import { isMcpTool, restoredMcpToolsKey } from "./mcp-connection-pool.mjs";
 import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
@@ -18,16 +18,6 @@ const terminal = new Set(["completed", "stopped", "aborted", "error"]);
 const textOf = content => (content || []).filter(item => item.type === "text").map(item => item.text).join("\n");
 const notificationText = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const sessionHook = Symbol.for("umeko:subagent-session");
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-function clipText(value, count, tail = false) {
-  if (count <= 0) return "";
-  if (value.length <= count) return value.toWellFormed();
-  // Move the cut inward, keeping the UTF-16 budget even for long clusters.
-  const cut = tail ? value.length - count : count;
-  const { index, segment } = graphemes.segment(value).containing(cut);
-  const start = index === cut ? cut : index + segment.length;
-  return (tail ? value.slice(start) : value.slice(0, index)).toWellFormed();
-}
 const boundedArgs = args => {
   const json = JSON.stringify(args || {});
   return json.length <= 16384 ? args || {} : {preview:clipText(json,8192),truncated:true};

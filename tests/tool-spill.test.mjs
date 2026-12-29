@@ -338,6 +338,19 @@ test('generic previews redact paths without damaging URL, MIME, date or brackets
   assert.ok(!preview.includes('alice'));
 });
 
+test('toolPreview stops at a whole grapheme even across the text block budget', async () => {
+  const { toolPreview } = await import('../runtime/tool-spill.mjs');
+  const line = 'x'.repeat(8191);
+  assert.equal(toolPreview([...blocks(line + '\r'), ...blocks('next')]), line);
+  for (const emoji of ['👩‍💻', '👍🏽', '🇯🇵']) {
+    const prefix = 'x'.repeat(8190);
+    assert.equal(toolPreview(prefix + emoji), prefix);
+    assert.equal(toolPreview([...blocks(prefix), ...blocks(emoji), ...blocks('z')]), prefix + '\n');
+    const exact = prefix.slice(0, 8192 - emoji.length) + emoji;
+    assert.equal(toolPreview(exact + '!'), exact);
+  }
+});
+
 test('bounded desktop text keeps valid Unicode and ignores malformed blocks', async t => {
   const { toolPreview } = await import('../runtime/tool-spill.mjs');
   assert.equal(toolPreview([null, { type: 'text', text: {} }, ...blocks('ok')]), 'ok');
