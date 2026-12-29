@@ -11,7 +11,7 @@ ActionButton {
     readonly property bool groupSelected: sideModel ? !!sideModel.group : backend.modelGroupSelected
     readonly property string selectedProvider: sideModel ? sideModel.provider : backend.modelSelection.provider
     readonly property string reasoningEffort: sideModel ? sideModel.effort : backend.reasoningEffort
-    readonly property string reasoningFormat: sideModel ? sideModel.format : backend.reasoningFormat
+    readonly property string reasoningFormat: (sideModel ? sideModel.format : backend.reasoningFormat) ?? "openai"
     readonly property bool externalPiMode: !sideModel && backend.activeExternalPi === true
     readonly property string providerName: {
         if (externalPiMode) return selectedProvider || I18n.t("外部 Pi")

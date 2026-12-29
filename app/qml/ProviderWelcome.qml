@@ -282,12 +282,16 @@ Rectangle {
 
     Component {
         id: commonForm
-        CommonProviderForm {
-            showClose: false
-            showBack: false
-            onReturnToTop: pageScroll.contentY = 0
-            onCancelled: root.goTo("choose")
-            onAdded: root.goTo("project")
+        Loader {
+            id: common
+            function back() { item.back() }
+            Component.onCompleted: setSource("CommonProviderForm.qml", { showClose: false, showBack: false })
+            Connections {
+                target: common.item
+                function onReturnToTop() { pageScroll.contentY = 0 }
+                function onCancelled() { root.goTo("choose") }
+                function onAdded() { root.goTo("project") }
+            }
         }
     }
     Component {
@@ -303,18 +307,18 @@ Rectangle {
                 font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
             }
-            ApiProviderFields {
+            Loader {
                 id: apiFields
                 Layout.fillWidth: true
-                compact: true
-                Component.onCompleted: { load(null); focusName() }
+                Component.onCompleted: setSource("ApiProviderFields.qml", { compact: true })
+                onLoaded: { item.load(null); item.focusName() }
             }
             ActionButton {
                 objectName: "welcomeSaveProvider"
                 Layout.alignment: Qt.AlignRight
                 text: I18n.t("保存供应商")
                 primary: true
-                onClicked: if (apiFields.save()) root.goTo("project")
+                onClicked: if (apiFields.item.save()) root.goTo("project")
             }
         }
     }
@@ -343,18 +347,19 @@ Rectangle {
                     wrapMode: Text.Wrap
                 }
             }
-            ProviderPluginsSection {
+            Loader {
                 id: account
                 Layout.fillWidth: true
-                onlyProviderId: root.pluginAccountId
-                setupMode: true
+                Component.onCompleted: setSource("ProviderPluginsSection.qml", {
+                    onlyProviderId: Qt.binding(() => root.pluginAccountId), setupMode: true
+                })
             }
             ActionButton {
                 objectName: "welcomePluginNext"
                 Layout.alignment: Qt.AlignRight
                 text: I18n.t("下一步")
                 primary: true
-                enabled: account.accountReady
+                enabled: !!account.item?.accountReady
                 onClicked: root.goTo("project")
             }
         }

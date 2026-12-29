@@ -7,11 +7,12 @@ Popup {
     id: root
     property var approvalBackend: backend
     property string actionPrefix: ""
-    readonly property var request: approvalBackend.pendingApproval
+    readonly property var request: approvalBackend?.pendingApproval ?? ({})
+    readonly property var requestId: request.id
     readonly property var view: ApprovalView.present(request)
     readonly property bool confirming: request.method === "confirm"
     readonly property bool dangerous: confirming && request.dangerCategory >= 1 && request.dangerCategory <= 7
-    readonly property bool canGrant: actionPrefix === "" && confirming && approvalBackend.canGrantDangerousApproval
+    readonly property bool canGrant: actionPrefix === "" && confirming && !!approvalBackend?.canGrantDangerousApproval
     readonly property bool canRemember: actionPrefix === "" && confirming && ApprovalView.isRememberablePrefix(request.rememberPrefix)
     objectName: "toolApproval"
     modal: confirming
@@ -19,13 +20,32 @@ Popup {
     padding: 24
     width: Math.min(confirming ? Theme.control(556) : 650, parent.width - 48)
     height: Math.min(confirming || request.method === "select" ? implicitHeight : 490, parent.height - 64)
-    visible: request.id !== undefined
+    visible: false
     anchors.centerIn: parent
     closePolicy: Popup.NoAutoClose
-    onVisibleChanged: if (visible) {
-        dialogInput.text = request.method === "editor" ? request.detail || "" : ""
-        Qt.callLater(() => { if (root.visible && root.confirming) denyButton.forceActiveFocus() })
+    function focusRequest() {
+        if (!visible) return
+        if (confirming) denyButton.forceActiveFocus()
+        else if (request.method === "select") choice.forceActiveFocus()
+        else dialogInput.forceActiveFocus()
     }
+    property var initializedId
+    function initializeRequest() {
+        if (requestId === undefined) {
+            initializedId = undefined
+            dialogInput.text = ""
+            return
+        }
+        if (!visible) return
+        Qt.callLater(focusRequest)
+        if (initializedId === requestId) return
+        initializedId = requestId
+        dialogInput.text = request.method === "editor" ? request.detail || "" : ""
+        dialogInput.deselect()
+        choice.currentIndex = request.options && request.options.length ? 0 : -1
+    }
+    onVisibleChanged: initializeRequest()
+    onRequestIdChanged: initializeRequest()
     background: Rectangle {
         color: Theme.surface
         radius: 18
@@ -112,7 +132,9 @@ Popup {
             Layout.fillWidth: true; Layout.fillHeight: true; clip: true
             TextArea {
                 id: dialogInput
+                objectName: root.actionPrefix + "approvalInput"
                 font.family: Theme.fontFamily; color: Theme.ink; font.pixelSize: Theme.font(13, visible)
+                persistentSelection: true
                 selectByMouse: true; wrapMode: TextArea.Wrap
                 placeholderText: root.request.method === "input" ? root.request.detail || "" : ""
             }
