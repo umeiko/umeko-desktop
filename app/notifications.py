@@ -3,8 +3,9 @@ import ctypes
 import os
 import sys
 import uuid
+from time import monotonic
 from pathlib import Path
-from PySide6.QtCore import QObject, QTimer, Signal, Slot, QStandardPaths, QEvent
+from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot, QStandardPaths, QEvent
 from PySide6.QtGui import QWindow, QGuiApplication
 
 
@@ -48,6 +49,11 @@ class NativeCenter:
 
 
 class TaskNotifications(QObject):
+    FAST_POLL_SECONDS = 120
+    NATIVE_TTL_SECONDS = 24 * 60 * 60
+    FAST_POLL_MS = 150
+    SLOW_POLL_MS = 2000
+    _post_requested = Signal(str, str, str, str)
     activated = Signal(str)
     reminderActivated = Signal(str)
     posted = Signal(str, str, str)
@@ -65,7 +71,10 @@ class TaskNotifications(QObject):
             if not tray.icon().pixmap(96, 96).save(self.icon): self.icon = ''
         except OSError: pass
         self.native = native or NativeCenter(root, self.icon)
-        self.timer = QTimer(self); self.timer.setInterval(150); self.timer.timeout.connect(self.poll); self.timer.start()
+        self.native_pending = {}
+        self._post_requested.connect(self.post)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.poll)
         tray.messageClicked.connect(self.fallback_clicked)
         window.installEventFilter(self)
         window.destroyed.connect(self.close)
@@ -77,7 +86,7 @@ class TaskNotifications(QObject):
 
     @Slot()
     def close(self):
-        self.closing = True; self.timer.stop(); self.pending.clear()
+        self.closing = True; self.timer.stop(); self.pending.clear(); self.native_pending.clear()
         if hasattr(self.native, 'close'): self.native.close()
 
     @Slot(str, str, bool, bool)
@@ -103,22 +112,57 @@ class TaskNotifications(QObject):
             titles.append(f'{extra} more' if english else f'还有 {extra} 项')
         self.post('reminder', items[0]['id'] if len(items) == 1 else '', heading, '\n'.join(titles))
 
+    @Slot(str, str, str, str)
     def post(self, kind, target, heading, body):
+        if self.closing:
+            return False
+        if QThread.currentThread() != self.thread():
+            # Queue the entire handoff so routing, tray and timer share one thread.
+            self._post_requested.emit(kind, target, heading, body)
+            return True  # Accepted for delivery on the owner thread.
         identifier = uuid.uuid4().hex
         self.pending[identifier] = (kind, target)
         # Keep routing memory bounded even if notifications are never dismissed.
-        while len(self.pending) > 128: self.pending.pop(next(iter(self.pending)))
-        result = self.native.send(identifier, heading, body)
-        if result == 0:
+        while len(self.pending) > 128:
+            self._take(next(iter(self.pending)))
+        # send() can dispatch a click synchronously, or lose the close event.
+        self.native_pending[identifier] = monotonic()
+        try:
+            result = self.native.send(identifier, heading, body)
+        except Exception:
+            self._take(identifier)
+            raise
+        if result < 0:
+            self._take(identifier)
+            return False
+        if identifier not in self.native_pending:
+            return True
+        if not result:
+            self.native_pending.pop(identifier)
+        self._sync_poll_timer()
+        if not result:
             self.fallback = identifier
             self.tray.showMessage(heading, body, self.tray.icon(), 8000)
-        elif result < 0:
-            self.pending.pop(identifier, None)
-            return False
         return True
 
+    def _sync_poll_timer(self):
+        if not self.native_pending:
+            self.timer.stop()
+            return
+        # Older banners remain clickable in Notification Center.
+        newest = next(reversed(self.native_pending.values()))
+        recent = monotonic() - newest < self.FAST_POLL_SECONDS
+        interval = self.FAST_POLL_MS if recent else self.SLOW_POLL_MS
+        if not self.timer.isActive() or self.timer.interval() != interval:
+            self.timer.start(interval)
+
+    def _take(self, identifier):
+        self.native_pending.pop(identifier, None)
+        self._sync_poll_timer()
+        return self.pending.pop(identifier, None)
+
     def activate(self, identifier):
-        route = self.pending.pop(identifier, None)
+        route = self._take(identifier)
         if route and not self.closing:
             kind, target = route
             if kind == 'task':
@@ -133,9 +177,14 @@ class TaskNotifications(QObject):
 
     @Slot()
     def poll(self):
+        cutoff = monotonic() - self.NATIVE_TTL_SECONDS
+        for identifier, created in list(self.native_pending.items()):
+            if created <= cutoff:
+                self._take(identifier)
+        self._sync_poll_timer()
         for _ in range(128):
             value = self.native.poll()
             if not value: break
             kind, _, identifier = value.partition(':')
             if kind == 'clicked': self.activate(identifier)
-            else: self.pending.pop(identifier, None)
+            else: self._take(identifier)
