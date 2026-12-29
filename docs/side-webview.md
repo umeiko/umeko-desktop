@@ -18,7 +18,9 @@ During a turn, a small pointer replaces the site icon on each tab the assistant 
 
 Right-click a tab and choose **Stop browser control** to revoke access. Turning off Browser control revokes permission for all chats. The assistant must stop using the browser for that turn. Stopping cannot undo actions already completed. A later request needs fresh permission.
 
-The tool uses the current tab’s visible text and element references from a fresh snapshot. It accepts CSS selectors for reading text and taking screenshots. It does not run arbitrary scripts. Click a submit button or press Enter in a text field to submit a form. Other fields in the form can remain private. For the action list, see [the built-in computer use guide](../runtime/umeko-docs/computer-use.md).
+The tool reads visible text and controls in the current tab, including nested same-origin frames. A snapshot supplies element references that can be reused for consecutive edits while the document and controls remain unchanged. Use a CSS selector with `text` to read a panel or with `scroll` to scroll a panel or same-origin frame. Click a submit button or press Enter in a text field to submit a form.
+
+Some frames are isolated by the browser. On Windows WebView2, use `click(tabId,x,y)` in pixels from the top left of the visible browser viewport, matching an uncropped viewport PNG. Use `type(tabId,text)` to insert text or `press(tabId,key)` to send a key to the focused control. These actions require neither a snapshot nor a screenshot. They use the same session permission and read-only setting and leave the system cursor in place. For the action list, see [the built-in computer use guide](../runtime/umeko-docs/computer-use.md).
 
 ### Saving a page image
 
@@ -31,7 +33,7 @@ On Windows, macOS and Linux, ask the assistant to diagnose a problem in the curr
 For example, to check why a search request fails, use the following `browser_use` calls in order, replacing `t1` with the current tab ID.
 
 1. Take a snapshot with `{"action":"snapshot","tabId":"t1"}`. Immediately request `{"action":"diagnostics","tabId":"t1","mode":"start"}`.
-2. Reproduce the issue. Each diagnostics call invalidates the last snapshot. The assistant still needs a new snapshot and permission before clicking or typing.
+2. Reproduce the issue. Each diagnostics call invalidates the last snapshot. Take a new snapshot before using element references.
 3. Read recent events with `{"action":"diagnostics","tabId":"t1","mode":"read","kind":"network","limit":10}`. Only `read` accepts `kind` and `limit`. Choose `all` (default), `console`, `errors` or `network`. The limit defaults to 20 and accepts integers from 1 to 50. Results are ordered oldest to newest. Check `truncated` for omitted events and `performance` for any available page timing metrics.
 4. Use `{"action":"diagnostics","tabId":"t1","mode":"clear"}` to clear the buffer and continue collecting, or `{"action":"diagnostics","tabId":"t1","mode":"stop"}` to end diagnostics. These actions and reads need no further confirmation. Clearing cannot remove events already shared in the chat.
 

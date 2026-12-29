@@ -7,6 +7,7 @@ import "DatabaseStatus.js" as Status
 Item {
     id: root
     objectName: "databaseSettings"
+    property bool firstUse: false
     readonly property var db: backend.database
     readonly property var capabilities: backend.localCapabilities
     readonly property bool supported: db?.supported !== false
@@ -97,7 +98,10 @@ Item {
                     Title { text: I18n.t("安装数据库组件") }
                     Note { Layout.fillWidth: false; text: root.sizeText(root.componentSize()) }
                 }
-                Note { text: I18n.t("安装后，即可在本地对话中查询表格和参考文档。") }
+                Note {
+                    text: root.firstUse ? I18n.t("首次发送消息时，Umeko 会自动安装数据库组件，安装完成后继续分析。")
+                                        : I18n.t("安装后，即可在本地对话中查询表格和参考文档。")
+                }
                 Divider {}
                 Repeater {
                     model: ["data-qa-engine", "data-qa-bge-base-zh"]

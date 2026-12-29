@@ -552,13 +552,20 @@ ApplicationWindow {
     readonly property bool studyBuddyActive: !!backend.cowork.study.instanceId
     property string studySidebarInstance: ""
     property bool studySidebarExpanded: true
+    function showCoworkSidebar() {
+        if (backend.database.analysisPanel && backend.desktopPlugins.openPage("database")) {
+            if (!webPane.opened || webPane.mode !== "database") webPane.showPlugin()
+            return
+        }
+        webPane.showStudyBuddy()
+    }
     function syncStudySidebar() {
         const instance = backend.cowork.study.instanceId
         if (studySidebarInstance !== instance) {
             studySidebarInstance = instance
             studySidebarExpanded = true
         }
-        if (instance && studySidebarExpanded && page === "chat") webPane.showStudyBuddy()
+        if (instance && studySidebarExpanded && page === "chat") showCoworkSidebar()
     }
     function focusWorkArea() {
         // Open search or a sidebar menu keeps the keyboard focus, for example
@@ -786,12 +793,12 @@ ApplicationWindow {
         function onViewChanged() {
             if (videoViewer.visible && videoViewer.session !== backend.activeSession) videoViewer.close()
             window.avatarChatKey = String(Math.random())
-            const hadWorkspace = webPane.opened && webPane.mode === "study"
+            const hadWorkspace = webPane.opened && (webPane.mode === "study" || webPane.mode === "database")
             window.syncStudySidebar()
             if ((!window.studyBuddyActive || !window.studySidebarExpanded) && backend.desktopPlugins.page.id !== "global-agents") webPane.dismiss()
             // Give the incoming conversation its final width before laying out its rows.
             // Explicit panel toggles still animate.
-            if (hadWorkspace !== (webPane.opened && webPane.mode === "study"))
+            if (hadWorkspace !== (webPane.opened && (webPane.mode === "study" || webPane.mode === "database")))
                 webPane.snapWidth()
         }
         function onWebRequested(url, title) { if (backend.desktopSettings.webDisplay === "external") backend.openWebPreview(url,title); else {if (!window.groupPageOpen) window.page = "chat"; webPane.submit(url, title)} }
@@ -2368,7 +2375,9 @@ ApplicationWindow {
             }
             Item {
                 id: welcome; width: Math.min(parent.width - 70, 620); height: welcomeMascot.height + 60
-                x: composer.x + (composer.width - width) / 2; anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: -119
+                x: composer.x + (composer.width - width) / 2; anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: starterBar.active
+                    ? Math.min(-119, starterBar.y - (parent.height + height) / 2 - 4) : -119
                 visible: !window.coworkEmpty && (conversationHost.revealPending ? conversationHost.heldWelcome : backend.messageCount === 0)
                 opacity: welcomeOverlay.visible && !welcomeOverlay.projectGuide ? 0 : 1
                 enabled: opacity > 0
@@ -2653,6 +2662,17 @@ ApplicationWindow {
                 onClicked: conversation.jumpToLatest()
             }
 
+            Loader {
+                id: starterBar
+                x: composer.x; width: composer.width
+                anchors.bottom: composer.top; anchors.bottomMargin: Theme.control(12)
+                active: !!backend.cowork.activeRole && welcome.visible && welcome.enabled
+                    && !conversationHost.revealPending && backend.messageCount === 0
+                    && composer.acceptsStarter && !welcomeOverlay.visible
+                sourceComponent: CoworkStarters {
+                    onSelected: text => composer.sendStarter(text)
+                }
+            }
             Composer {
                 id: composer; objectName: "composer"
                 visible: !backend.historyOnly
@@ -2702,12 +2722,12 @@ ApplicationWindow {
                 anchors.right: parent.right; anchors.rightMargin: 12
                 anchors.bottom: parent.bottom; anchors.bottomMargin: 12
                 height: Theme.control(28); glyph: "panel-right"; z: 45
-                readonly property bool expanded: webPane.opened && webPane.mode === "study"
+                readonly property bool expanded: webPane.opened && (webPane.mode === "study" || webPane.mode === "database" && backend.database.analysisPanel)
                 text: backend.language === "en" ? (expanded ? "Hide sidebar" : "Show sidebar") : (expanded ? "收起侧栏" : "展开侧栏")
                 onClicked: {
                     window.studySidebarExpanded = !expanded
                     if (expanded) { webPane.dismiss(); composer.focusInput() }
-                    else webPane.showStudyBuddy()
+                    else window.showCoworkSidebar()
                 }
             }
             PidMotion {
@@ -2786,7 +2806,7 @@ ApplicationWindow {
                 if (collapse) {
                     webPane.snapWidthTo(releasedWidth)
                     if (window.webPreferredWidth <= 0) window.webPreferredWidth = webGesture.pressWidth
-                    if (webPane.mode === "study") window.studySidebarExpanded = false
+                    if (webPane.mode === "study" || webPane.mode === "database" && backend.database.analysisPanel) window.studySidebarExpanded = false
                     webPane.dismiss()
                     webGesture.end()
                     if (releasedWidth >= 0.5) webPane.startWidthMotion()
@@ -2853,6 +2873,7 @@ ApplicationWindow {
                 item.objectName = "settingsPage"
                 item.visible = Qt.binding(() => window.page === "settings")
                 item.tab = Qt.binding(() => window.settingsTab)
+                item.showUmekoButton = Qt.binding(() => window.page === "settings" && window.sidebarLayoutCollapsed)
                 if (pendingAction) Qt.callLater(applyPendingAction)
             }
         }
@@ -2860,6 +2881,10 @@ ApplicationWindow {
             target: settingsLoader.item
             function onTabSelected(value) { window.settingsTab = value }
             function onBack() { window.page = "chat" }
+            function onReturnToUmeko() {
+                if (backend.cowork.active) window.openCowork()
+                else window.page = "chat"
+            }
         }
     }
 

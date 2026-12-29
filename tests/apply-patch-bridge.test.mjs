@@ -12,7 +12,7 @@ import test from 'node:test';
 
 const bridge = fileURLToPath(new URL('../runtime/releases/coding-1.5.2/bridge.mjs', import.meta.url));
 
-test('real Pi bridge declares and runs apply_patch only on enabled models', {timeout: 45000}, async () => {
+test('real Pi bridge declares and runs apply_patch by default and respects explicit opt-out', {timeout: 45000}, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'umeko-patch-bridge-'));
   const workspace = join(dir, 'workspace'), events = [], requests = [];
   mkdirSync(workspace);
@@ -56,7 +56,7 @@ test('real Pi bridge declares and runs apply_patch only on enabled models', {tim
   try {
     await request({type: 'prompt', text: 'Apply a patch', workspace, defaultCwd: workspace,
       agentDir: join(dir, 'agent'), sessionDir: join(dir, 'sessions'), model: 'enabled',
-      models: [{id: 'enabled', applyPatch: true}, {id: 'disabled'}], agent: {safeMode: true},
+      models: [{id: 'enabled'}, {id: 'disabled', applyPatch: false}], agent: {safeMode: true},
       gateway: 'http://127.0.0.1:' + server.address().port + '/', token: 'local'});
     const finish = events.find(event => event.type === 'tool' && event.name === 'apply_patch' && event.state !== 'running');
     assert.deepEqual(finish?.patchFiles, [{path: 'one.txt', kind: 'modified'}], JSON.stringify(finish));
@@ -64,10 +64,18 @@ test('real Pi bridge declares and runs apply_patch only on enabled models', {tim
       .flatMap(message => message.tools || []).find(tool => tool.name === 'apply_patch');
     assert.deepEqual(completed?.patchFiles, ['one.txt']);
     assert.equal(readFileSync(join(workspace, 'one.txt'), 'utf8'), 'new\r\n');
+    const on = requests.find(row => row.model === 'enabled');
+    assert.ok(on.tools.some(tool => tool.function.name === 'apply_patch'));
+    const prompt = body => body.messages.filter(row => row.role === 'system')
+      .map(row => typeof row.content === 'string' ? row.content : row.content.map(part => part.text).join('')).join('\n');
+    assert.match(prompt(on), /<tools>[\s\S]*?apply_patch[\s\S]*?<\/tools>/);
+    assert.match(prompt(on), /<rules>[\s\S]*?Use apply_patch[\s\S]*?<\/rules>/);
     await request({type: 'prompt', text: 'Inspect available tools', model: 'disabled'});
-    const off = requests.find(row => row.model === 'disabled').tools.map(tool => tool.function.name);
+    const disabled = requests.find(row => row.model === 'disabled');
+    const off = disabled.tools.map(tool => tool.function.name);
     assert.ok(off.includes('edit'));
     assert.ok(!off.includes('apply_patch'));
+    assert.doesNotMatch(prompt(disabled), /apply_patch/);
   } finally {
     child.stdin.end();
     const timer = setTimeout(() => child.kill(), 3000);

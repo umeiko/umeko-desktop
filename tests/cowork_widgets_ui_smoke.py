@@ -165,7 +165,7 @@ def test():
             assert {skill['name'] for skill in record.resources['skills']} == {'private-guide'}
             # Text-only Study Buddy offers auxiliary vision setup before a model
             # is configured. Local computer control stays outside Cowork.
-            unavailable = {'image_gen', 'voice_gen', 'video_gen', 'apply_patch'}
+            unavailable = {'image_gen', 'voice_gen', 'video_gen'}
             active = set(record.resources['tools'])
             assert {'subagent', 'get_subagent_result', 'steer_subagent', 'scheduled_task'} <= active
             assert 'analyze_image' in active and 'computer_use' not in active
@@ -290,6 +290,9 @@ def test():
                 wait(lambda: not current.busy and current.resources.get('allTools'), 'Inspect ' + role_id)
                 active = set(current.resources['tools'])
                 assert active & COWORK_TOOLS == set(cowork.typeDetails(role_id)['tools']) & COWORK_TOOLS, (role_id, active)
+                if role_id == 'data':
+                    assert {'standard-guide', 'office-artifacts'} <= {row['name'] for row in current.resources['skills']}
+                    assert {'edit', 'grep', 'find', 'ls', 'codemode'} <= active
                 if role_id == 'office':
                     assert 'read_pdf_text' in active and 'grep' not in active
                 assert {'scheduled_task', 'subagent', 'get_subagent_result', 'steer_subagent', 'submit_to_chatbox',

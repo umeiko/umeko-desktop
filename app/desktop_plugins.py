@@ -1164,7 +1164,9 @@ class DesktopPlugins(QObject):
         # session tools are switched off.  The panel displays the disabled
         # state and its own switch can re-enable the session without routing a
         # worker call through this manager.
-        if (identifier not in self.entries or not self.enabled(identifier)
+        # Data Analysis also hosts first-use setup before the native tools exist.
+        setup = identifier == 'database' and getattr(getattr(self.b, 'database', None), 'analysisPanel', False)
+        if (identifier not in self.entries or not (self.enabled(identifier) or setup)
                 or (not session_allowed and identifier != 'database')
                 or not self.entries[identifier].get('page')):return False
         if identifier == 'side-chat' and self.entries[identifier].get('builtin'):

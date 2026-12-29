@@ -65,6 +65,8 @@ test("sub-agent loader adds the remote workspace tools and they run on the serve
     const loader = new DefaultResourceLoader({ cwd: mirror, agentDir, settingsManager, noExtensions: true });
     const remote = loader.extensionFactories.filter(item => item.name === "remote-workspace");
     assert.equal(remote.length, 1);
+    assert.equal(loader.extensionFactories.some(item => item.name === "umeko-edit"), false,
+      "the remote workspace extension already supplies edit");
 
     const tools = new Map();
     remote[0].factory({ registerTool: def => tools.set(def.name, def), on: () => {} });
@@ -89,5 +91,6 @@ test("local sessions get no remote workspace tools in sub-agents", async () => {
     const { DefaultResourceLoader } = await import("./subagent-sdk.mjs");
     const loader = new DefaultResourceLoader({ cwd: root, agentDir: path.join(root, "agent"), settingsManager: piTools.SettingsManager.inMemory({}), noExtensions: true });
     assert.equal(loader.extensionFactories.some(item => item.name === "remote-workspace"), false);
+    assert.equal(loader.extensionFactories.filter(item => item.name === "umeko-edit").length, 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

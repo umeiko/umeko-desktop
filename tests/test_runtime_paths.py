@@ -1,4 +1,5 @@
 """Real Windows filesystem regressions for runtime preparation."""
+import ast
 import json
 import os
 import re
@@ -10,10 +11,65 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app.filesystem_paths import filesystem_path, ordinary_path
-from app.pi_runtime import PACKAGE, project_runtime, verify_runtime
+from app.pi_runtime import PACKAGE, patch_powershell_formatted_output, project_runtime, verify_runtime
 
 
 class RuntimeReaderTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell 5.1")
+    def test_windows_powershell_flushes_formatted_output(self):
+        root = Path(__file__).resolve().parents[1]
+        relative = Path("node_modules") / PACKAGE / "dist/core/tools/powershell.js"
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        with tempfile.TemporaryDirectory() as temporary:
+            release = Path(temporary)
+            tool = release / relative
+            tool.parent.mkdir(parents=True)
+            shutil.copyfile(root / "runtime" / relative, tool)
+            patch_powershell_formatted_output(release)
+            patched = tool.read_text(encoding="utf-8")
+            patch_powershell_formatted_output(release)
+            self.assertEqual(tool.read_text(encoding="utf-8"), patched)
+            prefix = ast.literal_eval(re.search(r"^const UTF8_OUTPUT_PREFIX = (.+);$", patched, re.M)[1])
+            suffix = ast.literal_eval(re.search(r"^const WINDOWS_POWERSHELL_EXIT_SUFFIX = (.+);$", patched, re.M)[1])
+            old_patch = re.sub(r"^// umeko-powershell-exit [0-9a-f]{64}$",
+                               "// umeko-powershell-exit " + "0" * 64, patched, flags=re.M)
+            old_patch = re.sub(r"^const WINDOWS_POWERSHELL_EXIT_SUFFIX = .+;$",
+                               "const WINDOWS_POWERSHELL_EXIT_SUFFIX = 'exit 0';", old_patch, flags=re.M)
+            tool.write_text(old_patch, encoding="utf-8")
+            patch_powershell_formatted_output(release)
+            self.assertEqual(tool.read_text(encoding="utf-8"), patched)
+            workspace = release / "中文 目录"
+            workspace.mkdir()
+            workspace = workspace.resolve()
+
+            def run(command):
+                return subprocess.run(
+                    [str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                     "-Command", prefix + command + suffix],
+                    cwd=workspace, stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+
+            location = run("Get-Location")
+            self.assertEqual(location.returncode, 0, location.stderr)
+            self.assertIn(str(workspace), location.stdout.decode("utf-8"))
+            self.assertEqual(run("cmd.exe /d /c exit 9").returncode, 1)
+            native_stderr = run("cmd.exe /d /c 'echo stderr 1>&2' 2>&1 | Select-Object -Last 1")
+            self.assertEqual(native_stderr.returncode, 0, native_stderr.stderr)
+            commands = run(
+                "Get-Command Get-Location,MissingFixtureCommand -ErrorAction SilentlyContinue | Select-Object Name"
+            )
+            self.assertEqual(commands.returncode, 1)
+            self.assertIn(b"Get-Location", commands.stdout)
+            self.assertEqual(commands.stderr, b"")
+            (workspace / "中文文件.txt").touch()
+            paths = run(
+                "Get-ChildItem -LiteralPath '中文文件.txt','不存在.txt' -ErrorAction Continue | Select-Object Name"
+            )
+            self.assertEqual(paths.returncode, 1)
+            self.assertIn("中文文件.txt", paths.stdout.decode("utf-8"))
+            self.assertIn("不存在.txt", paths.stderr.decode("utf-8"))
+
 
     @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
     def test_cached_powershell_script_transport_updates_old_hook(self):
@@ -68,6 +124,8 @@ class RuntimeReaderTests(unittest.TestCase):
             success=subprocess.CompletedProcess([],0,'{"ok":true}','')
             with patch('app.pi_runtime.patch_subagent_admission'), patch('app.pi_runtime.node_executable',return_value='node'),patch('app.pi_runtime.node_environment',return_value={}),patch('app.windows_job.run_managed',return_value=success) as run:
                 verify_runtime(release,bridge)
+                for dependency in ('diff', 'iconv-lite', 'safer-buffer', 'jschardet'):
+                    self.assertTrue((release / 'node_modules' / dependency / 'package.json').is_file(), dependency)
                 before={str(p):p.stat().st_mtime_ns for p in release.rglob('*') if p.is_file()}
                 with patch('app.pi_runtime.shutil.copy2',side_effect=AssertionError('Prepared adapters must remain immutable')):
                     verify_runtime(release,bridge)
@@ -145,6 +203,8 @@ class RuntimePathTests(unittest.TestCase):
         (source_io / "system-prompt.mjs").write_text("fixture")
         (source_io / "update-cleanup.mjs").write_text("fixture")
         (source_io / "apply-patch.mjs").write_text("fixture")
+        (source_io / "editable-text.mjs").write_text("fixture")
+        (source_io / "edit-tool.mjs").write_text("fixture")
         (source_io / "powershell-script.mjs").write_text("fixture")
         (source_io / "markdown-preview.mjs").write_text("fixture")
         (source_io / "umeko-docs").mkdir()

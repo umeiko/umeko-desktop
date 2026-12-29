@@ -3,19 +3,38 @@
 // and lib.rs. Apache-2.0. See ../licenses/codex-apply-patch-APACHE.txt.
 import fs from 'node:fs';
 import path from 'node:path';
+import {decodeEditableText} from './editable-text.mjs';
 
 export const APPLY_PATCH = 'apply_patch';
+export const APPLY_PATCH_REMOTE_DISABLED = 'apply_patch is unavailable in this remote workspace. Use edit for targeted changes on the remote host.';
 const approvedPatches = new WeakMap();
 const begin = '*** Begin Patch';
 const end = '*** End Patch';
 const eof = '*** End of File';
 const move = '*** Move to: ';
 const fileHeader = /^\*\*\* (Add|Delete|Update) File: (.+)$/u;
+const patchExample = [
+  'Expected format (send all lines in the patch argument):',
+  '*** Begin Patch',
+  '*** Update File: example.txt',
+  '@@',
+  '-old line',
+  '+new line',
+  '*** End Patch',
+].join('\n');
 
 const newChunk = context => ({context, old: [], new: [], anchors: [], eof: false});
 const emptyChunk = chunk => chunk && !chunk.old.length && !chunk.new.length;
 
 export function parsePatch(patch) {
+  try {
+    return parsePatchBody(patch);
+  } catch (error) {
+    throw new Error(error.message + '\n\n' + patchExample, {cause: error});
+  }
+}
+
+function parsePatchBody(patch) {
   if (typeof patch !== 'string') throw new Error('Provide the patch as a string in the patch argument.');
   let lines = patch.trim().split(/\r?\n/u);
   if (lines.length >= 4 && ['<<EOF', "<<'EOF'", '<<"EOF"'].includes(lines[0]) && lines.at(-1).endsWith('EOF')) {
@@ -157,11 +176,18 @@ function updateContents(contents, hunks, originalPath) {
   const result = [];
   cursor = 0;
   for (const [start, length, inserted] of replacements) {
-    for (; cursor < start; cursor++) result.push(lines[cursor].text + (lines[cursor].terminator || ending));
-    for (const text of inserted) result.push(text + ending);
+    for (; cursor < start; cursor++) {
+      const {text, terminator} = lines[cursor];
+      result.push(text + (terminator || (cursor === start - 1 && inserted.length ? ending : '')));
+    }
+    for (const [index, text] of inserted.entries()) {
+      const endOfUnterminatedFile = length > 0 && start + length === lines.length &&
+        index === inserted.length - 1 && !lines.at(-1)?.terminator;
+      result.push(text + (endOfUnterminatedFile ? '' : ending));
+    }
     cursor = start + length;
   }
-  for (; cursor < lines.length; cursor++) result.push(lines[cursor].text + (lines[cursor].terminator || ending));
+  for (; cursor < lines.length; cursor++) result.push(lines[cursor].text + lines[cursor].terminator);
   return result.join('');
 }
 
@@ -207,10 +233,13 @@ export function createApplyPatchExtension(isEnabled) {
     pi.registerTool({
       name: APPLY_PATCH, label: 'Apply patch', exposure: 'model-only', defaultActive: false,
       executionMode: 'sequential', annotations: {readOnlyHint: false, destructiveHint: true},
+      promptSnippet: 'Apply a single patch to add, update, move or delete files.',
+      promptGuidelines: ['Use apply_patch for coordinated edits across files, and for file moves or deletions.'],
       description: `Apply one patch to add, update, move or delete one or more files. Send the raw patch text in the patch string.
 Start with *** Begin Patch and end with *** End Patch. Each file starts with *** Add File: path, *** Delete File: path, or *** Update File: path.
 Prefix each added line with +. In an update optionally put *** Move to: path immediately below the file header. Start a chunk with @@ or @@ followed by a complete existing line to start matching after that line. Follow with lines prefixed by a space for unchanged context, - for removals, or + for additions. Use more context or an @@ anchor for repeated lines. *** End of File limits matching to the file's end. Use workspace-relative paths when possible. If any file fails, the patch is rolled back.`,
-      parameters: {type: 'object', properties: {patch: {type: 'string'}}, required: ['patch'], additionalProperties: false},
+      parameters: {type: 'object', properties: {patch: {type: 'string', description: patchExample}},
+        required: ['patch'], additionalProperties: false},
       async execute(_id, input, signal, _update, ctx) {
         signal?.throwIfAborted();
         if (!isEnabled(ctx.model)) throw new Error('apply_patch is disabled for this model.');
@@ -246,9 +275,11 @@ function planChanges(hunks, targets) {
 
   for (const hunk of hunks) {
     const source = file(hunk.path);
+    const readSource = () => source.content ?? fs.readFileSync(source.file);
     if (hunk.kind === 'add') {
+      const file = decodeEditableText(source.exists ? readSource() : Buffer.alloc(0), hunk.path);
       source.exists = true;
-      source.content = Buffer.from(hunk.added.map(line => line + '\n').join(''));
+      source.content = file.encode(hunk.added.map(line => line + '\n').join(''));
       continue;
     }
     if (!source.exists) throw new Error(`File to ${hunk.kind} does not exist: ${hunk.path}`);
@@ -257,12 +288,7 @@ function planChanges(hunks, targets) {
       source.content = undefined;
       continue;
     }
-    let original;
-    try {
-      original = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(source.content ?? fs.readFileSync(source.file));
-    } catch (error) {
-      throw new Error(`Cannot read ${hunk.path} as UTF-8: ${error.message}`, {cause: error});
-    }
+    const original = decodeEditableText(readSource(), hunk.path);
     const destination = hunk.destination ? file(hunk.destination) : source;
     if (destination !== source) {
       source.exists = false;
@@ -270,7 +296,7 @@ function planChanges(hunks, targets) {
     }
     destination.exists = true;
     destination.mode ??= source.mode;
-    destination.content = Buffer.from(updateContents(original, hunk.chunks, hunk.path));
+    destination.content = original.encode(updateContents(original.text, hunk.chunks, hunk.path));
   }
   return [...files.values()].filter(item => item.exists ? item.content !== undefined : item.stat);
 }

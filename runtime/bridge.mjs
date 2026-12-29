@@ -41,6 +41,7 @@ import { isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, 
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
+import { createEditToolDefinition, editToolExtension } from "./edit-tool.mjs";
 import { createRemoteSessionFs, REMOTE_SESSION_FS } from "./remote-session-fs.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, VISION_ROUTING_PROMPT, VISION_ROUTING_SOURCE_ID, VISION_ROUTING_SOURCE_NAME, automaticVisionView, visionRoutingAllowed } from "./auxiliary-vision.mjs";
 import { createQuickOcr } from "./quick-ocr.mjs";
@@ -49,7 +50,7 @@ import { COMPUTER_USE, computerUseEntry as previewComputerUseEntry, resolveCompu
 import { createWidgetMessages, createLoopReview, widgetMessageView, desktopChatExtension } from "./widget-messages.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI, privateDataBlock } from "./tool-permissions.mjs";
 import { createUserHooks, eligibleForHooks } from "./user-hooks.mjs";
-import { APPLY_PATCH, createApplyPatchExtension } from "./apply-patch.mjs";
+import { APPLY_PATCH, APPLY_PATCH_REMOTE_DISABLED, createApplyPatchExtension } from "./apply-patch.mjs";
 import { blockedToolNames, toolInventory, withDirectToolSearch } from "./tool-visibility.mjs";
 import { briefingEnvironment, coworkTools, probeCoworkWeb } from "./cowork-tools.mjs";
 import { installPiWebNetwork } from "./pi-web-network.mjs";
@@ -123,7 +124,7 @@ const { loadMcpConfig } = await import(new URL("./extensions/mcp/config.js", ent
 const { createDefaultTransport } = await import(new URL("./extensions/mcp/runtime.js", entry));
 const {
   allToolNames, createAllToolDefinitions,
-  createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
+  createReadToolDefinition, createWriteToolDefinition,
   createBashToolDefinition, createPowerShellToolDefinition,
   createLsToolDefinition, createFindToolDefinition, createGrepToolDefinition,
   DEFAULT_MAX_BYTES, formatSize, truncateHead, truncateLine,
@@ -134,6 +135,11 @@ const remoteToolsApi = {
   createLsToolDefinition, createFindToolDefinition, createGrepToolDefinition,
   DEFAULT_MAX_BYTES, formatSize, truncateHead, truncateLine,
 };
+const hasRemoteWorkspace = workspace => Boolean(workspace?.environment && workspace?.remotePath);
+const workspaceEditFactory = (remoteWorkspace, cwd) => hasRemoteWorkspace(remoteWorkspace)
+  ? createRemoteWorkspaceExtension({remoteWorkspace, getEntry: remoteEnvironments.getEntry,
+    emit, localCwd: cwd, toolsApi: remoteToolsApi, editOnly: true})
+  : editToolExtension;
 const { getShellConfig, getPowerShellConfig } = await import(new URL("./utils/shell.js", entry));
 const importMs = Math.round(performance.now());
 let startupMetrics, rl, standbyLines;
@@ -193,7 +199,12 @@ globalThis[Symbol.for("umeko:shell-environment")] = (name, env, shellConfig) =>
     name === "bash" ? shellConfig.shell : undefined);
 const nativeTools = [...allToolNames, "codemode", "tool_search", CHATBOX_TOOL, SUPER_AGENT, UMEKO_TOOL, "background_job"];
 const remoteTools = ["remote_command", "remote_files", "remote_network"];
-const applyPatchEnabled = model => config?.models?.some(row => row.id === model?.id && row.applyPatch === true) === true;
+const applyPatchEnabled = model => !hasRemoteWorkspace(config?.remoteWorkspace) &&
+  config?.models?.some(row => row.id === model?.id && row.applyPatch !== false) === true &&
+  !blockedToolNames(config?.blockedTools).includes(APPLY_PATCH) &&
+  toolSelection(config?.piCapabilities, { name: APPLY_PATCH, source: "builtin:apply-patch" }) &&
+  (!config?.cowork || coworkToolNames(config).includes(APPLY_PATCH)) &&
+  (!config?.pluginSessionPolicy || config.pluginSessionPolicy.allowedTools.includes(APPLY_PATCH));
 const streamMaxRetriesFor = modelId => normalizeStreamMaxRetries(config?.models?.find(row => row.id === modelId)?.streamMaxRetries);
 globalThis[Symbol.for("umeko:stream-retry-policy")] = { getMaxRetries: id => streamMaxRetriesFor(id || selectedModel?.id || config?.model) };
 const version = JSON.parse(readFileSync(new URL("../package.json", entry), "utf8")).version;
@@ -769,6 +780,7 @@ function stopComputerUse() {
 }
 let permissionPolicy = { mode: "auto", language: "en" };
 const currentToolPolicy = () => ({ ...permissionPolicy,
+  remoteWorkspace: hasRemoteWorkspace(config?.remoteWorkspace),
   generation: generationTaskContext.getStore()?.config.generation ?? permissionPolicy.generation,
   powerShellEnabled: powerShellEnabled() });
 const permissionExtension = createToolPermissionExtension({ getPolicy: currentToolPolicy, suggestPrefixes: true });
@@ -874,6 +886,7 @@ globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolP
 globalThis[Symbol.for("umeko:tool-visibility-host")] = {
   getBlockedTools: () => blockedToolNames(config?.blockedTools),
   getDesktopBlockedTools: desktopBlockedTools,
+  editFactory: cwd => workspaceEditFactory(config?.remoteWorkspace, cwd),
   canDeliverChatbox: () => runtime?.session.getActiveToolNames().includes(CHATBOX_TOOL) === true,
 };
 globalThis[Symbol.for("umeko:skill-policy-host")] = { enabled: () => config?.skillsEnabled !== false };
@@ -1228,7 +1241,11 @@ async function bindSession(session) {
     }
     if (event.type.startsWith("tool_execution_") && event.toolName !== "subagent" &&
         !(event.type === "tool_execution_start" && blockedSessions.has(session))) emit({ type: "tool", name: event.toolName, id: event.toolCallId,
-      args: event.toolName === ANALYZE_IMAGE ? {...event.args,model:auxiliaryVision.label(),provider:auxiliaryVision.provider()} : event.args, result: event.type === "tool_execution_end" ? textOf(event.result?.content).slice(0,8192) : undefined,
+      args: event.toolName === ANALYZE_IMAGE ? {...event.args,model:auxiliaryVision.label(),provider:auxiliaryVision.provider()} : event.args,
+      result: event.type === "tool_execution_end"
+        ? event.toolName === APPLY_PATCH && event.isError && hasRemoteWorkspace(config?.remoteWorkspace)
+          ? APPLY_PATCH_REMOTE_DISABLED : textOf(event.result?.content).slice(0,8192)
+        : undefined,
       media: event.type === "tool_execution_end" ? chatboxItems(event.toolName, {...event.result, isError: event.isError}) : undefined,
       video: event.toolName === "video_gen" ? event.partialResult?.details?.video : undefined,
       generationPending: event.type === "tool_execution_update" &&
@@ -1385,15 +1402,23 @@ function exposeNativeTools(session) {
   }
   if (sideWorker) {
     const available = new Set(session.getAllTools().map(tool => tool.name));
-    session.setActiveToolsByName([...new Set([...config.sideTools, SPEC_MAIN_CHAT])]
-      .filter(name => available.has(name) && !blocked.has(name)));
+    const patchAllowed = applyPatchEnabled(session.model) &&
+      (!config.cowork || config.cowork.allowedTools.includes(APPLY_PATCH)) &&
+      (!config.pluginSessionPolicy || config.pluginSessionPolicy.allowedTools.includes(APPLY_PATCH));
+    const selected = new Set([...config.sideTools, SPEC_MAIN_CHAT]);
+    // The main model may have hidden apply_patch before the side model was selected.
+    if (patchAllowed) selected.add(APPLY_PATCH);
+    session.setActiveToolsByName([...selected]
+      .filter(name => available.has(name) && !blocked.has(name))
+      .filter(name => name !== APPLY_PATCH || patchAllowed));
     return;
   }
   if (config?.cowork && !config.cowork.fullTools) {
     const available = new Set(session.getAllTools().map(tool => tool.name));
     const selected = coworkToolNames(config);
     session.setActiveToolsByName([...new Set(selected)].filter(name => available.has(name) && !blocked.has(name))
-      .filter(name => name !== ANALYZE_IMAGE || auxiliaryVision.toolAvailable(session.model, {ocrFallback:true})));
+      .filter(name => name !== ANALYZE_IMAGE || auxiliaryVision.toolAvailable(session.model, {ocrFallback:true}))
+      .filter(name => name !== APPLY_PATCH || applyPatchEnabled(session.model)));
     return;
   }
   if (config?.globalCoordinator) {
@@ -1570,6 +1595,7 @@ async function restoreSubagentSession(child, context, customTools) {
       { name: "umeko-control", builtin: true, replaceable: false, factory: auxiliaryVision.toolExtension },
       { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.childExtension },
       { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => policy.getShellPath()) },
+      ...(!hasRemoteWorkspace(config.remoteWorkspace) ? [{name: "umeko-edit", hidden: true, replaceable: false, factory: editToolExtension}] : []),
       { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
       ...(!profile ? [{name: "chatbox", builtin: true, replaceable: false, factory: pi => chatboxExtension(pi, () => config.webview || {})}] : []),
       ...(!isolatedPlugin && config?.remoteWorkspace?.environment && config?.remoteWorkspace?.remotePath ? [{
@@ -1799,7 +1825,15 @@ async function init(input, testExtensions = []) {
         { id: "language", name: "回复语言", text: "Reply in the user's language." },
         { id: "instructions", name: "自定义指令", text: input.agent?.instructions || "" },
       ] });
-    const skillOptions = coordinatorSkills || isolatedPlugin ? null : await sessionSkillOptions(Pi, resourceInput, nativeManager, resolvePackages);
+    // Data Analysis uses ordinary session resources (including the live Database
+    // switch) and adds the role's selected Skills, e.g. Office.
+    const dataAnalysis = input.cowork?.dataAnalysis && input.cowork.fullTools && !input.globalCoordinator;
+    const skillOptions = isolatedPlugin || (coordinatorSkills && !dataAnalysis)
+      ? coordinatorSkills?.resourceOptions
+      : await sessionSkillOptions(Pi, resourceInput, nativeManager, resolvePackages);
+    if (dataAnalysis && !isolatedPlugin && !skillOptions.noSkills) {
+      skillOptions.additionalSkillPaths = [...new Set([...(skillOptions.additionalSkillPaths || []), ...coordinatorSkills.paths])];
+    }
     const includeMcp = !isolatedPlugin && !input.terminalOwned;
     const includeWidgetTools = !sideWorker && input.boundWidgetTools?.length;
     const availablePath = path => (includeMcp || path !== "builtin:mcp") &&
@@ -1810,11 +1844,12 @@ async function init(input, testExtensions = []) {
         extensionsOverride: promptController.extensionsOverride,
         ...(isolatedPlugin || input.agent?.safeMode || input.globalCoordinator ? { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
           additionalExtensionPaths: builtins.map(name => "builtin:" + name).filter(availablePath) } : {}),
-        ...(coordinatorSkills ? coordinatorSkills.resourceOptions : skillOptions),
+        ...skillOptions,
         ...(remoteProject && !coordinatorSkills && !isolatedPlugin ? remoteProject.loaderOptions({ globalContextFile: localGlobalContextFile(agentDir), base: skillOptions }) : {}),
         ...(selectedExtensions ? {noExtensions:true,additionalExtensionPaths:selectedExtensions.filter(availablePath)} : {}),
         ...(isolatedPlugin ? isolatedLoaderOptions : {}),
-        appendSystemPrompt: [piPrompt + controlPrompt + "Reply in the user's language.", ...(visionPrompt ? [visionPrompt] : []), shellPrompt, sideWorker ? sidePrompt : groupPrompt, input.agent?.instructions || ""],
+        appendSystemPrompt: [piPrompt + controlPrompt + "Reply in the user's language.", ...(visionPrompt ? [visionPrompt] : []), shellPrompt, sideWorker ? sidePrompt : groupPrompt,
+          hasRemoteWorkspace(input.remoteWorkspace) ? APPLY_PATCH_REMOTE_DISABLED : "", input.agent?.instructions || ""],
         extensionFactories: [
           compactionExtension,
           ...(archive ? [createArchiveExtension(archive, Type)] : []),
@@ -1878,6 +1913,7 @@ async function init(input, testExtensions = []) {
             }),
           }] : []),
           { name: "tool-permissions", hidden: true, replaceable: false, factory: permissionExtension },
+          ...(!hasRemoteWorkspace(input.remoteWorkspace) ? [{name: "umeko-edit", hidden: true, replaceable: false, factory: editToolExtension}] : []),
           ...(eligibleForHooks(input, sideWorker) ? [userHooks.extension()] : []),
           ...(!isolatedPlugin && input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath && !input.globalCoordinator ? [{
             name: "remote-workspace", hidden: true, replaceable: false,
@@ -1889,8 +1925,9 @@ async function init(input, testExtensions = []) {
               toolsApi: remoteToolsApi,
             }),
           }] : []),
-          ...(!input.globalCoordinator && (!input.pluginSessionPolicy || input.pluginSessionPolicy.allowedTools.includes(APPLY_PATCH)) &&
-              input.models.some(row => row.applyPatch === true) ? [{name:"apply-patch", hidden:true, replaceable:false,
+          ...(!input.globalCoordinator && !hasRemoteWorkspace(input.remoteWorkspace) &&
+              (!input.pluginSessionPolicy || input.pluginSessionPolicy.allowedTools.includes(APPLY_PATCH)) &&
+              input.models.some(row => row.applyPatch !== false) ? [{name:"apply-patch", hidden:true, replaceable:false,
                 factory:createApplyPatchExtension(applyPatchEnabled)}] : []),
           { name: "chatbox", builtin: true, replaceable: false, factory: pi => chatboxExtension(pi, () => config.webview || {}, (id, items, failed) => taskDelivery("submitted", id, items, failed)) },
           { name: "generation", builtin: true, replaceable: false, factory: pi => { generationExtension(pi); multimodalToolsExtension(pi); } },

@@ -410,6 +410,46 @@ def patch_powershell_output_encoding(release: Path):
         path.write_text(text, encoding="utf-8")
 
 
+def patch_powershell_formatted_output(release: Path):
+    path = release / "node_modules" / PACKAGE / "dist/core/tools/powershell.js"
+    if os.name != "nt" or not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8")
+    original = (
+        r'\n;\nif ($?) { exit 0 }\nif (($LASTEXITCODE -eq 0) -and '
+        r'("$($Error[0].FullyQualifiedErrorId)" -like "NativeCommandError*")) { exit 0 }\nexit 1'
+    )
+    # 正常结束脚本会完成格式化。用静默错误保留失败退出码和已产生的结果。
+    replacement = (
+        r'\n;\nif ((-not $?) -and (($LASTEXITCODE -ne 0) -or '
+        r'("$($Error[0].FullyQualifiedErrorId)" -notlike "NativeCommandError*"))) { '
+        r'Microsoft.PowerShell.Utility\\Write-Error -Message "PowerShell 命令未成功" -ErrorAction Ignore }'
+    )
+    digest = hashlib.sha256(replacement.encode("utf-8")).hexdigest()
+    marker = "// umeko-powershell-exit "
+    declaration = re.compile(
+        rf"^(?:{re.escape(marker)}[0-9a-f]{{64}}\n)?"
+        r"const WINDOWS_POWERSHELL_EXIT_SUFFIX = '([^\n]*)';$", re.MULTILINE
+    )
+    matches = list(declaration.finditer(text))
+    updated = f"{marker}{digest}\nconst WINDOWS_POWERSHELL_EXIT_SUFFIX = '{replacement}';"
+    if len(matches) != 1:
+        raise RuntimeError("PowerShell 命令退出规则已变更，请更新运行时适配")
+    match = matches[0]
+    if match[0] == updated:
+        return
+    if not match[0].startswith(marker) and match[1] not in (original, replacement):
+        raise RuntimeError("PowerShell 命令退出规则已变更，请更新运行时适配")
+    text = text[:match.start()] + updated + text[match.end():]
+    descriptor, temporary = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
+            output.write(text)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
 def patch_powershell_script_transport(release: Path):
     if os.name != 'nt':
         return
@@ -984,6 +1024,7 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
     patch_shell_environment(release, bridge_source)
     patch_command_sessions(release, bridge_source)
     patch_powershell_output_encoding(release)
+    patch_powershell_formatted_output(release)
     patch_windows_shell_selection(release)
     patch_command_previews(release, bridge_source)
     patch_search_sandbox(release)
@@ -997,6 +1038,8 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
     copy_runtime_file(bridge_source.parent / 'user-hooks.mjs', release / 'user-hooks.mjs')
     copy_runtime_file(bridge_source.parent / 'update-cleanup.mjs', release / 'update-cleanup.mjs')
     copy_runtime_file(bridge_source.parent / 'apply-patch.mjs', release / 'apply-patch.mjs')
+    for name in ('editable-text.mjs', 'edit-tool.mjs'):
+        copy_runtime_file(bridge_source.parent / name, release / name)
     copy_runtime_file(bridge_source.parent / 'computer-use.mjs', release / 'computer-use.mjs')
     copy_runtime_file(bridge_source.parent / 'browser-use.mjs', release / 'browser-use.mjs')
     for ext_name in ('external-pi-bridge.mjs', 'external-pi-extension.mjs'):
@@ -1022,6 +1065,15 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
         copy_runtime_file(bridge_source.parent / name, release / name)
     # Updated or previously prepared Pi kernels may predate the Cowork parser.
     modules = release / 'node_modules'
+    # Kernels installed before the edit adapter lack its runtime dependencies.
+    for dependency in ('diff', 'safer-buffer', 'iconv-lite', 'jschardet'):
+        if (modules / dependency / 'package.json').is_file():
+            continue
+        for source in (bridge_source.parent / 'node_modules',
+                       bridge_source.parent / 'releases' / RELEASE_NAME / 'node_modules'):
+            if (source / dependency / 'package.json').is_file():
+                shutil.copytree(source / dependency, modules / dependency, dirs_exist_ok=True)
+                break
     if not (modules / 'parse5/package.json').is_file():
         for source in (bridge_source.parent / 'node_modules',
                        bridge_source.parent / 'releases' / RELEASE_NAME / 'node_modules'):
