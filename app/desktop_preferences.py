@@ -15,7 +15,7 @@ RUNNING_INPUT_DELIVERY = ('afterTools', 'sendNow', 'afterTask')
 DEFAULTS = {'autoOpenSubmissions': True, 'autoResumeInterruptedTasks': True, 'webDisplay': 'embedded', 'chatWidthHints': True,
             'computerUseEnabled': True, 'computerUseAutoApprove': False,
             'browserUseEnabled': True, 'browserUseReadOnly': False,
-            'coworkEnabled': True, 'remoteWorkspaceEnabled': True,
+            'workbenchEnabled': False, 'coworkEnabled': True, 'remoteWorkspaceEnabled': True,
             'externalPiEnabled': False, 'externalPiPath': '',
             'powerShellEnabled': True, 'preferGitBash': False, 'gitBashPath': '',
             'subagentConcurrency': None, 'backgroundJobLogRetentionHours': 24,
@@ -71,6 +71,7 @@ def normalize(value):
             'taskCompletionSound': sound if sound in COMPLETION_SOUND_CHOICES else DEFAULTS['taskCompletionSound'],
             'taskCompletionSoundFile': custom_completion_sound_file(value.get('taskCompletionSoundFile')),
             'soundVolume': volume if type(volume) is int and 0 <= volume <= 100 else DEFAULTS['soundVolume'],
+            'workbenchEnabled': value.get('workbenchEnabled') is True,
             'coworkEnabled': value.get('coworkEnabled') is not False,
             'computerUseEnabled': value.get('computerUseEnabled') is not False,
             'computerUseAutoApprove': value.get('computerUseAutoApprove') is True,
@@ -104,7 +105,7 @@ def validate_patch(value):
     if 'chatWidthHints' in value and type(value['chatWidthHints']) is not bool:
         raise ValueError('chatWidthHints must be boolean')
     for key in ('computerUseEnabled', 'computerUseAutoApprove', 'browserUseEnabled', 'browserUseReadOnly',
-                'coworkEnabled', 'remoteWorkspaceEnabled', 'externalPiEnabled', 'powerShellEnabled',
+                'workbenchEnabled', 'coworkEnabled', 'remoteWorkspaceEnabled', 'externalPiEnabled', 'powerShellEnabled',
                 'preferGitBash', 'composerSuggestions', 'autoTitleEnabled', 'showVoiceInputButton', 'quickWakeEnabled',
                 'taskCompletionSoundEnabled', 'databaseDefaultEnabled',
                 'databaseGuideDismissed', 'databaseFirstSuccess'):
