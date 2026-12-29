@@ -152,10 +152,18 @@ Item {
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
+                            property string pressedPluginId: ""
+                            onPressed: pressedPluginId = entry.plugin.id || ""
+                            onCanceled: pressedPluginId = ""
+                            // released precedes clicked. Defer cleanup for releases without a click.
+                            onReleased: Qt.callLater(() => { if (!pressed) pressedPluginId = "" })
                             onClicked: {
+                                const target = pressedPluginId
+                                pressedPluginId = ""
+                                if (!target || target !== entry.plugin.id) return
                                 menu.close()
                                 if (entry.databaseEntry && entry.pageOpen) root.manager.closePage()
-                                else root.manager.openPage(entry.plugin.id)
+                                else root.manager.openPage(target)
                             }
                         }
                     }
