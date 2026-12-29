@@ -327,7 +327,10 @@ function preview(text) {
     for (; end < text.length; end++) {
       const ch = text[end];
       if (ch === '\r' || ch === '\n') break;
-      if ((ch === "'" || ch === '’') && /[\p{L}\p{N}]/u.test(text[end - 1]) && /[\p{L}\p{N}]/u.test(text[end + 1] ?? '')) continue;
+      if (ch === "'" && /[\p{L}\p{N}]/u.test(text[end - 1]) && /[\p{L}\p{N}]/u.test(text[end + 1] ?? '')) continue;
+      // A quoted O’Brien directory can still precede the actual closing quote.
+      if (ch === '’' && /[A-Za-z]/.test(text[end - 1]) && /[A-Za-z]/.test(text[end + 1] ?? '') &&
+          (quote !== ch || /^[A-Za-z]+[\\/][^‘’\r\n]*’/.test(text.slice(end + 1)))) continue;
       if (quote) {
         if (ch === quote) break;
         continue;
@@ -342,7 +345,7 @@ function preview(text) {
     }
     const path = text.slice(match.index, end);
     // Require a second separator or a root-level filename, not a slash command.
-    if (match[0] === '/' && !/^\/(?:[^/]+\/|[^\s/]+\.\w+|\.\w[\w.-]*$)/u.test(path)) continue;
+    if (match[0] === '/' && !/^\/(?:[^/]+\/|[^\s/]+\.\w+|\.\w[\w.-]*(?=\s|$))/u.test(path)) continue;
     if (!quote) {
       const leaf = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
       const prose = leaf.match(/\.\w+(\s+(?:for|then|and|to|is|was|or)\s+.*)$/iu);
@@ -410,11 +413,11 @@ export function buildSpillStub(ref, rawText, data, prior) {
   const status = 'pageComplete: true, datasetComplete: ' + data.datasetComplete +
     (ref.hasMore == null ? '' : ', hasMore: ' + ref.hasMore);
   if (prior) {
-    const names = prior.compacted ? '\nFields: ' + data.fields.map(f => clipBytes(f.name, 16)).join(', ') : '';
+    const names = prior.compacted ? '\nFields: ' + data.fields.map(f => boundedPreview(f.name, 16)).join(', ') : '';
     return clipBytes(header + status + '\nPrior entry: ' + preview(prior.entryId) +
       ' Handle: ' + prior.spillRef.spillId + preview(names), REPEAT_PAGE_STUB_MAX_TOKENS * 3.5);
   }
-  const fields = data.fields.map(f => clipBytes(f.name, 48) + ':' + f.type).join(', ');
+  const fields = data.fields.map(f => boundedPreview(f.name, 48) + ':' + f.type).join(', ');
   const meta = data.metadata ? '\nEnvelope: ' + clipBytes(JSON.stringify(data.metadata), 512) : '';
   return clipBytes(header + status + preview('\nFields: ' + fields + meta +
     '\nSamples:\n' + data.samples.join('\n')), STRUCTURED_STUB_MAX_TOKENS * 3.5);

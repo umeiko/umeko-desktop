@@ -369,6 +369,42 @@ test('generic previews redact paths without damaging URL, MIME, date or brackets
   assert.ok(!preview.includes('alice'));
 });
 
+test('curly quotes end a path before surrounding prose', async t => {
+  const raw = '打开‘C:\\vault\\file.txt’即可。\n‘C:\\vault\\file.txt’now\nC:\\O’Brien\\CURLY61.txt';
+  const result = await spill(event(raw + '\n' + big), fixture(t));
+  assert.ok(stub(result).includes('打开‘[path]’即可。\n‘[path]’now\n[path]\n'));
+});
+
+test('inline root dotfiles are hidden in text and nested preview keys and values', async t => {
+  const ctx = fixture(t);
+  const line = 'Read /.env for details.';
+  const safe = 'Read [path] for details.';
+  const text = line + '\n' + big;
+  const result = await spill(event(text, { toolName: 'mcp__fixture__list',
+    details: { umekoMcp: { structuredContent: { nested: { [line]: line } } } } }), ctx);
+  assert.ok(stub(result).includes(safe));
+  assert.deepEqual(result.details.umekoMcp.structuredContent.nested, { [safe]: safe });
+  assert.equal(disk(ctx, result), text);
+});
+
+test('MCP field summaries hide root dotfiles before adding the type', async t => {
+  const ctx = fixture(t);
+  const structuredContent = { '/.env': 'secret' };
+  const text = JSON.stringify([structuredContent, { padding: big }]);
+  const toolName = 'mcp__fixture__list';
+  const result = await spill(event('list', { toolName, structuredContent: { content: blocks(text), structuredContent },
+    details: { umekoMcp: { structuredContent } } }), ctx);
+  assert.equal(disk(ctx, result), text);
+  assert.match(stub(result), /Fields: \[path\]:string/);
+  assert.deepEqual(result.details.umekoMcp.structuredContent, { '[path]': 'secret' });
+  ctx.sessionManager.appendMessage({ role: 'assistant', content: blocks('start'), timestamp: Date.now() });
+  ctx.sessionManager.appendMessage({ role: 'toolResult', toolName, toolCallId: 'a',
+    content: result.content, details: result.details, timestamp: Date.now() });
+  const jsonl = fs.readFileSync(ctx.sessionFile, 'utf8');
+  assert.ok(jsonl.includes('Fields: [path]:string'));
+  for (const view of [stub(result), JSON.stringify(result.details), jsonl]) assert.doesNotMatch(view, /\/\.env/);
+});
+
 test('preview keeps path punctuation distinct from surrounding prose', async t => {
   const paths = ['/.env', '/.bashrc', '/.npmrc', 'C:\\O’Brien\\CURLY61.txt',
     'C:\\vault\\Q1)\\UNPAIRED61.txt', '/vault/Q1)/report.txt'];
