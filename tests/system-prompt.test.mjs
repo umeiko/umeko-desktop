@@ -443,7 +443,7 @@ test('file priorities follow declared tools and the selected Windows shell', () 
     } });
     return buildSystemPrompt(options);
   };
-  const full = prompt('C:/Windows/powershell.exe');
+  const full = prompt(join(tmpdir(), 'Windows', 'powershell.exe').replaceAll('\\', '/'));
   for (const name of ['read','edit','find','ls','grep']) assert.ok(full.includes('Prefer ' + name));
   assert.match(full, /PowerShell 5\.1/);
   assert.match(prompt('pwsh.exe'), /PowerShell 7/);
