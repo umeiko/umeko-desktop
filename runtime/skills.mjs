@@ -25,9 +25,9 @@ function effectiveSkills(rows, input) {
     .filter(row => { if (names.has(row.name)) return false; names.add(row.name); return true; });
 }
 
-export async function discoverSkills(Pi, input, settings) {
-  const manager = new Pi.DefaultPackageManager({ cwd: input.cwd, agentDir: input.agentDir, settingsManager: settings });
-  const resolved = await manager.resolve(async () => "skip");
+export async function discoverSkills(Pi, input, settings, resolvePackages) {
+  const resolved = resolvePackages ? await resolvePackages() :
+    await new Pi.DefaultPackageManager({ cwd: input.cwd, agentDir: input.agentDir, settingsManager: settings }).resolve(async () => "skip");
   const resources = [...resolved.skills];
   // Native config can retain only a negative external path after disabling it.
   // Recover that declared path without scanning unrelated directories.
@@ -338,7 +338,7 @@ export async function validateSkillDocuments(documents) {
   return { ok: true, documents: rows };
 }
 
-export async function sessionSkillOptions(Pi, input, nativeSettings) {
+export async function sessionSkillOptions(Pi, input, nativeSettings, resolvePackages) {
   const databaseSkillPath = join(dirname(fileURLToPath(import.meta.url)), "skills", "database", "SKILL.md");
   const databaseSetting = input.databaseSkill || {};
   const databaseEnabled = () => {
@@ -371,7 +371,8 @@ export async function sessionSkillOptions(Pi, input, nativeSettings) {
   if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) return {
     skillsOverride: withDatabaseSkill,
   };
-  const rows = await discoverSkills(Pi, input, nativeSettings);
+  const rows = Object.values(overrides).includes(true)
+    ? await discoverSkills(Pi, input, nativeSettings, resolvePackages) : [];
   // Server Skills are not local paths; they reach Pi through remote-project-resources.mjs.
   const selected = rows.filter(row => overrides[row.path] === true && !row.remote);
   // Explicit additions make default-disabled skills visible to Pi's own parser.

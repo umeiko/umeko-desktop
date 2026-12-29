@@ -865,6 +865,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             flag in sys.argv for flag in ('--smoke', '--remote-environments-smoke', '--remote-workdir-smoke', '--install-update')
         ):
             self._auto_resume_timer.start(50)
+        self._startup_scheduler.schedule(1, 'pi_warmup', self._pi_warmup.start)
         self._startup_scheduler.arm_fallback()
 
     @Property(bool, notify=startupPhase1ReadyChanged)
@@ -1010,7 +1011,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         warmup = getattr(self, "_pi_warmup", None)
         view = getattr(self, "_view", None)
         if (warmup is not None and view is not None and not self._closing
-                and view.file and not view.process and not view.busy and not pending):
+                and not view.process and not view.busy and not pending):
             warmup.start()
 
     def _resume_pi_start(self, record, payload, plugin_policy):
@@ -1272,7 +1273,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         # Reopening a crashed cached kernel uses the existing recovery command.
         if record.crashed and not self._pool.protected(record):
             self._command_pi('inspect', record=record)
-        elif record.file and not record.process:
+        elif not record.process:
             self._pi_warmup.start()
 
     def _sidebar_records(self):
