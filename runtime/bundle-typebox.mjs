@@ -43,6 +43,7 @@ async function bundleRelease(release) {
   const src = resolve(release, "node_modules/@gotgenes/pi-subagents/src");
   await build({
     ...options, outfile: "subagents-bundled.mjs",
+    footer: { js: 'export const subagentCompat = ' + JSON.stringify(process.argv[4]) + ';' },
     alias: {
       "#src/settings": fileURLToPath(new URL("./subagent-settings.mjs", import.meta.url)),
       "#src": src,

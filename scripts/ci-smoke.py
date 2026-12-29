@@ -90,11 +90,20 @@ def runtime_bridge_resources(source):
     while pending:
         module = pending.popleft()
         code = (runtime / module).read_text(encoding='utf-8')
-        references = urls.findall(code)
+        references = list(urls.finditer(code))
         if module == Path('bridge.mjs') and not (runtime / SUBAGENT_BUNDLE).exists():
-            # Only this URL is guarded by existsSync. Imports remain mandatory.
-            references = [ref for ref in references if ref[1] != f'./{SUBAGENT_BUNDLE}']
-        for _, name in imports.findall(code) + references:
+            # Fail closed if the optional declaration, compatibility guard or
+            # native fallback changes. Never waive another use of the same URL.
+            guard = """  const optionalSubagentBundle = new URL("./subagents-bundled.mjs", import.meta.url);
+  const pkg = !input.cowork && !input.agent?.automaticWorktrees && existsSync(optionalSubagentBundle)
+    ? await compatibleSubagents(optionalSubagentBundle) : null;
+  subagents = pkg
+    ? createSubagentExtension({ ...subagentOptions, loadPackage: () => pkg })
+    : nativeSubagents;"""
+            if code.count(guard) == 1:
+                optional = code.index(guard) + guard.index('new URL')
+                references = [ref for ref in references if ref.start() != optional]
+        for _, name in imports.findall(code) + [ref.groups() for ref in references]:
             dependency = (runtime / module.parent / name).resolve()
             # Other parts of the package have their own checks.
             if not dependency.is_relative_to(runtime):

@@ -1,12 +1,14 @@
 """Prepared bridge startup with a real blank worker and an external TS extension."""
 import json
+import shutil
 import unittest
 from pathlib import Path
 
 from PySide6.QtCore import QProcess
 
 import test_pi_standby as standby
-from app.pi_runtime import project_runtime, verify_runtime
+from app.pi_management import prepare_factory
+from app.pi_runtime import project_runtime, subagent_compat, verify_runtime
 from app.pi_sessions import SessionState
 
 
@@ -49,6 +51,39 @@ class KernelStartupTests(unittest.TestCase):
         worker.ready(worker.draft)
         self.assertTrue((worker.root / "agent/cache/umeko-subagents").is_dir())
 
+    def test_factory_upgrade_invalidates_previously_verified_bundle(self):
+        worker = self.worker
+        root = Path(__file__).resolve().parents[1]
+        restored = prepare_factory(root, worker.root, {"agentDir": str(worker.root / "agent")}, worker.root)
+        release = Path(restored["release"])
+        bundle = release / "subagents-bundled.mjs"
+        self.assertTrue(bundle.is_file())
+        upgraded = worker.root / "upgrade"
+        shutil.copytree(root / "runtime", upgraded, ignore=shutil.ignore_patterns("node_modules", "releases"))
+        bridge = upgraded / "bridge.mjs"
+        version = subagent_compat(bridge)
+        bridge.write_text(bridge.read_text(encoding="utf-8").replace(
+            f'SUBAGENT_BUNDLE_COMPAT = "{version}"', 'SUBAGENT_BUNDLE_COMPAT = "next"'), encoding="utf-8")
+        verify_runtime(release, bridge, skip_if_verified=True)
+        self.assertFalse(bundle.exists())
+        worker.start(worker.draft, bridge=release / "bridge.mjs")
+        worker.ready(worker.draft)
+        self.assertTrue((worker.root / "agent/cache/umeko-subagents").is_dir())
+
+    def test_bridge_rejects_mismatched_bundle_before_module_execution(self):
+        worker = self.worker
+        release = worker.root / "release"
+        shutil.copytree(worker.bridge.parent, release)
+        marker = worker.root / "stale-executed"
+        (release / "subagents-bundled.mjs").write_text(
+            'import { writeFileSync } from "node:fs";\n'
+            f'writeFileSync({json.dumps(str(marker))}, "executed");\n'
+            'export const subagentCompat = "obsolete";\n', encoding="utf-8")
+        worker.start(worker.draft, bridge=release / "bridge.mjs")
+        worker.ready(worker.draft)
+        self.assertFalse(marker.exists())
+        self.assertTrue((worker.root / "agent/cache/umeko-subagents").is_dir())
+
     def test_prepared_subagents_and_typescript_extension_on_first_activation(self):
         worker = self.worker
         release = worker.bridge.parent
@@ -71,9 +106,16 @@ class KernelStartupTests(unittest.TestCase):
         """ % json.dumps(str(marker)), encoding="utf-8")
         blank = worker.warm()
         self.assertTrue(blank.process.waitForStarted(5000))
-        worker.start(worker.draft, agent={"extensionPaths": [str(extension)]})
+        js_marker = worker.root / "loaded-mjs"
+        module = worker.root / "fixture.mjs"
+        module.write_text(
+            'import { writeFileSync } from "node:fs";\n'
+            'export default function register(pi) { pi.on("session_start", () => '
+            f'writeFileSync({json.dumps(str(js_marker))}, "loaded")); }}', encoding="utf-8")
+        worker.start(worker.draft, agent={"extensionPaths": [str(extension), str(module)]})
         self.assertTrue(worker.ready(worker.draft)["standbyReused"])
         cache, tools = json.loads(marker.read_text(encoding="utf-8"))
+        self.assertEqual(js_marker.read_text(), "loaded")
         self.assertIsNone(cache)
         self.assertIn("subagent", tools)
         self.assertFalse((worker.root / "agent/cache/umeko-subagents").exists())

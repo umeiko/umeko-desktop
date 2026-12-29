@@ -1701,6 +1701,29 @@ function isolatePluginContext(input) {
   input.widgetPrompts = [];
 }
 
+// Bump with changes to bundled TS, desktop patches, settings or the loader contract.
+const SUBAGENT_BUNDLE_COMPAT = "25.0.5-1";
+
+async function compatibleSubagents(url) {
+  try {
+    // Check the esbuild footer before import: even module initialization can have side effects.
+    const footer = Buffer.from('export const subagentCompat = "' + SUBAGENT_BUNDLE_COMPAT + '";\n');
+    const file = await openFile(url, "r");
+    try {
+      const offset = (await file.stat()).size - footer.length;
+      const tail = Buffer.alloc(footer.length);
+      if (offset < 0 || (await file.read(tail, 0, tail.length, offset)).bytesRead !== tail.length ||
+          !tail.equals(footer)) return null;
+    } finally {
+      await file.close();
+    }
+    const pkg = await import(url);
+    return pkg.subagentCompat === SUBAGENT_BUNDLE_COMPAT ? pkg : null;
+  } catch {
+    return null;
+  }
+}
+
 async function init(input, testExtensions = []) {
   const initStart = performance.now();
   let servicesMs = 0;
@@ -1709,9 +1732,11 @@ async function init(input, testExtensions = []) {
   config = input;
   // Cowork has its own module aliases and worktrees load a second factory.
   // Keep their native loader, as well as the fallback for updated kernels.
-  const bundled = new URL("./subagents-bundled.mjs", import.meta.url);
-  subagents = !input.cowork && !input.agent?.automaticWorktrees && existsSync(bundled)
-    ? createSubagentExtension({ ...subagentOptions, loadPackage: () => import(bundled) })
+  const optionalSubagentBundle = new URL("./subagents-bundled.mjs", import.meta.url);
+  const pkg = !input.cowork && !input.agent?.automaticWorktrees && existsSync(optionalSubagentBundle)
+    ? await compatibleSubagents(optionalSubagentBundle) : null;
+  subagents = pkg
+    ? createSubagentExtension({ ...subagentOptions, loadPackage: () => pkg })
     : nativeSubagents;
   pendingDatabaseSwitch = undefined;
   const isRemoteWorkspace = !!(input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath);

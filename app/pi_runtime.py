@@ -18,7 +18,8 @@ PACKAGE = "@earendil-works/pi-coding-agent"
 PINNED_VERSION = "1.5.2"
 RELEASE_NAME = "coding-" + PINNED_VERSION
 VERIFICATION_STAMP = ".umeko-verified.json"
-VERIFICATION_STAMP_VERSION = 2
+VERIFICATION_STAMP_VERSION = 3
+SUBAGENT_BUNDLE = "subagents-bundled.mjs"
 _PATCHED_RUNTIME_TARGETS = (
     "manifest.json",
     "bridge.mjs",
@@ -181,6 +182,25 @@ def install_kernel_update(runtime: Path, kernels: Path, version: str, environmen
         _remove_staging_tree(temporary)
 
 
+def subagent_compat(bridge: Path) -> str | None:
+    match = re.search(r'^const SUBAGENT_BUNDLE_COMPAT = "([\w.-]+)";$',
+                      bridge.read_text(encoding="utf-8"), re.MULTILINE)
+    return match[1] if match else None
+
+
+def current_subagent_bundle(release: Path, bridge: Path) -> bool:
+    try:
+        with (release / SUBAGENT_BUNDLE).open("rb") as bundle:
+            version = subagent_compat(bridge)
+            if not version:
+                return False
+            footer = f'export const subagentCompat = "{version}";\n'.encode()
+            bundle.seek(-len(footer), os.SEEK_END)
+            return bundle.read() == footer
+    except (OSError, UnicodeError, ValueError):
+        return False
+
+
 def project_runtime(source: Path, destination: Path, *, typebox_bundle: Path | None = None):
     source, destination = filesystem_path(source), filesystem_path(destination)
     if destination.exists():
@@ -191,8 +211,11 @@ def project_runtime(source: Path, destination: Path, *, typebox_bundle: Path | N
         # build toolchain and continue to load their TypeScript via jiti.
         patch_subagent_admission(destination)
         patch_child_mcp(destination)
+        compat = subagent_compat(source / "bridge.mjs")
+        if not compat:
+            raise RuntimeError("Missing subagent bundle compatibility version")
         subprocess.run([node_executable(), str(ordinary_path(source / "bundle-typebox.mjs")),
-                        "--release", str(ordinary_path(destination))],
+                        "--release", str(ordinary_path(destination)), compat],
                        check=True, env=node_environment(), creationflags=CREATE_NO_WINDOW)
 
 
@@ -1096,10 +1119,13 @@ def _write_verification_stamp(release: Path, bridge_source: Path) -> None:
 
 
 def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool = False):
-    if skip_if_verified and is_runtime_verified(release, bridge_source):
-        return
     node_release = ordinary_path(release)
     release, bridge_source = filesystem_path(release), filesystem_path(bridge_source)
+    bundle = release / SUBAGENT_BUNDLE
+    if bundle.is_file() and not current_subagent_bundle(release, bridge_source):
+        bundle.unlink()
+    elif skip_if_verified and is_runtime_verified(node_release, ordinary_path(bridge_source)):
+        return
     try:
         (release / VERIFICATION_STAMP).unlink(missing_ok=True)
     except OSError:
