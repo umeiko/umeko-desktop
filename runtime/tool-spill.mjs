@@ -339,12 +339,12 @@ function isPathApostrophe(text, idx, openQuote) {
     if (remainingQuotes % 2 === 1) return true;
     const isCjkBefore = CJK_CHAR_RE.test(Array.from(text.slice(Math.max(0, idx - 2), idx)).at(-1));
     const isCjkAfter = CJK_CHAR_RE.test(String.fromCodePoint(text.codePointAt(idx + 1)));
-    if (isCjkBefore !== isCjkAfter) return false;
+    if (!isCjkBefore && isCjkAfter) return false;
 
     const tailToLastQuote = text.slice(idx + 1, lastQuoteIdx);
-    // A separate quoted label such as then 'OK/Cancel' can contain a slash.
-    if (/\\/.test(tailToLastQuote)) return true;
-    if (tailToLastQuote.includes('/') && !/^[^'/]*\s'[^']*$/.test(tailToLastQuote)) return true;
+    // A quote after whitespace can introduce a separate label, e.g. then 'OK/Cancel'.
+    if (/^[^'\\/]*\s'[^'\\]*$/.test(tailToLastQuote)) return false;
+    if (/[\\/\s]/.test(tailToLastQuote)) return true;
     if (/\.[A-Za-z0-9_-]{1,12}$/.test(tailToLastQuote)) return true;
     return !isCjkBefore && !isCjkAfter &&
       /^'(?:s|t|d|m|re|ve|ll)(?![A-Za-z0-9])/i.test(text.slice(nextQuoteIdx));

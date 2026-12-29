@@ -430,6 +430,15 @@ test('double apostrophes allow spaces in paths while quoted prose stays visible'
   ]);
 });
 
+test('mixed-script and spaced names with multiple apostrophes stay private', async t => {
+  await assertSpillPaths(t, [
+    ["'C:\\张's Documents\\O'Brien\\PRIVATE-report.pdf'", "'[path]'"],
+    ["'C:\\vault\\O'Brien and D'Angelo family photos'", "'[path]'"],
+    ["'C:\\vault\\O'Brien's'", "'[path]'"],
+    ["打开'C:\\vault\\file.txt'后点击'确认 提交'。", "打开'[path]'后点击'确认 提交'。"],
+  ]);
+});
+
 async function assertSpillPaths(t, cases) {
   const ctx = fixture(t);
   const toolName = 'mcp__fixture__list';
@@ -446,7 +455,7 @@ async function assertSpillPaths(t, cases) {
     content: result.content, details: result.details, timestamp: Date.now() });
   const jsonl = fs.readFileSync(ctx.sessionFile, 'utf8');
   assert.ok(jsonl.includes(JSON.stringify(expected)));
-  assert.doesNotMatch(jsonl, /vault|Brien|Ávila|Лук|ян|PRIVATE\d+|CURLY61/);
+  assert.doesNotMatch(jsonl, /vault|Brien|Angelo|family photos|Ávila|Лук|ян|PRIVATE(?:\d+|-report)|CURLY61/);
 }
 
 test('inline root dotfiles are hidden in text and nested preview keys and values', async t => {
