@@ -23,10 +23,10 @@ class ProviderSpec(NamedTuple):
 
 PROVIDERS = {
     'speech-input': ProviderSpec(ASR, 'transcription', 'haidass-asr-zh-en', 'Haidass ASR'),
-    IRODORI_CAPABILITY: ProviderSpec(IRODORI_SERVICE, 'speech', IRODORI_DEFAULT_MODEL, 'Irodori-TTS'),
-    'speech-output': ProviderSpec(TTS, 'speech', 'umeko-local-tts', 'Umeko Local TTS', 'provider-tts'),
     'speech-irodori': ProviderSpec(IRODORI_TTS, 'speech', irodori.MODEL, 'Haidass Irodori-TTS v5', 'irodori-engine'),
+    'speech-output': ProviderSpec(TTS, 'speech', 'umeko-local-tts', 'Umeko Local TTS', 'provider-tts'),
     'speech-qwen3': ProviderSpec(QWEN_TTS, 'speech', QWEN_BASE, 'Haidass Qwen3-TTS', 'qwen3-tts-engine'),
+    IRODORI_CAPABILITY: ProviderSpec(IRODORI_SERVICE, 'speech', IRODORI_DEFAULT_MODEL, 'Irodori-TTS'),
     'image-q8': ProviderSpec(IMAGE, 'image', 'haidass-image-q8', 'Haidass 生图 0.2.0 · 轻量版', 'provider-image-q8'),
     'image-bf16': ProviderSpec(IMAGE_BF16, 'image', 'haidass-image-bf16', 'Haidass 生图 0.2.0 · BF16', 'provider-image-bf16'),
 }
@@ -161,12 +161,12 @@ class LocalProviderDeployment:
                 enabled = bool(managed and active['providerId'] == managed['id']
                                and active['model'] in IRODORI_MODELS and active['toolEnabled'])
                 ready = bool(iro_service.is_ready()) if iro_service is not None else False
-                state = 'enabled' if enabled else 'installed' if (managed and ready) else 'missing'
+                state = 'enabled' if enabled and ready else 'installed' if (managed and ready) else 'missing'
                 output.append({'id': capability, 'capability': capability, 'kind': 'providers',
-                               'names': ['Irodori-TTS（推荐）', 'Irodori-TTS (Recommended)'],
+                               'names': ['Irodori-TTS 外部服务', 'Irodori-TTS (External Service)'],
                                'version': '5.0.0', 'state': state,
-                               'recommended': True,
-                               'removable': bool(managed), 'available': True,
+                               'recommended': False,
+                               'removable': bool(managed), 'available': bool(ready),
                                'providerId': managed['id'] if managed else '',
                                'accountName': (managed or {}).get('name', ''), 'downloadBytes': 0})
                 continue
@@ -212,6 +212,7 @@ class LocalProviderDeployment:
             missing_bytes = sum(row.get('source', {}).get('bytes', 0) for row in required
                                 if row['state'] in ('missing', 'incomplete'))
             output.append({'id': capability, 'capability': capability, 'kind': 'providers',
+                           'recommended': capability == 'speech-irodori',
                            'names': [spec.title, spec.title], 'version': (record or {}).get('pluginVersion')
                            or package.get('version') or (bundled[0] if bundled else ''),
                            'state': 'upgrade' if upgrade else 'legacy' if legacy else 'enabled' if enabled else 'installed' if managed

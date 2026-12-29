@@ -1353,6 +1353,9 @@ class DesktopPet(QObject):
 
         capability = provider.get('localCapability') or ''
         active_selected = (provider.get('id') == provider_id and bool(speech.get('toolEnabled')))
+        if active_selected and is_irodori_provider(provider):
+            iro_service = getattr(self.b, 'irodoriTts', None)
+            active_selected = iro_service is not None and iro_service.is_ready()
         current_model = speech.get('model') or ''
         current_voice = speech.get('voice') or ''
         models = list(provider_models(provider, 'speech'))

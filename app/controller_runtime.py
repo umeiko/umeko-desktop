@@ -763,7 +763,9 @@ class PiControllerMixin:
                 timer.deleteLater()  # stopped or deleted while the shared download continued
                 return
             state = catalog.downloads
-            if database.installed and database.enabled_for(record):
+            # An explicit opt-out releases this turn immediately. _start_pi reads
+            # the live switch again, leaving the shared download alone for other chats.
+            if record.database_enabled is False or (database.installed and database.enabled_for(record)):
                 timer.deleteLater()
                 self._pending_pi_starts.pop(index)
                 self._resume_pi_start(*item)
@@ -1344,13 +1346,20 @@ class PiControllerMixin:
                        if isinstance(item, dict)
                        and item.get('databaseUsage', 'database') == 'database'
                        and Path(item.get('path', '')).suffix.lower() in TABLE_SUFFIXES]
-        if table_files and (self.database.enabled_for(record)
-                            or self._needs_analysis_database(record, 'prompt', None)):
-            _, errors = check_tables(self.database, record, table_files)
-            if errors:
-                self._last_send_error = errors[0]
-                self.toast.emit(self._last_send_error)
-                return False
+        if table_files:
+            if self.database.enabled_for(record) or self._needs_analysis_database(record, 'prompt', None):
+                _, errors = check_tables(self.database, record, table_files)
+                if errors:
+                    self._last_send_error = errors[0]
+                    self.toast.emit(self._last_send_error)
+                    return False
+            else:
+                # The switch can change after staging. Mark this turn, without rewriting the
+                # user's draft if the send is rejected or the engine is re-enabled.
+                paths = {item['path'] for item in table_files}
+                attachments = [dict(item, databaseUsage='ordinary')
+                               if isinstance(item, dict) and item.get('path') in paths else item
+                               for item in attachments]
         self._last_send_error = ""
         if getattr(record, "history_only", False):
             self._last_send_error = "这段历史仅供查看。请新建会话继续聊天。"

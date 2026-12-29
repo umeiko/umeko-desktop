@@ -135,7 +135,7 @@ Item {
         visible: !!library.manager.unavailableReason || !library.canEdit
         width: parent.width
         padding: 12
-        text: I18n.t(library.manager.unavailableReason || "当前对话已关闭数据库，打开上方开关即可继续查数。")
+        text: I18n.t(library.manager.unavailableReason || "已关闭 Rubik 引擎，表格将作为普通附件发送。")
         color: library.manager.unavailableReason ? Theme.danger : Theme.muted
         font.family: Theme.fontFamily
         font.pixelSize: Theme.font(11)

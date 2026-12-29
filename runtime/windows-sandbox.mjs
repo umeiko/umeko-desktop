@@ -126,6 +126,7 @@ const powershellHints = [
   'Never read and redirect the same file in one pipeline because it can be emptied with exit code 0.',
   'ConvertTo-Json defaults to depth 2.',
   'In Windows PowerShell 5.1 pass JSON to native programs via a file or use --% with escaped quotes.',
+  'Native stdin uses UTF-8 when available. Set $OutputEncoding for legacy code-page tools such as findstr, or enable UTF-8 mode in the receiver.',
 ].join(' ');
 export const POWERSHELL_DISABLED = 'The Agent PowerShell tool is disabled in Umeko Desktop settings.';
 
@@ -136,7 +137,9 @@ export function windowsPowerShellEnabled(policy, platform = process.platform) {
 export function windowsShellHints(name, { platform = process.platform, powerShellEnabled = true } = {}) {
   if (platform !== 'win32') return '';
   if (name === 'bash') return bashHints;
-  return name === 'powershell' && powerShellEnabled ? powershellHints : '';
+  return name === 'powershell' && powerShellEnabled
+    ? `${powershellHints} New text files use UTF-8. In FullLanguage mode, >> and Out-File -Append preserve UTF-16LE files with a BOM. Use Add-Content -LiteralPath to append while keeping the file's encoding.`
+    : '';
 }
 
 // Prepare a native argv launch. The existing caller continues to own stdio,

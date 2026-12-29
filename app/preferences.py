@@ -207,7 +207,7 @@ class PreferencesMixin:
 
     @Slot(str, result=bool)
     def saveMultimodalSettings(self, raw, *, background=False):
-        from .multimodal_settings import DEFAULTS, default_speech_voice, is_gemini_chat_provider, normalize, provider_models, speech_options, validate
+        from .multimodal_settings import DEFAULTS, default_speech_voice, is_gemini_chat_provider, is_irodori_provider, normalize, provider_models, speech_options, validate
         from .generation import capabilities, generation_config, multimodal_tools_config
         old = self.store.data['multimodal']
         try:
@@ -254,6 +254,10 @@ class PreferencesMixin:
                         row.update({key: DEFAULTS['image'][key] for key in ('size', 'quality', 'count', 'format')})
                         parameters(provider, row['model'], row)
                 if kind == 'speech':
+                    if (is_irodori_provider(provider) and (selection_changed or (
+                            row['toolEnabled'] and not old[kind]['toolEnabled'])) and not self.irodoriTts.is_ready()):
+                        from .irodori_tts import IRODORI_NOT_READY
+                        raise ValueError(IRODORI_NOT_READY)
                     if selection_changed and 'voice' not in patch[kind]:
                         row['voice'] = default_speech_voice(provider, row['model'])
                     value[kind] = speech_options(provider, row)
@@ -268,6 +272,12 @@ class PreferencesMixin:
                 raise
             self.toast.emit(str(error))
             return False
+        if (old['speech']['providerId'] != value['speech']['providerId']
+                and is_irodori_provider(self.gateway.provider(old['speech']['providerId']))):
+            if self.irodoriTts.server.running:
+                self.irodoriTts.server.stop()
+            self.localCapabilities.refresh_irodori_rows()
+            self.irodoriTts.changed.emit()
         if (generation_config(self.store.data), multimodal_tools_config(self.store.data)) != tools:
             self._notify_deferred_apply(self._restart_pi())
         elif (any(old[kind] != row for kind, row in value.items() if kind != 'transcription')

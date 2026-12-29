@@ -144,6 +144,33 @@ class RuntimeReaderTests(unittest.TestCase):
             self.assertIn("不存在.txt", paths.stderr.decode("utf-8"))
 
     @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+    def test_cached_powershell_file_prefix_changes_when_source_changes(self):
+        from app.pi_runtime import _bridge_source_entries, patch_powershell_text_files
+
+        relative = Path("node_modules") / PACKAGE / "dist/core/tools/powershell.js"
+        runtime = Path(__file__).resolve().parents[1] / "runtime"
+        with tempfile.TemporaryDirectory() as temporary:
+            release = Path(temporary)
+            tool = release / relative
+            tool.parent.mkdir(parents=True)
+            shutil.copyfile(runtime / relative, tool)
+            prefix = release / "powershell-text-files.ps1"
+            prefix.write_text("Write-Output 'old-prefix'\n", encoding="utf-8")
+            patch_powershell_text_files(release, release / "bridge.mjs")
+            old = tool.read_text(encoding="utf-8")
+            self.assertIn(prefix.name, [entry[0] for entry in _bridge_source_entries(release)])
+            self.assertIn("old-prefix", old)
+            prefix.write_text("Write-Output 'new-prefix'\n", encoding="utf-8")
+            patch_powershell_text_files(release, release / "bridge.mjs")
+            new = tool.read_text(encoding="utf-8")
+            self.assertIn("new-prefix", new)
+            self.assertNotIn("old-prefix", new)
+            self.assertNotEqual(old, new)
+            self.assertEqual(new.count("command = TEXT_FILE_PREFIX + command"), 1)
+            patch_powershell_text_files(release, release / "bridge.mjs")
+            self.assertEqual(tool.read_text(encoding="utf-8"), new)
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell")
     def test_cached_powershell_script_transport_updates_old_hook(self):
         from app.pi_runtime import (
             patch_bash_job, patch_command_sessions, patch_powershell_output_encoding,

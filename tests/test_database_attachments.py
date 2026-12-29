@@ -293,6 +293,27 @@ class DatabaseAttachmentTests(unittest.TestCase):
         PiControllerMixin._consume_database_starter(record, had_target)
         self.assertIsNone(record.staged_starter)
 
+    def test_engine_off_sends_new_and_previously_staged_tables_as_ordinary(self):
+        with tempfile.TemporaryDirectory() as td:
+            for running in (False, True):
+                harness = _SendHarness(Path(td))
+                harness.database.enabled_for = lambda record: False
+                harness.database.sessionEnabled = False
+                staged = dict(id='old', kind='file', path=str(Path(td) / 'old.xlsx'),
+                              name='old.xlsx', databaseUsage='database')
+                fresh = dict(id='new', kind='file', path=str(Path(td) / 'new.CSV'), name='new.CSV')
+                harness._view.attachments = [staged, fresh]
+                self.assertFalse(Controller.setAttachmentDatabaseUsage(harness, 'new', 'database'))
+                if running:
+                    harness._view.phase = 'running'
+                self.assertTrue(harness._send('inspect'))
+                payload = harness._write_pi.call_args.args[0] if running else harness._command_pi.call_args.kwargs
+                self.assertEqual(harness.database.preflight_calls, [])
+                self.assertEqual(payload['databaseOrdinaryFiles'],
+                                 [str(Path(item['path']).resolve()) for item in (staged, fresh)])
+                self.assertEqual(staged['databaseUsage'], 'database')
+                self.assertNotIn('databaseUsage', fresh)
+
     def test_send_paths_carry_ordinary_metadata_and_preflight_failure_keeps_draft(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / 'ordinary.xlsx'

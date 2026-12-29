@@ -74,7 +74,8 @@ IRODORI_DEFAULTS = {
     'deployMode': 'managed',
     'binaryPath': '',
     'modelDir': '',
-    'serverUrl': DEFAULT_SERVER_URL,
+    'serverUrl': '',
+    'serverUrlExplicit': False,
     'backend': 'cpu',
     'lowRam': True,
     'idleUnloadSecs': DEFAULT_IDLE_UNLOAD_SECS,
@@ -302,6 +303,33 @@ def validate_server_url(raw: str) -> str:
     return url
 
 
+IRODORI_NOT_READY = (
+    'Irodori-TTS 外部服务尚未配置完成：请先配置本机 iro 可执行文件与完整模型目录，'
+    '或填写已运行的外部 iro serve 服务地址；如需一键本地语音，请在本地能力管理中安装「Haidass Irodori-TTS v5」。'
+)
+
+
+def is_irodori_url_ready(cfg: dict) -> bool:
+    if cfg.get('deployMode') != 'url' or not cfg.get('serverUrlExplicit'):
+        return False
+    try:
+        validate_server_url(cfg.get('serverUrl', ''))
+    except ValueError:
+        return False
+    return True
+
+
+def is_irodori_config_ready(cfg: dict) -> bool:
+    if cfg.get('deployMode') == 'url':
+        return is_irodori_url_ready(cfg)
+    return bool(inspect_model_dir(cfg.get('modelDir', ''), cfg.get('binaryPath', '')).get('ready'))
+
+
+def _require_external_url(cfg: dict) -> None:
+    if cfg['deployMode'] == 'url' and not is_irodori_url_ready(cfg):
+        raise ValueError('请先填写正在运行的外部 Irodori-TTS（iro serve）服务地址')
+
+
 def normalize_irodori_config(raw) -> dict:
     result = copy.deepcopy(IRODORI_DEFAULTS)
     if not isinstance(raw, dict):
@@ -315,6 +343,11 @@ def normalize_irodori_config(raw) -> dict:
     if isinstance(raw.get('serverUrl'), str) and raw['serverUrl'].strip():
         try:
             result['serverUrl'] = validate_server_url(raw['serverUrl'])
+            explicit = raw.get('serverUrlExplicit')
+            parsed = urllib.parse.urlsplit(result['serverUrl'])
+            endpoint = (parsed.scheme.lower(), (parsed.hostname or '').lower(), parsed.port, parsed.path.rstrip('/'))
+            legacy_default = endpoint == ('http', '127.0.0.1', 7865, '')
+            result['serverUrlExplicit'] = explicit if isinstance(explicit, bool) else not legacy_default
         except ValueError:
             pass
     if raw.get('backend') in IRODORI_BACKENDS:
@@ -1558,7 +1591,7 @@ def make_irodori_provider_record(
         'generationCapabilities': ['speech'],
         'generationModels': list(IRODORI_MODELS),
         'models': [],
-        'baseUrl': cfg['serverUrl'] if cfg['deployMode'] == 'url' else DEFAULT_SERVER_URL,
+        'baseUrl': cfg['serverUrl'] if cfg['deployMode'] == 'url' else '',
         'key': '',
         'proxy': (existing or {}).get('proxy', {'mode': 'direct', 'url': ''}),
         'irodori': cfg,
@@ -1646,14 +1679,7 @@ class IrodoriTtsService(QObject):
         return inspect_model_dir(c.get('modelDir', ''), c.get('binaryPath', ''))
 
     def is_ready(self) -> bool:
-        cfg = self._iro_cfg()
-        if cfg['deployMode'] == 'url':
-            try:
-                validate_server_url(cfg['serverUrl'])
-                return True
-            except ValueError:
-                return False
-        return bool(self._discovered(cfg).get('ready'))
+        return is_irodori_config_ready(self._iro_cfg())
 
     def snapshot(self) -> dict:
         cfg = self._iro_cfg()
@@ -1678,7 +1704,7 @@ class IrodoriTtsService(QObject):
         ready = self.is_ready()
         return {
             'configured': acct is not None,
-            'active': active,
+            'active': active and ready,
             'ready': ready,
             'running': self.server.running,
             'activity': self.activity,
@@ -1687,7 +1713,7 @@ class IrodoriTtsService(QObject):
             'binaryPath': cfg['binaryPath'],
             'modelDir': cfg['modelDir'],
             'serverUrl': self.server.base_url if cfg['deployMode'] == 'managed' and self.server.running else cfg['serverUrl'],
-            'configuredServerUrl': cfg['serverUrl'],
+            'configuredServerUrl': cfg['serverUrl'] if cfg['serverUrlExplicit'] else '',
             'backend': cfg['backend'],
             'lowRam': cfg['lowRam'],
             'idleUnloadSecs': cfg['idleUnloadSecs'],
@@ -1839,7 +1865,8 @@ class IrodoriTtsService(QObject):
             raw_url = patch['serverUrl']
             if not isinstance(raw_url, str):
                 raise ValueError('serverUrl 必须为字符串')
-            new_iro['serverUrl'] = validate_server_url(raw_url) if raw_url.strip() else DEFAULT_SERVER_URL
+            new_iro['serverUrl'] = validate_server_url(raw_url) if raw_url.strip() else ''
+            new_iro['serverUrlExplicit'] = bool(new_iro['serverUrl'])
         if 'backend' in patch:
             if patch['backend'] not in IRODORI_BACKENDS:
                 raise ValueError('计算后端须为 cpu 或 cuda / backend must be cpu or cuda')
@@ -1909,15 +1936,11 @@ class IrodoriTtsService(QObject):
         acct_id = existing_acct['id'] if existing_acct is not None else IRODORI_PROVIDER_ID
         current_provider_id = old_speech.get('providerId', '')
         was_selected_provider = existing_acct is not None and current_provider_id == acct_id
-        other_provider_active = bool(current_provider_id and current_provider_id != acct_id)
-
-        if activate is True:
-            should_activate = True
-        elif activate is False:
-            should_activate = False
-        else:
-            # Implicit activation only when no other speech provider is active.
-            should_activate = not other_provider_active
+        was_ready = is_irodori_config_ready(old_iro)
+        new_ready = is_irodori_config_ready(new_iro)
+        should_activate = activate is True
+        if should_activate and not new_ready:
+            raise ValueError(IRODORI_NOT_READY)
 
         # ---- Phase 2: Atomic mutation & rollback-safe save ----
         from .generation import generation_config
@@ -1940,8 +1963,11 @@ class IrodoriTtsService(QObject):
                 # Never silently flip toolEnabled=False back to True unless explicitly activating or setting toolEnabled.
                 if 'toolEnabled' in validated_speech:
                     speech_patch['toolEnabled'] = validated_speech['toolEnabled']
-                elif activate is True or not was_selected_provider:
+                else:
                     speech_patch['toolEnabled'] = True
+            elif was_selected_provider and not was_ready and activate is not True:
+                # A stale selection must not enable speech when a draft becomes usable.
+                speech_patch['toolEnabled'] = False
             elif 'toolEnabled' in validated_speech:
                 speech_patch['toolEnabled'] = validated_speech['toolEnabled']
 
@@ -2043,11 +2069,8 @@ class IrodoriTtsService(QObject):
                 self.b.store.data['providers'] = [
                     updated if p.get('id') == acct['id'] else p for p in self.b.store.data['providers']
                 ]
-            if acct and speech.get('providerId') in ('', acct['id']):
-                speech_update: dict = {'voice': entry['id']}
-                if not speech.get('providerId'):
-                    speech_update.update(providerId=acct['id'], model=IRODORI_DEFAULT_MODEL, format='wav', toolEnabled=True)
-                self.b.store.data['multimodal']['speech'].update(speech_update)
+            if acct and speech.get('providerId') == acct['id'] and self.is_ready():
+                self.b.store.data['multimodal']['speech']['voice'] = entry['id']
         self.b.store.save()
         if generation_config(self.b.store.data) != old_gen_cfg:
             self._restart_pi_or_defer()
@@ -2237,7 +2260,7 @@ class IrodoriTtsService(QObject):
 
     @Slot(str, result=bool)
     def setDefaultVoice(self, voice_id: str) -> bool:
-        return self.saveConfig(json.dumps({'voice': voice_id, 'activate': True}))
+        return self.saveConfig(json.dumps({'voice': voice_id}))
 
     def _resolve_base_url(
         self,
@@ -2251,6 +2274,7 @@ class IrodoriTtsService(QObject):
         model_id = speech_cfg.get('model') or IRODORI_DEFAULT_MODEL
         language = speech_cfg.get('language') or 'zh'
         if iro_cfg['deployMode'] == 'url':
+            _require_external_url(iro_cfg)
             url = validate_server_url(iro_cfg['serverUrl'])
             return url, '', frozenset()
         discovered = inspect_model_dir(iro_cfg.get('modelDir', ''), iro_cfg.get('binaryPath', ''))
@@ -2313,6 +2337,7 @@ class IrodoriTtsService(QObject):
         check_only = bool(opts.get('checkOnly', False))
         snap = self.snapshot()
         iro_cfg = self._iro_cfg()
+        _require_external_url(iro_cfg)
         speech_cfg = {
             'language': snap['language'],
             'model': snap['model'],
