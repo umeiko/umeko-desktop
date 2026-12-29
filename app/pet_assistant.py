@@ -592,6 +592,7 @@ class PetAssistant(QObject):
                                            exclude=self.m.global_agents.pending_time_hooks())
             if due:
                 if self._deliver_time_hook(due, mark_day=True, now=current):
+                    self.time_hooks.record_chat_attempt(due['id'], current)
                     return
 
         # 3. Rust internal time tick (long work streak / late-night work / AFK return)

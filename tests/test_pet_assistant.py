@@ -196,6 +196,61 @@ class PetAssistantTests(unittest.TestCase):
                 else:
                     mark.assert_not_called()
 
+    def test_missing_greeting_receipts_do_not_starve_lunch(self):
+        from datetime import datetime, timedelta
+        record = self.bind()
+        start = datetime(2026, 12, 24, 11, 55)
+        ticks = {'daily_first_greeting': [], 'lunch_reminder': []}
+        with patch.object(self.helper, 'is_user_active_recently', return_value=True):
+            for tick in range(61):
+                self.host._command_pi.reset_mock()
+                self.helper._soul_time_tick(now=start + timedelta(seconds=30 * tick))
+                for call in self.host._command_pi.call_args_list:
+                    note = call.kwargs['notification']
+                    hook = note['data']['soulTrigger']['kind'].removeprefix('time_hook:')
+                    ticks[hook].append(tick)
+                    if hook == 'lunch_reminder':
+                        self.bus.observe(record, {'type': 'widget_delivery', 'id': note['id'], 'status': 'delivered'})
+                    self.bus.observe(record, {'type': 'done'})
+        morning = ticks['daily_first_greeting']
+        self.assertIn(0, morning)
+        self.assertLessEqual(len(morning), 3, ticks)
+        self.assertEqual(ticks['lunch_reminder'], [1])
+
+    def test_newly_due_lunch_precedes_eligible_retry_and_attempts_reset_daily(self):
+        from datetime import datetime, timedelta
+        hooks = self.helper.time_hooks
+        lunch = datetime(2026, 12, 24, 11, 55)
+        hooks.record_chat_attempt('daily_first_greeting', lunch - timedelta(minutes=1))
+        self.assertEqual(hooks.due_hook(lunch)['id'], 'lunch_reminder')
+        hooks.record_chat_attempt('daily_first_greeting', lunch)
+        hooks.record_chat_attempt('daily_first_greeting', lunch + timedelta(minutes=1))
+        self.assertIsNone(hooks.due_hook(lunch + timedelta(minutes=2), exclude={'lunch_reminder'}))
+        tomorrow = lunch + timedelta(days=1)
+        self.assertEqual(hooks.due_hook(tomorrow)['id'], 'daily_first_greeting')
+
+    def test_failed_greeting_retries_after_cooldown_and_marks_once(self):
+        from datetime import datetime, timedelta
+        record = self.bind()
+        start = datetime(2026, 12, 24, 7)
+        hooks = self.helper.time_hooks
+        with patch.object(hooks, 'mark_triggered', wraps=hooks.mark_triggered) as mark:
+            self.helper._soul_time_tick(now=start)
+            first = self.host._command_pi.call_args.kwargs['notification']['id']
+            self.bus.observe(record, {'type': 'widget_delivery', 'id': first, 'status': 'failed'})
+            self.bus.observe(record, {'type': 'done'})
+            self.helper._soul_time_tick(now=start + timedelta(seconds=30))
+            self.assertEqual(self.host._command_pi.call_count, 1)
+            self.helper._soul_time_tick(now=start + timedelta(minutes=1))
+            self.assertEqual(self.host._command_pi.call_count, 2)
+            mark.assert_not_called()
+            retry = self.host._command_pi.call_args.kwargs['notification']['id']
+            self.assertNotEqual(first, retry)
+            event = {'type': 'widget_delivery', 'id': retry, 'status': 'delivered'}
+            self.bus.observe(record, event)
+            self.bus.observe(record, event)
+            mark.assert_called_once_with('daily_first_greeting', '2026-12-24')
+
     def test_missing_hook_receipt_expires_and_retirement_discards_callbacks(self):
         from datetime import datetime
         record = self.bind()

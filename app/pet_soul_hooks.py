@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import copy
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import re
@@ -14,6 +14,8 @@ TIME_RE = re.compile(r'^(?:[01]\d|2[0-3]):[0-5]\d$')
 VALID_MODES = ('first_open_after', 'at_time')
 VALID_KINDS = ('chat_prompt', 'sleep_consolidation')
 AT_TIME_WINDOW_MINUTES = 30
+MAX_CHAT_ATTEMPTS = 3
+CHAT_RETRY_DELAY = timedelta(minutes=1)
 MAX_TIME_HOOKS = 32
 
 BUILTIN_TIME_HOOKS: tuple[dict[str, Any], ...] = (
@@ -93,6 +95,8 @@ class TimeHookStore:
     def __init__(self, soul_dir: Path):
         self.path = Path(soul_dir) / 'time_hooks.json'
         self._hooks: list[dict[str, Any]] = []
+        self._attempt_day = ''
+        self._attempts: dict[str, tuple[int, datetime]] = {}
         self._load()
 
     def _load(self) -> None:
@@ -241,18 +245,32 @@ class TimeHookStore:
         self._save()
         return self.list_hooks()
 
+    def record_chat_attempt(self, hook_id: str, now: datetime) -> None:
+        """Count accepted scheduled wakes separately from confirmed deliveries."""
+        today = now.date().isoformat()
+        if self._attempt_day != today:
+            self._attempt_day = today
+            self._attempts.clear()
+        count, _ = self._attempts.get(hook_id, (0, now))
+        self._attempts[hook_id] = (count + 1, now + CHAT_RETRY_DELAY)
+
     def due_hook(self, now: datetime | None = None, *, kind: str | None = 'chat_prompt', exclude=()) -> dict[str, Any] | None:
         """Return at most one enabled hook of the requested kind that is due now and hasn't fired today."""
         current = now or datetime.now()
         today = current.strftime('%Y-%m-%d')
         now_min = current.hour * 60 + current.minute
+        attempts = self._attempts if self._attempt_day == today else {}
 
-        for row in self._hooks:
+        # Give untried reminders priority over retries, preserving order on ties.
+        for row in sorted(self._hooks, key=lambda h: attempts.get(h['id'], (0, current))[0]):
             if not row.get('enabled'):
                 continue
             if kind is not None and row.get('kind', 'chat_prompt') != kind:
                 continue
             if row['id'] in exclude or row.get('lastTriggeredDay') == today:
+                continue
+            count, eligible = attempts.get(row['id'], (0, current))
+            if count >= MAX_CHAT_ATTEMPTS or current < eligible:
                 continue
             target_min = _minutes_of_day(row['time'])
             mode = row.get('mode')
