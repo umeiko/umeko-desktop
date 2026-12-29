@@ -7,6 +7,23 @@ import * as Pi from "../runtime/node_modules/@earendil-works/pi-coding-agent/dis
 import { prepareNativeSettings } from "../runtime/resources.mjs";
 import { manageSkills, sessionSkillOptions } from "../runtime/skills.mjs";
 
+test("the office starter adds the bundled deck skill to its session only", async () => {
+  const ordinary = await sessionSkillOptions(Pi, {});
+  const options = await sessionSkillOptions(Pi, { officeWorkbench: true, sessionSkills: {} });
+  assert.equal(ordinary.additionalSkillPaths, undefined);
+  assert.equal(options.additionalSkillPaths.length, 1);
+  const [file] = options.additionalSkillPaths;
+  const loaded = Pi.loadSkills({ cwd: process.cwd(), agentDir: tmpdir(), includeDefaults: false, skillPaths: [file] });
+  assert.deepEqual(loaded.skills.map(skill => skill.name), ["work-ppt"]);
+  assert.ok(readFileSync(join(dirname(file), "resources", "flight.png")).length > 0);
+  for (const policy of [{ skillsEnabled: false }, { agent: { safeMode: true } }, { globalCoordinator: true }]) {
+    const disabled = await sessionSkillOptions(Pi, { officeWorkbench: true, ...policy });
+    assert.equal(disabled.noSkills, true);
+    assert.equal(disabled.additionalSkillPaths, undefined);
+  }
+  assert.equal((await sessionSkillOptions(Pi, {})).additionalSkillPaths, undefined);
+});
+
 test("folder browser has two standard roots, inert bounded headers and no package contents tree", async () => {
   const root = mkdtempSync(join(tmpdir(), 'umeko-skill-folders-'));
   try {

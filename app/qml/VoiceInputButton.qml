@@ -10,6 +10,8 @@ Rectangle {
     property string destination: "main"
     property string setupLabel: I18n.t("让 Umeko 帮你部署")
     signal setupRequested()
+    signal sendReady(bool priority)
+    readonly property bool sendPending: draft.sendPending
     readonly property var voice: backend ? backend.voiceInput : null
     readonly property bool editorAvailable: composerEnabled && !!editor && editor.visible
     readonly property bool available: visible && !!voice && voice.enabled
@@ -17,11 +19,23 @@ Rectangle {
     readonly property bool busyElsewhere: !!voice && voice.active && !activeHere
     readonly property bool listening: activeHere && voice.listening
     readonly property bool processing: activeHere && voice.processing
+    readonly property string statusText: !activeHere ? "" : !sendPending ? I18n.t(voice.statusText)
+        : draft.utteranceId ? I18n.t("纠错后发送…") : I18n.t("转写后发送…")
     readonly property alias writing: draft.writing
     visible: editorAvailable && !!voice && backend.desktopSettings.showVoiceInputButton !== false
 
     function name(suffix) {
         return destination === "main" ? suffix[0].toLowerCase() + suffix.slice(1) : destination + suffix
+    }
+
+    function deferSend(priority) {
+        if (!activeHere) return false
+        if (!draft.sendPending) {
+            draft.sendPending = true
+            draft.priority = !!priority
+            if (listening) voice.finishCapture()
+        }
+        return true
     }
 
     function activate() {
@@ -47,6 +61,8 @@ Rectangle {
         property int selectionEnd: 0
         property bool capturing: false
         property bool writing: false
+        property bool sendPending: false
+        property bool priority: false
 
         function replace(text, cursor) {
             if (!control.editor || control.editor.text !== applied
@@ -65,7 +81,11 @@ Rectangle {
     }
     Connections {
         target: control.editor
-        function onTextChanged() { if (!draft.writing) draft.utteranceId = "" }
+        function onTextChanged() {
+            if (draft.writing) return
+            draft.utteranceId = ""
+            draft.sendPending = false
+        }
     }
     Connections {
         target: control.voice
@@ -83,6 +103,7 @@ Rectangle {
             draft.suffix = editor.text.slice(draft.selectionEnd)
             draft.utteranceId = ""
             draft.capturing = true
+            draft.sendPending = false
             if (editor.canClaimFocus !== undefined) editor.canClaimFocus = true
             if (editor.claimFocus) editor.claimFocus(Qt.OtherFocusReason)
         }
@@ -93,15 +114,24 @@ Rectangle {
             if (!draft.capturing) return
             draft.capturing = false
             draft.utteranceId = utteranceId
-            draft.apply(text)
+            if (text) draft.apply(text)
+            else draft.replace(draft.original, draft.selectionEnd)
         }
         function onCorrectedTextReady(text, utteranceId) {
             if (control.editorAvailable && utteranceId && utteranceId === draft.utteranceId) draft.apply(text)
         }
+        function onTranscriptionFinished(utteranceId, ready) {
+            const submit = ready && draft.sendPending && utteranceId === draft.utteranceId
+                && control.editorAvailable && control.editor.text === draft.applied
+            draft.sendPending = false
+            draft.utteranceId = ""
+            if (submit) control.sendReady(draft.priority)
+        }
         function onSessionCancelled() {
+            draft.sendPending = false
+            draft.utteranceId = ""
             if (!draft.capturing) return
             draft.capturing = false
-            draft.utteranceId = ""
             if (!control.editor || control.editor.text !== draft.applied) return
             draft.replace(draft.original, draft.selectionEnd)
             control.editor.select(draft.selectionStart, draft.selectionEnd)

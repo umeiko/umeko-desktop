@@ -6,13 +6,17 @@ Use the CLI to work in a terminal, or connect to Umeko from an editor over ACP. 
 
 ### Add the CLI to PATH {#add-cli-to-path}
 
-1. Install a desktop package that includes the CLI. On Windows, extract the complete ZIP. On macOS, drag `Umeko.app` to Applications.
-2. Open **Settings → Agent → Umeko Desktop**. In the **CLI and ACP** card, click **Add CLI to PATH**.
+1. Install a desktop package that includes the CLI. On Windows, install the MSI or extract the complete ZIP. On macOS, drag `Umeko.app` to Applications.
+2. Open **Settings → Local & Environment**. In the **CLI and ACP** card, click **Add CLI to PATH**.
 3. Close and reopen your terminal. Check the CLI with the command below, then go to your project directory to start a chat or open the desktop.
 
-[![CLI and ACP settings on macOS with the Add CLI to PATH button on the right](/images/cli-path-en.png)](/images/cli-path-en.png)
+[![CLI and ACP in a Windows source checkout](/images/cli-path-en.png)](/images/cli-path-en.png)
 
-*Captured from the macOS app. Windows and Linux use the same settings card.*
+This Windows source checkout has no packaged launcher, so the button is disabled. From a Windows checkout, run `.\setup.ps1` and use the virtual environment for the CLI. On macOS and Linux, run `bash setup.sh` and use the repository’s `./umeko`. The table below covers packaged apps.
+
+```powershell
+& .\.venv\Scripts\python.exe .\main.py --umeko-cli --help
+```
 
 | Platform | Launcher in the package | Check | Start a chat | Open the desktop |
 | --- | --- | --- | --- | --- |

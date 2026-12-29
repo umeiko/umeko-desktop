@@ -180,9 +180,11 @@ Column {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: voiceKeys.recording ? I18n.t("按下组合键或功能键，按 Esc 取消。")
+                        objectName: "voiceShortcutHint"
+                        textFormat: Text.PlainText
+                        text: voiceKeys.recording ? voiceKeys.recordingHint
                             : I18n.t("启用语音输入后，在聊天页按住快捷键说话，松开结束。")
-                        color: Theme.muted
+                        color: voiceKeys.hasError ? Theme.danger : Theme.muted
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.font(11, visible)
                         wrapMode: Text.Wrap

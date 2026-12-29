@@ -73,6 +73,164 @@ class CompletionAndAlwaysSendTests(unittest.TestCase):
         self.controller._pool.touch(self.record, current=True)
         self.controller.openSession("s-558")
 
+    def test_stopped_widget_and_composer_start_clean_turns(self):
+        c, rec = self.controller, self.record
+        for warm in (True, False):
+            for action in ("widget-notify", "prompt"):
+                with self.subTest(warm=warm, action=action), patch.object(c, "_start_pi") as cold:
+                    rec.process = _live_process() if warm else None
+                    rec.ready, rec.stale, rec.subagents_active = warm, not warm, not warm
+                    rec.phase, rec.cancelled, rec.stop_state = "idle", True, "stopped"
+                    rec.stop_token = "pending"
+                    self.assertFalse(c._command_pi("widget-notify", rec, notification={}))
+                    self.assertTrue(rec.cancelled)
+                    rec.stop_token = ""
+                    ok = c.send("new input") if action == "prompt" else c._command_pi(
+                        action, rec, notification={"id":"a"*32, "message":"hello", "data":{}, "widgetId":"inbox"})
+                    self.assertTrue(ok)
+                    self.assertFalse(rec.cancelled)
+                    self.assertEqual(rec.stop_state, "")
+                    payload = self.writes[-1][1] if warm else cold.call_args.args[1]
+                    self.assertEqual(payload["type"], action)
+                    rec.phase = "idle"
+
+    def test_late_background_receipt_cannot_finish_new_turn(self):
+        c, rec = self.controller, self.record
+        self.assertTrue(c.send("second"))
+        with patch.object(c._task_recovery, "clear_session") as clear:
+            c._handle_pi_event(rec, {"type":"done", "action":"background-job-results"})
+            self.assertEqual(rec.phase, "running")
+            self.assertIsNotNone(rec.prompt_started)
+            clear.assert_not_called()
+
+    def test_passive_widget_preserves_terminal_status_and_recovery(self):
+        c, rec = self.controller, self.record
+        meta = c.store.data["sessionMeta"][rec.id]
+        with patch.object(c._task_recovery, "clear_session") as clear, patch.object(c, "_start_pi"):
+            for state in ("stop_failed", "stop_timed_out", "stopped"):
+                for warm in (True, False):
+                    rec.process, rec.ready = _live_process() if warm else None, warm
+                    rec.stop_state, rec.cancelled = state, True
+                    meta["lastTurn"] = {"state": state, "detail": "prior"}
+                    self.assertTrue(c._command_pi("widget-notify", rec, notification={
+                        "id":"b"*32, "widgetId":"test", "message":"silent", "data":{}, "wake":False}))
+                    self.assertIsNone(rec.prompt_started)
+                    c._handle_pi_event(rec, {"type":"done", "action":"widget-notify"})
+                    self.assertEqual(rec.phase, "idle")
+                    self.assertEqual(rec.stop_state, state)
+                    self.assertEqual(meta["lastTurn"], {"state":state, "detail":"prior"})
+                    clear.assert_not_called()
+
+    def test_workspace_dispatch_error_is_reported_on_expiry(self):
+        c, rec = self.controller, self.record
+        group = c.sessionGroup
+        group.aliases[rec.id] = "member"
+        with patch.object(group, "sessions", return_value={rec.id: {"id":rec.id}}), patch.object(
+                c, "_command_pi", side_effect=OSError("offline")):
+            group.enqueue(rec.id, {"author":"user", "id":2, "text":"hello", "files":[]}, "chain")
+            group.drain()
+            item = next(iter(group.outbox.values()))
+            self.assertEqual(item["failures"], 1)
+            item["expires"] = 0
+            group.drain()
+            self.assertEqual(group.failed_deliveries[-1]["sequence"], 2)
+            self.assertFalse(group.outbox)
+
+    def test_removed_member_reports_inflight_delivery(self):
+        c, rec = self.controller, self.record
+        group = c.sessionGroup
+        notices = []
+        c.toast.connect(notices.append)
+        group.aliases[rec.id] = "member"
+        with patch.object(group, "sessions", return_value={rec.id: {"id":rec.id}}), patch.object(
+                c, "_command_pi", return_value=True), patch.object(group, "reload_member"):
+            group.enqueue(rec.id, {"author":"user", "id":3, "text":"hello", "files":[]}, "chain")
+            key = next(iter(group.outbox))
+            group.drain()
+            self.assertFalse(group.outbox)
+            self.assertIn(key, group.inflight)
+            group.set_member(rec.id, remove=True)
+            self.assertFalse(group.inflight)
+            self.assertEqual(group.failed_deliveries[-1]["id"], key)
+            self.assertIn("移除", notices[-1])
+            self.assertFalse(group.timer.isActive())
+
+    def test_removed_member_reports_pending_retry(self):
+        c, rec = self.controller, self.record
+        group = c.sessionGroup
+        notices = []
+        c.toast.connect(notices.append)
+        group.aliases[rec.id] = "member"
+        with patch.object(group, "sessions", return_value={rec.id: {"id":rec.id}}), patch.object(
+                c, "_command_pi", return_value=False), patch.object(group, "reload_member"):
+            group.enqueue(rec.id, {"author":"user", "id":3, "text":"hello", "files":[]}, "chain")
+            group.drain()
+            key = next(iter(group.outbox))
+            self.assertIn("retryAt", group.outbox[key])
+            group.set_member(rec.id, remove=True)
+            self.assertFalse(group.outbox)
+            self.assertEqual(group.failed_deliveries[-1]["id"], key)
+            self.assertIn("移除", group.failed_deliveries[-1]["error"])
+            self.assertIn("移除", notices[-1])
+            self.assertFalse(group.timer.isActive())
+
+    def test_workspace_cancelled_receipts_back_off_then_report(self):
+        self.check_workspace_backoff("cancelled")
+
+    def test_workspace_failed_receipts_back_off_then_report(self):
+        self.check_workspace_backoff("failed")
+
+    def check_workspace_backoff(self, status):
+        c, rec = self.controller, self.record
+        group = c.sessionGroup
+        group.aliases[rec.id] = "member"
+        notices = []
+        c.toast.connect(notices.append)
+        with patch.object(group, "sessions", return_value={rec.id: {"id":rec.id}}), patch.object(
+                c, "_command_pi", return_value=True) as command, patch("app.session_group.time") as clock:
+            clock.monotonic.return_value = 10
+            group.enqueue(rec.id, {"author":"user", "id":1, "text":"hello", "files":[]}, "chain")
+            key = next(iter(group.outbox))
+            for attempt, delay in enumerate((1, 2, 4, 0), 1):
+                group.drain()
+                group.observe(rec, {"type":"widget_delivery", "id":key, "status":status, "error":"offline"})
+                clock.monotonic.return_value += delay - 0.1
+                group.drain()
+                self.assertEqual(command.call_count, attempt)
+                clock.monotonic.return_value += 0.1
+            self.assertFalse(group.outbox)
+            self.assertEqual(group.failed_deliveries[-1]["status"], "failed")
+            self.assertIn("offline", notices[-1])
+            self.assertFalse(group.timer.isActive())
+
+    def test_workspace_messages_wait_for_delivery_after_stop(self):
+        c, rec = self.controller, self.record
+        group = c.sessionGroup
+        group.aliases[rec.id] = "member"
+        with patch.object(group, "sessions", return_value={rec.id: {"id": rec.id}}), patch.object(
+                c, "_command_pi", return_value=True) as command:
+            for warm in (True, False):
+                for author in ("user", "agent:sender"):
+                    rec.process, rec.ready = _live_process() if warm else None, warm
+                    rec.phase, rec.cancelled = "running", True
+                    group.enqueue(rec.id, {"author":author, "id":1, "text":"hello", "files":[]}, "chain")
+                    key = next(iter(group.outbox))
+                    group.drain()
+                    command.assert_not_called()
+                    rec.phase = "idle"
+                    for attempt, status in enumerate(("cancelled", "failed", "delivered"), 1):
+                        if attempt > 1:
+                            self.assertIn("retryAt", group.outbox[key])
+                            group.outbox[key]["retryAt"] = 0
+                        group.drain()
+                        group.drain()
+                        self.assertEqual(command.call_count, attempt)
+                        data = command.call_args.kwargs["notification"]["data"]
+                        self.assertEqual(data["source"], author.split(":")[0])
+                        group.observe(rec, {"type":"widget_delivery", "id":key, "status":status})
+                        self.assertEqual(key in group.outbox, status != "delivered")
+                    command.reset_mock()
+
     def test_stale_ready_session_with_active_subagents_still_accepts_prompts_and_defers_retire(self):
         c = self.controller
         rec = self.record

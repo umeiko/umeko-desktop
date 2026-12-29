@@ -427,8 +427,8 @@ PidPopup {
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.font(12, visible)
                         color: Theme.ink
-                        selectionColor: Theme.accentBg
-                        selectedTextColor: Theme.ink
+                        selectionColor: Theme.selectionBg
+                        selectedTextColor: Theme.selectionText
                         clip: true
                         text: root.searchQuery
                         onTextChanged: root.searchQuery = text

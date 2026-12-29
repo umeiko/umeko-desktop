@@ -7,6 +7,7 @@
  * Full license in THIRD_PARTY_NOTICES.md.
  * Keeps Pi itself unmodified and preserves remote_command / remote_files.
  */
+import { clipText } from "./tool-spill.mjs";
 import nodePath from "node:path";
 import { Minimatch } from "minimatch";
 import { runRemoteProcess } from "./remote-environments.mjs";
@@ -235,10 +236,18 @@ export function createRemoteWorkspaceExtension({
       createFindToolDefinition,
       createGrepToolDefinition,
       truncateHead,
-      truncateLine,
       formatSize,
       DEFAULT_MAX_BYTES,
     } = toolsApi;
+
+    // Keep Pi's grep limit and marker, but resolve its UTF-16 cut on
+    // the full line before rendering any of the three search paths.
+    const truncateLine = line => {
+      const result = toolsApi.truncateLine(line);
+      if (!result.wasTruncated) return result;
+      const marker = "... [truncated]";
+      return { ...result, text: clipText(line, result.text.length - marker.length) + marker };
+    };
 
     const baseRead = createReadToolDefinition(localCwd);
     const baseWrite = createWriteToolDefinition(localCwd);
@@ -645,19 +654,12 @@ export function createRemoteWorkspaceExtension({
     }));
 
     // Tell the model (and subagents) its real remote location (host:remotePath) instead of the local mirror path.
-    pi.on("before_agent_start", async event => {
+    pi.on("before_agent_start", ({ systemPromptOptions }) => {
       const platform = configuredPlatform || "linux";
       const remoteRoot = normalizeRemotePath(rawRemotePath, platform);
-      const label = `${host}:${remoteRoot}`;
-      const targetLine = `Current working directory: ${localCwd}`;
-      const replacement = `Current working directory: ${remoteRoot} (remote workspace ${label}, platform: ${platform}). All workspace tools (read, write, edit, bash, ls, find, grep) run directly on this remote server without needing ssh.`;
-      const prompt = String(event.systemPrompt || "");
-      const modified = prompt.includes(targetLine)
-        ? prompt.replace(targetLine, replacement)
-        : /^Current working directory: .+$/m.test(prompt)
-          ? prompt.replace(/^Current working directory: .+$/m, replacement)
-          : `${prompt}\n\n${replacement}`;
-      return { systemPrompt: modified };
+      systemPromptOptions.cwd = remoteRoot;
+      systemPromptOptions.sections.remote_workspace =
+        "Workspace tools run directly on " + host + " (" + platform + "). No SSH command is needed.";
     });
   };
 }

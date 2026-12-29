@@ -16,6 +16,23 @@ APP = QCoreApplication.instance() or QCoreApplication([])
 
 
 class ChatboxTests(unittest.TestCase):
+    def test_mcp_result_metadata_reopens_separately_from_text_and_media(self):
+        from app.transcripts import tool_view
+        mcp = {'_meta': {'ui': {'resourceUri': 'ui://fixture'}}, 'structuredContent': {'count': 5}}
+        result = {'content': [{'type': 'text', 'text': 'visible'}], 'details': {'umekoMcp': mcp}}
+        row = tool_view('call', 'mcp__fixture__example', {}, '', result)
+        self.assertEqual((row['result'], row['mcp']), ('visible', mcp))
+        self.assertNotIn('media', row)
+        self.assertNotIn('mcp', tool_view('call', 'read', {}, '', result))
+
+    def test_invalid_remote_size_is_ignored_and_local_preview_survives(self):
+        with tempfile.TemporaryDirectory() as temp:
+            item = {'path': str(Path(temp) / 'missing'), 'kind': 'file',
+                    'source': 'remote', 'serverPath': '/remote', 'serverBytes': float('inf')}
+            row, = media_view([item])
+            self.assertNotIn('serverBytes', row)
+            self.assertEqual(row['bytes'], 0)
+
     def test_audio_backend_is_optional_until_explicit_play(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(sys.modules, {'PySide6.QtMultimedia': None}):
             from app.chatbox_audio import ChatboxAudio

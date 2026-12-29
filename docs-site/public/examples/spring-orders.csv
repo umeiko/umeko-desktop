@@ -1,0 +1,6 @@
+order_id,store,paid,refund
+101,East,120,20
+102,West,80,0
+103,East,50,0
+104,West,90,10
+105,East,65,65

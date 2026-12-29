@@ -38,6 +38,9 @@ class PetAssistantTests(unittest.TestCase):
         self.helper = self.pet.assistant
         self.now = 1000.
         self.helper.clock = lambda:self.now
+        # Keep interaction recency on the fake clock even on freshly booted runners.
+        self.helper._idle_seconds = lambda: None
+        self.helper.mark_user_activity()
         self.speech = []; self.pet.assistantSpeech.connect(self.speech.append)
 
     def bind(self):
@@ -164,6 +167,143 @@ class PetAssistantTests(unittest.TestCase):
         self.assertFalse(self.helper.identifier)
         self.assertIn('16', self.helper.error)
         self.assertEqual(len(self.bus.agents), 16)
+
+    def test_time_hook_marks_day_only_after_deferred_delivery_receipt(self):
+        from datetime import datetime
+        record = self.bind()
+        hook = {'id':'daily_first_greeting', 'name':'Morning', 'prompt':'hello'}
+        with patch.object(self.helper.time_hooks, 'mark_triggered') as mark:
+            for accepted in (False, True):
+                record.phase, record.cancelled = 'running', True
+                self.host._command_pi.return_value = accepted
+                self.assertTrue(self.helper._deliver_time_hook(hook, now=datetime(2026, 12, 24)))
+                mark.assert_not_called()
+                record.phase = 'idle'
+                self.bus.tick()
+                if accepted:
+                    mark.assert_not_called()
+                    def receipt(status):
+                        delivery = self.host._command_pi.call_args.kwargs['notification']['id']
+                        self.bus.observe(record, {'type':'widget_delivery', 'id':delivery, 'status':status})
+                    calls = self.host._command_pi.call_count
+                    self.helper._deliver_time_hook(hook, now=datetime(2026, 12, 24))
+                    self.assertEqual(self.host._command_pi.call_count, calls)
+                    receipt('failed')
+                    mark.assert_not_called()
+                    self.assertTrue(self.helper._deliver_time_hook(hook, now=datetime(2026, 12, 24)))
+                    self.assertEqual(self.host._command_pi.call_count, calls + 1)
+                    mark.assert_not_called()
+                    receipt('delivered')
+                    receipt('delivered')
+                    mark.assert_called_once_with(hook['id'], '2026-12-24')
+                else:
+                    mark.assert_not_called()
+
+    def test_missing_greeting_receipts_do_not_starve_lunch(self):
+        from datetime import datetime, timedelta
+        record = self.bind()
+        start = datetime(2026, 12, 24, 11, 55)
+        ticks = {'daily_first_greeting': [], 'lunch_reminder': []}
+        with patch.object(self.helper, 'is_user_active_recently', return_value=True):
+            for tick in range(61):
+                self.host._command_pi.reset_mock()
+                self.helper._soul_time_tick(now=start + timedelta(seconds=30 * tick))
+                for call in self.host._command_pi.call_args_list:
+                    note = call.kwargs['notification']
+                    hook = note['data']['soulTrigger']['kind'].removeprefix('time_hook:')
+                    ticks[hook].append(tick)
+                    if hook == 'lunch_reminder':
+                        self.bus.observe(record, {'type': 'widget_delivery', 'id': note['id'], 'status': 'delivered'})
+                    self.bus.observe(record, {'type': 'done'})
+        morning = ticks['daily_first_greeting']
+        self.assertIn(0, morning)
+        self.assertLessEqual(len(morning), 3, ticks)
+        self.assertEqual(ticks['lunch_reminder'], [1])
+
+    def test_newly_due_lunch_precedes_eligible_retry_and_attempts_reset_daily(self):
+        from datetime import datetime, timedelta
+        hooks = self.helper.time_hooks
+        lunch = datetime(2026, 12, 24, 11, 55)
+        hooks.record_chat_attempt('daily_first_greeting', lunch - timedelta(minutes=1))
+        self.assertEqual(hooks.due_hook(lunch)['id'], 'lunch_reminder')
+        hooks.record_chat_attempt('daily_first_greeting', lunch)
+        hooks.record_chat_attempt('daily_first_greeting', lunch + timedelta(minutes=1))
+        self.assertIsNone(hooks.due_hook(lunch + timedelta(minutes=2), exclude={'lunch_reminder'}))
+        tomorrow = lunch + timedelta(days=1)
+        self.assertEqual(hooks.due_hook(tomorrow)['id'], 'daily_first_greeting')
+
+    def test_failed_greeting_retries_after_cooldown_and_marks_once(self):
+        from datetime import datetime, timedelta
+        record = self.bind()
+        start = datetime(2026, 12, 24, 7)
+        hooks = self.helper.time_hooks
+        with patch.object(hooks, 'mark_triggered', wraps=hooks.mark_triggered) as mark:
+            self.helper._soul_time_tick(now=start)
+            first = self.host._command_pi.call_args.kwargs['notification']['id']
+            self.bus.observe(record, {'type': 'widget_delivery', 'id': first, 'status': 'failed'})
+            self.bus.observe(record, {'type': 'done'})
+            self.helper._soul_time_tick(now=start + timedelta(seconds=30))
+            self.assertEqual(self.host._command_pi.call_count, 1)
+            self.helper._soul_time_tick(now=start + timedelta(minutes=1))
+            self.assertEqual(self.host._command_pi.call_count, 2)
+            mark.assert_not_called()
+            retry = self.host._command_pi.call_args.kwargs['notification']['id']
+            self.assertNotEqual(first, retry)
+            event = {'type': 'widget_delivery', 'id': retry, 'status': 'delivered'}
+            self.bus.observe(record, event)
+            self.bus.observe(record, event)
+            mark.assert_called_once_with('daily_first_greeting', '2026-12-24')
+
+    def test_missing_hook_receipt_expires_and_retirement_discards_callbacks(self):
+        from datetime import datetime, timedelta
+        record = self.bind()
+        hook = {'id':'daily_first_greeting', 'name':'Morning', 'prompt':'hello'}
+        with patch.object(self.helper.time_hooks, 'mark_triggered') as mark, patch('app.global_agents.time') as clock:
+            clock.monotonic.return_value = 10
+            self.host._command_pi.return_value = True
+            start = datetime(2026, 12, 24, 7)
+            self.assertTrue(self.helper._deliver_time_hook(hook, now=start))
+            old = self.host._command_pi.call_args.kwargs['notification']['id']
+            lunch = self.helper.time_hooks.due_hook(datetime(2026, 12, 24, 11, 55),
+                                                    exclude=self.bus.pending_time_hooks())
+            self.assertEqual(lunch['id'], 'lunch_reminder')
+            clock.monotonic.return_value = 71
+            self.assertFalse(self.bus.pending_time_hooks())
+            self.assertTrue(self.helper._deliver_time_hook(hook, now=start + timedelta(seconds=61)))
+            new = self.host._command_pi.call_args.kwargs['notification']['id']
+            self.assertNotEqual(old, new)
+            self.bus.observe(record, {'type':'widget_delivery', 'id':old, 'status':'delivered'})
+            self.bus.halt(record.global_agent)
+            self.assertFalse(self.bus.pending_hooks)
+            self.bus.observe(record, {'type':'widget_delivery', 'id':new, 'status':'delivered'})
+            mark.assert_not_called()
+
+    def test_pet_input_reminders_briefing_and_hook_after_stop(self):
+        record = self.bind()
+        for warm in (True, False):
+            record.process, record.ready = Mock() if warm else None, warm
+            record.phase, record.cancelled = 'running', True
+            self.assertEqual(self.pet.sendTask('new', record.global_agent)['status'], 'queued')
+            self.assertTrue(self.bus.deliver_pet_soul_trigger({'candidate':{'scene_cue':'hello'}}))
+            self.helper.pending['one'] = {'summary':'finished'}
+            self.helper.next_brief = 0
+            self.helper.flush()
+            with patch.object(self.pet.reminders, 'pending_notifications', return_value=[{'id':'a'*32}]):
+                self.helper.flush_reminders()
+                self.host._command_pi.assert_not_called()
+                self.assertFalse(self.host._pool.writes)
+                record.phase = 'idle'
+                self.bus.tick()
+                self.assertTrue(self.host._command_pi.call_args.kwargs['fromPet'])
+                self.bus.tick()
+                self.assertIn('soulTrigger', self.host._command_pi.call_args.kwargs['notification']['data'])
+                self.helper.flush()
+                self.assertIn('taskBriefings', self.host._command_pi.call_args.kwargs['notification']['data'])
+                self.helper.flush_reminders()
+                self.assertIn('reminders', self.host._command_pi.call_args.kwargs['notification']['data'])
+                self.helper.observe_reminders(record, {'type':'widget_delivery','id':'a'*32,'status':'cancelled'})
+                self.assertIsNone(self.helper.reminder_flight)
+            self.host._command_pi.reset_mock()
 
     def test_pet_task_targets_bound_agent_without_changing_visible_conversation(self):
         record = self.bind()

@@ -51,6 +51,13 @@ def saved_viewport(meta):
     return index, float(offset), follow
 
 
+def is_stopping(record):
+    """Cancellation remains visible after done, but only a live stop blocks new input."""
+    return bool(getattr(record, 'stop_token', '') or
+                (record.busy and (getattr(record, 'cancelled', False)
+                                  or getattr(record, 'stop_state', '') in ('stop_requested', 'stopping'))))
+
+
 @dataclass(eq=False)
 class SessionState:
     search_leaf: str = ""
@@ -64,6 +71,7 @@ class SessionState:
     history_only: bool = False
     cowork: str = ""
     workbench: dict = field(default_factory=dict)
+    workbench_starter: str = ''
     # Only assigned by the private builder session opener. Never imported from session metadata.
     cowork_builder: str = ""
     external_pi: bool = False
@@ -138,6 +146,7 @@ class SessionState:
     stop_state: str = ""
     stop_detail: str = ""
     stop_token: str = ""
+    terminal_completion: int = 0
     stop_requested_at: float = 0.0
     prompt_after_stop: tuple[str, bool] | tuple[str, bool, dict] | None = None
     pending_prompts: list = field(default_factory=list)

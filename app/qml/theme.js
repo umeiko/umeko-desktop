@@ -42,6 +42,14 @@ const bases = {
         tintBlue: "#50668A", tintSage: "#446F5B", tintViolet: "#6D598B"
     }
 }
+// Theme files use opaque #RRGGBB. Preserve the requested pair when readable.
+function luminance(hex) {
+    function channel(offset) {
+        const value = parseInt(hex.slice(offset, offset + 2), 16) / 255
+        return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4)
+    }
+    return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+}
 function palette(base, colors, variants, activeVariant) {
     let effectiveBase = base
     let variantColors = null
@@ -53,5 +61,9 @@ function palette(base, colors, variants, activeVariant) {
     const merged = Object.assign({}, bases[effectiveBase] || bases.white, overrides)
     if (!overrides.iconMuted && overrides.muted) merged.iconMuted = overrides.muted
     if (!overrides.info) merged.info = merged.accent
+    const bg = luminance(merged.selectionBg) + 0.05
+    const fg = luminance(merged.selectionText) + 0.05
+    if (Math.max(bg, fg) / Math.min(bg, fg) < 4.5)
+        merged.selectionText = 1.05 / bg >= bg / 0.05 ? "#ffffff" : "#000000"
     return merged
 }

@@ -12,6 +12,7 @@ import sys
 import time
 import uuid
 
+from .pi_sessions import is_stopping
 from PySide6.QtCore import QObject, QTimer, QTextBoundaryFinder, Qt, Signal
 
 from .model_groups import GROUP_PROVIDER, model_choices
@@ -403,12 +404,14 @@ class PetAssistant(QObject):
             },
             'gate': {'tier': 'speak'},
         }
-        delivered = bool(self.m.global_agents.deliver_pet_soul_trigger(payload))
-        if delivered and mark_day:
-            today = (now or datetime.now()).strftime('%Y-%m-%d')
+        today = (now or datetime.now()).strftime('%Y-%m-%d')
+
+        def delivered():
             self.time_hooks.mark_triggered(hook_row['id'], today)
             self.pet.soulChanged.emit()
-        return delivered
+
+        return bool(self.m.global_agents.deliver_pet_soul_trigger(
+            payload, on_delivered=delivered if mark_day else None))
 
     def test_time_hook(self, hook_id):
         hook_row = self.time_hooks.get(hook_id)
@@ -585,9 +588,11 @@ class PetAssistant(QObject):
 
         # 2. Built-in and user-defined Chat Time Hooks (only fire while the user is actually present)
         if self.soul_hooks_enabled and not dnd and user_active:
-            due = self.time_hooks.due_hook(current, kind='chat_prompt')
+            due = self.time_hooks.due_hook(current, kind='chat_prompt',
+                                           exclude=self.m.global_agents.pending_time_hooks())
             if due:
                 if self._deliver_time_hook(due, mark_day=True, now=current):
+                    self.time_hooks.record_chat_attempt(due['id'], current)
                     return
 
         # 3. Rust internal time tick (long work streak / late-night work / AFK return)
@@ -670,7 +675,7 @@ class PetAssistant(QObject):
         try:
             record=bus.ensure(target)
             if not self.owns(record) or getattr(self.pet.b,'kernelBusy',False):return
-            if record.busy and not (record.process and record.ready):return
+            if is_stopping(record) or record.busy and not (record.process and record.ready):return
             if not record.busy and bus.running_count() >= 4:return
             ids=[row['id'] for row in selected]
             notification={'id':uuid.UUID(ids[0]).hex,'requestId':'','widgetId':'desktop-pet','name':'提醒事项',
@@ -692,6 +697,8 @@ class PetAssistant(QObject):
             if event.get('status')=='delivered':
                 try:self.pet.reminders.acknowledge_notifications(flight['ids'])
                 except (ValueError,OSError) as error:self.error=str(error)
+                self.reminder_flight=None
+            elif event.get('status')=='cancelled':
                 self.reminder_flight=None
             elif event.get('status')=='failed':
                 self.error=str(event.get('error','Reminder delivery failed'))[:1000]

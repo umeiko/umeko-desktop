@@ -11,6 +11,7 @@ import re
 import stat
 from pathlib import Path
 from uuid import UUID
+from .text_limits import clip_text, display_text
 from .chatbox import result_media
 from . import remote_paths
 
@@ -92,6 +93,58 @@ def _local_tool_path(raw, cwd, cache):
     return resolved
 
 
+_CSP_ORIGIN = re.compile(r'(?:https?|wss?)://(?:\*\.)?[\w.-]+(?::\d+)?/?', re.ASCII | re.I)
+
+
+def _desktop_json(value, depth=0):
+    if depth > 24:
+        raise ValueError('MCP nesting limit')
+    if isinstance(value, str):
+        return display_text(value)
+    if isinstance(value, int) and abs(value) >= 2**53:
+        return str(value)
+    if isinstance(value, list):
+        return [_desktop_json(v, depth + 1) for v in value]
+    if isinstance(value, dict):
+        return {display_text(k): _desktop_json(v, depth + 1) for k, v in value.items()}
+    return value
+
+
+def desktop_mcp(metadata):
+    """Project legacy JSONL and live results through the same UI allowlist."""
+    if not isinstance(metadata, dict):
+        return {}
+    result = {}
+    meta = metadata.get('_meta')
+    ui = meta.get('ui') if isinstance(meta, dict) else None
+    if isinstance(ui, dict):
+        safe = {}
+        uri = ui.get('resourceUri')
+        if (isinstance(uri, str) and re.fullmatch(r'ui://[^\s@/?#]+(?:/[^\s?#]*)?', uri)
+                and display_text(uri) == uri):
+            safe['resourceUri'] = uri
+        visibility = ui.get('visibility')
+        if isinstance(visibility, list) and len(visibility) <= 2 and all(v in ('model', 'app') for v in visibility):
+            safe['visibility'] = visibility
+        if isinstance(ui.get('prefersBorder'), bool):
+            safe['prefersBorder'] = ui['prefersBorder']
+        if isinstance(ui.get('csp'), dict):
+            for key in ('connectDomains', 'resourceDomains', 'frameDomains', 'baseUriDomains'):
+                origins = ui['csp'].get(key)
+                if isinstance(origins, list) and all(isinstance(v, str) and _CSP_ORIGIN.fullmatch(v) for v in origins):
+                    safe.setdefault('csp', {})[key] = origins
+        if safe and len(json.dumps(safe, ensure_ascii=False, separators=(',', ':')).encode()) <= 8192:
+            result['_meta'] = {'ui': safe}
+    if 'structuredContent' in metadata:
+        try:
+            data = _desktop_json(metadata['structuredContent'])
+            if len(json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()) <= 65536:
+                result['structuredContent'] = data
+        except ValueError:
+            pass
+    return result
+
+
 def tool_view(tool_id, name, arguments, cwd, result=None, *, _path_cache=None):
     arguments = arguments if isinstance(arguments, dict) else {}
     result = result if isinstance(result, dict) else None
@@ -114,7 +167,10 @@ def tool_view(tool_id, name, arguments, cwd, result=None, *, _path_cache=None):
         path = _local_tool_path(path, cwd, _path_cache)
     row = {"id": tool_id, "name": name, "arguments": arguments, "path": path, **location,
         "state": "running" if result is None else "error" if result.get("isError") else "done",
-        "result": content_text(result.get("content", []))[:8192] if result else ""}
+        "result": clip_text(content_text(result.get("content", [])), 8192) if result else ""}
+    if isinstance(name, str) and name.startswith('mcp__') and isinstance(details, dict) and isinstance(details.get('umekoMcp'), dict):
+        if mcp := desktop_mcp(details['umekoMcp']):
+            row['mcp'] = mcp
     media = result_media(name, result)
     if media: row["media"] = media
     if name == 'apply_patch' and row['state'] == 'done' and isinstance(details, dict):
@@ -159,7 +215,7 @@ def automatic_vision_view(entry):
     arguments = {**tool.get('arguments', {}), 'model':target.get('modelName') or target.get('model') or tool.get('arguments', {}).get('model'),
                  'provider':target.get('providerName') or target.get('providerId') or tool.get('arguments', {}).get('provider')}
     return {'role':'assistant', 'text':'', 'entryId':entry.get('id'), 'timestamp':data.get('startedAt') or entry.get('timestamp'),
-            'tools':[{**tool, 'arguments':arguments, 'path':'', 'result':str(tool.get('result', ''))[:8192]}]}
+            'tools':[{**tool, 'arguments':arguments, 'path':'', 'result':clip_text(str(tool.get('result', '')), 8192)}]}
 
 
 def widget_message_view(entry):
@@ -182,17 +238,17 @@ def widget_message_view(entry):
         return None
     reply = not group and data.get('status') in ('running', 'completed', 'failed', 'cancelled', 'interrupted', 'paused')
     sender = data.get('senderId') or (group and data.get('author')) or data.get('target' if reply else 'source')
-    identifier = sender[:128] if isinstance(sender, str) and sender != 'user' else ''
+    identifier = clip_text(sender, 128) if isinstance(sender, str) and sender != 'user' else ''
     name = data.get('sender')
     if agent_message and not group and not name:
         # Older agent deliveries stored the sender only in the Widget preamble.
         name = data.get('senderName')
         if not name and not reply and identifier.startswith('agent:') and isinstance(entry.get('content'), str):
-            header = entry['content'][:1024].partition('\nStructured data:')[0]
+            header = clip_text(entry['content'], 1024).partition('\nStructured data:')[0]
             if legacy := re.search(r'\nIncoming message from ([^\r\n]{1,60})\. Read data\.task\.', header):
                 name = legacy[1]
     origin = {'kind': 'group' if group else 'agent' if identifier.startswith('agent:') else 'session',
-              'id': identifier, 'name': name[:128] if isinstance(name, str) else ''}
+              'id': identifier, 'name': clip_text(name, 128) if isinstance(name, str) else ''}
     body = data.get('text' if group or widget == 'session-message' else 'result' if reply else 'task')
     parts = [body] if isinstance(body, str) and body else []
     if group and isinstance(data.get('files'), list):
@@ -202,9 +258,9 @@ def widget_message_view(entry):
 
 
 def background_job_view(entry):
-    if entry.get('type') != 'custom_message' or entry.get('customType') != 'umeko-background-job-result':
+    if entry.get('type') not in ('custom', 'custom_message') or entry.get('customType') != 'umeko-background-job-result':
         return None
-    details = entry.get('details')
+    details = entry.get('data' if entry['type'] == 'custom' else 'details')
     if not isinstance(details, dict) or details.get('version') != 1 or not isinstance(details.get('jobs'), list):
         return None
     jobs = [job for job in details['jobs'] if isinstance(job, dict) and isinstance(job.get('id'), str)
@@ -529,7 +585,7 @@ def present(entries, cwd, active_compactions=(), *, _path_cache=None):
         wake = widget_message_view(entry)
         if wake:
             messages.append(wake)
-            tree.append({'id': entry['id'], 'role': 'user', 'text': wake['text'][:80]})
+            tree.append({'id': entry['id'], 'role': 'user', 'text': clip_text(wake['text'], 80)})
             continue
         operation = automatic_vision_view(entry) or background_job_view(entry)
         if operation:
@@ -582,13 +638,13 @@ def present(entries, cwd, active_compactions=(), *, _path_cache=None):
             output = raw_out if isinstance(raw_out, str) else str(raw_out or "")
             identifier = entry["id"]
             status = "interrupted" if message.get("cancelled") else "done" if message.get("exitCode") == 0 else "error"
-            tree.append({"id": identifier, "role": role, "text": command[:80]})
+            tree.append({"id": identifier, "role": role, "text": clip_text(command, 80)})
             messages.append({"role": "assistant", "text": "", "entryId": identifier,
                              "timestamp": message.get("timestamp") or entry.get("timestamp"),
                              "tools": [{"id": identifier, "name": "bash", "arguments": {"command": command},
-                                        "path": "", "state": status, "result": output[:8192]}]})
+                                        "path": "", "state": status, "result": clip_text(output, 8192)}]})
             continue
-        tree.append({"id": entry["id"], "role": role, "text": text[:80]})
+        tree.append({"id": entry["id"], "role": role, "text": clip_text(text, 80)})
         calls = [
             block for block in content
             if isinstance(block, dict) and block.get("type") == "toolCall"
@@ -619,7 +675,7 @@ def present(entries, cwd, active_compactions=(), *, _path_cache=None):
                         args = tool["arguments"]
                         tool["subagent"] = {"id": child_id, "resumeCall": True,
                             "type": args.get("subagent_type") or "general-purpose",
-                            "task": str(args.get("prompt") or "")[:2000],
+                            "task": clip_text(str(args.get("prompt") or ""), 2000),
                             "status": {"done": "completed", "error": "error"}.get(tool["state"], "stopped")}
                     row["tools"].append(tool)
                     row["tools"].extend({"id":item["toolCallId"], "name":"submit_to_chatbox", "arguments":{}, "path":"", "state":"done", "result":"已提交到聊天框", "media":item["items"][:12]} for item in deliveries if item["toolCallId"].startswith(call["id"] + "/"))

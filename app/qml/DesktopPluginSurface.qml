@@ -346,6 +346,7 @@ FocusScope {
                 clip: true
                 contentWidth: availableWidth
                 TextEdit {
+                    selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText
                     id: errorDetailText; objectName: "desktopPluginErrorMessage"
                     width: parent.width
                     text: root.effectiveError

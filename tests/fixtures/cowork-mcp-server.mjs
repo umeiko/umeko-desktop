@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline';
+import { readFile } from 'node:fs/promises';
 
 const tools = ['parent-note', 'child-note'].map(name => ({
   name, description: 'Return a fixture note', inputSchema: {type: 'object'},
@@ -14,7 +15,9 @@ for await (const line of requests) {
   } else if (request.method === 'tools/list') {
     result = {tools};
   } else if (request.method === 'tools/call') {
-    result = {content: [{type: 'text', text: 'MCP note: ' + request.params.name}]};
+    const text = process.argv[2] ? await readFile(process.argv[2], 'utf8') : 'MCP note: ' + request.params.name;
+    result = {content: [{type: 'text', text}]};
+    if (process.argv[3]) result.structuredContent = JSON.parse(await readFile(process.argv[3], 'utf8'));
   }
   process.stdout.write(JSON.stringify({jsonrpc: '2.0', id: request.id, result}) + '\n');
 }

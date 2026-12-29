@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, QUrl
 from .chat_state import ScopeKey
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER, composer_selection, model_choices, select_route
-from .pi_sessions import SessionState
+from .pi_sessions import SessionState, is_stopping
 from .chat_model import ChatModel
 from .conversation_state import ConversationState
 from .message_attachments import attachment_prompt
@@ -40,6 +40,9 @@ class GlobalAgents(QObject):
         self.registry = self.root/'state.json'
         self.agents, self.requests, self.records, self.outbox = {}, {}, {}, {}
         self.member_sessions = {}
+        self.after_stop = {}
+        self.pending_hooks = {}
+        self.group_deliveries = {}
         self.worktrees = GitWorktrees(self.root / 'worktrees')
         self.worktree_inspections = {}
         self.merging = set()
@@ -152,6 +155,8 @@ class GlobalAgents(QObject):
     def start(self): self.active = True; self.timer.start(); self.changed(persist=False)
     def stop(self):
         self._cancel_checkin_release(self._checkin_record)
+        self.after_stop.clear()
+        self.pending_hooks.clear()
         self.active = False; self.timer.stop()
         self.im_channel.stop()
         for identifier in list(self.records): self.halt(identifier)
@@ -693,7 +698,7 @@ class GlobalAgents(QObject):
         pet = self.m._pet
         if not self.active or not pet.assistant.enabled or getattr(self.b, 'kernelBusy', False): return False
         record = self.ensure(self.pet_assistant_id)
-        if not pet.assistant.owns(record) or record.busy or self.running_count() >= 4: return False
+        if not pet.assistant.owns(record) or record.busy or is_stopping(record) or self.running_count() >= 4: return False
         models = {row['id'] for row in self.b.gateway.models(include_hidden=True)}
         if record.model not in models:
             selected = self.b.store.data.get('selectedModel','')
@@ -706,12 +711,39 @@ class GlobalAgents(QObject):
         extra = {'petSoulPrompt': pet.assistant.soul_prompt_for(record)} if pet.assistant.soul_enabled else {}
         return bool(self.b._command_pi('widget-notify', record=record, notification=notification, **extra))
 
-    def deliver_pet_soul_trigger(self, hook):
+    def _expire_hooks(self, record=None):
+        now = time.monotonic()
+        for key, (_, _, deadline) in list(self.pending_hooks.items()):
+            if now >= deadline or (record and key[0] == record.key):
+                self.pending_hooks.pop(key)
+
+    def pending_time_hooks(self):
+        self._expire_hooks()
+        identifier = self.pet_assistant_id
+        record = self.records.get(identifier)
+        hooks = [hook for (key, _), (hook, _, _) in self.pending_hooks.items()
+                 if record and key == record.key]
+        hooks.extend(item['hook'] for item in self.after_stop.get(identifier, ()) if 'hook' in item)
+        return {hook['candidate']['kind'].removeprefix('time_hook:') for hook in hooks
+                if hook.get('candidate', {}).get('kind', '').startswith('time_hook:')}
+
+    def deliver_pet_soul_trigger(self, hook, *, on_delivered=None):
         pet = self.m._pet
         if not self.active or not pet.assistant.enabled or not pet.assistant.soul_enabled or getattr(self.b, 'kernelBusy', False):
             return False
         record = self.ensure(self.pet_assistant_id)
-        if not pet.assistant.owns(record) or record.busy or self.running_count() >= 4:
+        if not pet.assistant.owns(record):
+            return False
+        self._expire_hooks()
+        if on_delivered and any(key == record.key and pending == hook
+                             for (key, _), (pending, _, _) in self.pending_hooks.items()):
+            return True
+        if is_stopping(record):
+            queue = self.after_stop.setdefault(record.global_agent, [])
+            if not any(item.get('hook') == hook for item in queue):
+                queue.append({'hook': hook, 'on_delivered': on_delivered})
+            return True
+        if record.busy or self.running_count() >= 4:
             return False
         models = {row['id'] for row in self.b.gateway.models(include_hidden=True)}
         if record.model not in models:
@@ -752,6 +784,8 @@ class GlobalAgents(QObject):
         ))
         # A scheduled wake may borrow a live conversation. Only claim a Pi
         # started for the check-in itself, including a deferred cold start.
+        if accepted and on_delivered:
+            self.pending_hooks[record.key, notification['id']] = (hook, on_delivered, time.monotonic() + 60)
         if accepted and cold:
             self._checkin_record = record
         return accepted
@@ -1016,6 +1050,9 @@ class GlobalAgents(QObject):
             pet_helper = getattr(getattr(self.m, '_pet', None), 'assistant', None)
             if pet_helper and identifier == self.pet_assistant_id and pet_helper.soul_enabled:
                 pet_helper.on_user_message(text)
+            if is_stopping(record) or identifier in self.after_stop:
+                self.after_stop.setdefault(identifier, []).append(dict(text=text, images=images, from_pet=input_from_pet))
+                return {'status': 'queued'}
             if record.agent_task_id and not record.busy: raise ValueError('任务结果正在处理，请等待完成')
             if not record.busy and self.running_count() >= 4: raise ValueError('最多同时运行 4 个全局智能体')
             if record.busy:
@@ -1081,13 +1118,19 @@ class GlobalAgents(QObject):
         self.changed()
 
     def retire_turn(self, record):
+        self._expire_hooks(record)
         record.cancelled = True
         self.b._pool.write(record, {'type': 'abort'})
         self.b._pool.retire(record)
         record.phase, record.tool_status, record.queue, record.approval = 'idle', '', [], {}
+        # Retirement is synchronous and no further done event is expected.
+        record.stop_token = ''
+        record.stop_state = 'stopped'
+        record.stop_requested_at = 0.0
         self.im_channel.interrupted(record)
 
     def halt(self, identifier):
+        self.after_stop.pop(identifier, None)
         self.pending_models.pop(identifier, None)
         self.resume_members.discard(identifier)
         row = self.agents.get(identifier)
@@ -1494,6 +1537,8 @@ class GlobalAgents(QObject):
         order=max([v.get('queueOrder',v['created']) for v in self.outbox.values()]+[v.get('queueOrder',v['created']) for v in self.requests.values()]+[time.time()])+1
         self.outbox[identifier]={'sourceTitle':sender,'queueOrder':order,'id':identifier,'target':target,'requestId':row['id'],'message':message[:8000],'wake':wake,'sent':0,'created':time.time(),'data':{'requestId':row['id'],'source':row['source'],'target':row['target'],'status':row['status'],'task':row['text'],'result':row.get('result','')}}
         self.outbox[identifier]['data'].update(sender=sender, senderId=row['source'] if target == row['target'] else row['target'])
+        if target != row['target']:
+            row['replyDelivery'] = 'queued'
         if target == row['target'] and row.get('timerRunId'):
             self.outbox[identifier]['data']['timerRunId'] = row['timerRunId']
         if row.get('access'):
@@ -1520,9 +1565,64 @@ class GlobalAgents(QObject):
             'message': context['instruction'], 'data': data, 'groupChat': context,
         }
 
+        self.group_deliveries[identifier] = dict(source=message['author'], target=target,
+                                                  sequence=message['id'], status='queued')
+        if len(self.group_deliveries) > 512:
+            self.group_deliveries.pop(next(iter(self.group_deliveries)))
+
+    def _delivery_result(self, item, status, error=''):
+        self.outbox.pop(item['id'], None)
+        row = self.requests.get(item['requestId'])
+        if item.get('groupChat') is not None:
+            receipt = self.group_deliveries.setdefault(item['id'], {})
+            receipt.update(status=status, error=error)
+            label = f"群聊消息 #{item['data']['sequence']} → {item['data']['recipient']}"
+        elif row and item['target'] != row['target']:
+            row['replyDelivery'] = status
+            if status != 'delivered':
+                row.update(status='failed', deliveryError=error)
+                self.im_channel.discard_result(row['id'])
+            label = f"代理回复 {row['id']}"
+        else:
+            if row and row['status'] not in TERMINAL:
+                if status == 'delivered':
+                    row['status'] = 'running'
+                    self.changed()
+                else:
+                    self.finish(row, 'failed', error)
+            return
+        if status != 'delivered':
+            self.error = f"{label} 未送达：{error}"
+            if getattr(self.b, 'toast', None):
+                self.b.toast.emit(self.error)
+        self.changed()
+
     def tick(self):
         if not self.active: return
         self.im_channel.expire()
+        for identifier, queue in list(self.after_stop.items()):
+            if identifier not in self.agents:
+                self.after_stop.pop(identifier)
+                continue
+            record = self.member_sessions.get(identifier) or self.records.get(identifier)
+            if record is None:
+                self.after_stop.pop(identifier)
+                continue
+            if (getattr(self.b, 'kernelBusy', False) or self.im_channel.owns(record)
+                    or record.busy or is_stopping(record) or record.agent_task_id or record.approval
+                    or self.running_count() >= 4 or self.agents[identifier].get('quotaPaused')):
+                continue
+            try:
+                if 'hook' in queue[0]:
+                    if identifier == self.pet_assistant_id:
+                        self.deliver_pet_soul_trigger(queue[0]['hook'], on_delivered=queue[0].get('on_delivered'))
+                else:
+                    self.start_direct_turn(record, **queue[0])
+            except (ValueError, OSError) as error:
+                self.b.toast.emit(str(error))
+            queue.pop(0)
+            if not queue:
+                self.after_stop.pop(identifier, None)
         now=time.time()
         for identifier in list(self.resume_members):
             self.resume_member(identifier)
@@ -1536,12 +1636,12 @@ class GlobalAgents(QObject):
             if identifier not in self.outbox:continue
             if item['sent']:
                 if now-item['sent']>60:
-                    self.outbox.pop(identifier,None)
-                    row=self.requests.get(item['requestId'])
-                    if row and row['status'] not in TERMINAL and item['target']==row['target']: self.finish(row,'failed','投递回执超时；请先检查目标上下文再重试。')
+                    self._delivery_result(item, 'failed', '投递回执超时；请先检查目标上下文再重试。')
                 continue
             try:
                 record=self.record(item['target'])
+                if is_stopping(record):
+                    continue
                 continuation = self.im_channel.continuation(record, item)
                 if self.im_channel.owns(record) and not continuation:
                     continue
@@ -1574,17 +1674,17 @@ class GlobalAgents(QObject):
                 if task:row.update(status='sending',started=time.time());self.changed()
                 notification={k:item[k] for k in ('id','requestId','message','wake','data')}
                 notification.update(widgetId='global-agents',name='全局智能体')
+                item['sessionKey'] = record.key
                 if continuation:
                     self.im_channel.resume_result(continuation, notification)
                     item['sent'] = now
-                elif record.busy or not item['wake'] and record.process:
+                elif record.busy or not item['wake'] and record.process and not record.cancelled:
                     self.b._pool.write(record,{'type':'widget-notify','notification':notification}); item['sent']=now
                 elif self.b._command_pi('widget-notify',record,notification=notification): item['sent']=now
                 else: raise ValueError('目标内核或模型不可用')
             except (ValueError,OSError) as error:
-                self.outbox.pop(identifier,None); row=self.requests.get(item['requestId'])
-                if row and row['status'] not in TERMINAL: self.finish(row,'failed',str(error))
-                elif row: self.im_channel.discard_result(row['id'])
+                self._delivery_result(item, 'failed', str(error))
+
     def observe(self, record, event):
         if record is self._checkin_record:
             if event.get('type') == 'exit':
@@ -1617,6 +1717,7 @@ class GlobalAgents(QObject):
         kind=event.get('type')
         if kind in ('done', 'exit'):
             self.group_chat.active.pop(record.key, None)
+            self._expire_hooks(record)
         member = self.agents.get(record.global_agent)
         if member and kind=='message' and event.get('quotaExhausted') and event.get('model', record.model) != GROUP_MODEL:
             self.pause_member(record)
@@ -1632,19 +1733,31 @@ class GlobalAgents(QObject):
         if (kind=='exit' or kind=='done' and (record.failed or record.cancelled)) and not (member and member.get('quotaPaused')):
             identity=self.identifier(record)
             for row in list(self.requests.values()):
+                if record.cancelled and row['status'] == 'queued':
+                    continue  # The stopped turn never owned this request.
                 if row['target']==identity and row['status'] not in TERMINAL and row['status'] != 'merging' and (not row.get('access') or record.agent_task_id==row['id']):
                     self.finish(row,'cancelled' if record.cancelled else 'failed','目标代理已停止或执行失败，请检查其上下文。')
         if kind=='widget_delivery':
+            status=event.get('status')
+            if status in ('delivered', 'failed', 'cancelled'):
+                self._expire_hooks()
+                pending = self.pending_hooks.pop((record.key, event.get('id')), None)
+                if pending and status == 'delivered':
+                    pending[1]()
             item=self.outbox.get(event.get('id'))
-            if not item: return
-            row=self.requests.get(item['requestId']); status=event.get('status')
+            if not item or item['target'] != self.identifier(record):
+                return
+            if 'sessionKey' in item:
+                if item['sessionKey'] != record.key:
+                    return
+            elif (item.get('groupChat') is None or status != 'delivered'
+                  or (self.member_sessions.get(record.global_agent) or self.records.get(record.global_agent)) is not record):
+                return
             if status == 'delivered' and item.get('groupChat') is not None:
                 self.group_chat.delivered(record, item)
-            if status in ('delivered','failed') or (status == 'cancelled' and 'groupChat' in item):
-                self.outbox.pop(item['id'],None)
-                if row and row['status'] not in TERMINAL and item['target']==row['target']:
-                    if status=='delivered': row['status']='running'; self.changed()
-                    else: self.finish(row,'failed',event.get('error') or '目标未能接收消息')
+            if status in ('delivered','failed','cancelled'):
+                error = event.get('error') or ('投递已取消' if status == 'cancelled' else '目标未能接收消息')
+                self._delivery_result(item, status, '' if status == 'delivered' else error)
         if getattr(record, 'global_agent', '') == self.selected_conversation and self.selected_conversation:
             if not self.chat_refresh.isActive(): self.chat_refresh.start()
             if kind in ('state','done') and record.file:

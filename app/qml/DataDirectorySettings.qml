@@ -56,6 +56,7 @@ SectionCard {
             }
         }
         TextEdit {
+            selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText
             objectName: card.quickAccess ? "appearanceDataDirectoryPath" : "desktopDataDirectoryPath"
             Layout.fillWidth: true
             text: card.location.directory

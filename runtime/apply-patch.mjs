@@ -234,7 +234,8 @@ export function createApplyPatchExtension(isEnabled) {
       name: APPLY_PATCH, label: 'Apply patch', exposure: 'model-only', defaultActive: false,
       executionMode: 'sequential', annotations: {readOnlyHint: false, destructiveHint: true},
       promptSnippet: 'Apply a single patch to add, update, move or delete files.',
-      promptGuidelines: ['Use apply_patch for coordinated edits across files, and for file moves or deletions.'],
+      promptGuidelines: ['Use apply_patch for coordinated edits across files, and for file moves or deletions.',
+        'Prefer apply_patch for multi-file changes, moves and deletions.'],
       description: `Apply one patch to add, update, move or delete one or more files. Send the raw patch text in the patch string.
 Start with *** Begin Patch and end with *** End Patch. Each file starts with *** Add File: path, *** Delete File: path, or *** Update File: path.
 Prefix each added line with +. In an update optionally put *** Move to: path immediately below the file header. Start a chunk with @@ or @@ followed by a complete existing line to start matching after that line. Follow with lines prefixed by a space for unchanged context, - for removals, or + for additions. Use more context or an @@ anchor for repeated lines. *** End of File limits matching to the file's end. Use workspace-relative paths when possible. If any file fails, the patch is rolled back.`,

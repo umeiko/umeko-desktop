@@ -419,22 +419,29 @@ Item {
                         navHighlight.snap()
                     }
                 }
+                HoverHandler { id: navHover; parent: settingsNavScroll; blocking: false }
                 Flickable {
                     id: settingsNavScroll
                     objectName: "settingsNavScroll"
                     anchors.fill: parent
-                    anchors.bottomMargin: root.showUmekoButton ? returnButton.height + Theme.control(16) : 0
+                    // Keep the thumb in the gap between the labels and the vertical divider.
+                    anchors.rightMargin: -12
+                    anchors.bottomMargin: root.showUmekoButton ? returnButton.height + Theme.control(8) + 1 : 0
                     onHeightChanged: if (root.visible) Qt.callLater(settingsNav.syncTarget)
                     contentWidth: width
                     contentHeight: navColumn.implicitHeight + 12
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: SidebarScrollBar {
+                        objectName: "settingsNavScrollBar"
+                        reveal: navHover.hovered || settingsNavScroll.moving
+                    }
                     PidHighlight {
                         id: navHighlight
                         vertical: true
                         targetX: 0
                         targetY: settingsNav.selectedButton ? settingsNav.selectedButton.y : 0
-                        targetWidth: settingsNavScroll.width
+                        targetWidth: settingsNav.width
                         targetHeight: settingsNav.selectedButton ? settingsNav.selectedButton.height : 36
                         onTargetYChanged: {
                             if (settingsNav.pendingSnap && targetY >= 0 && settingsNav.selectedButton) {
@@ -446,7 +453,7 @@ Item {
                     Column {
                         id: navColumn
                         z: 1
-                        width: settingsNavScroll.width
+                        width: settingsNav.width
                         spacing: 3
                         Repeater {
                             id: navItems
@@ -548,6 +555,7 @@ Item {
                     visible: returnButton.visible
                     anchors { left: parent.left; right: parent.right; bottom: returnButton.top; bottomMargin: Theme.control(8) }
                     height: 1; color: Theme.line
+                    SidebarScrollShadow { objectName: "settingsNavMoreBelow"; list: settingsNavScroll }
                 }
                 ActionButton {
                     id: returnButton

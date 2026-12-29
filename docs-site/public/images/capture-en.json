@@ -1,97 +1,151 @@
 {
-  "sourceCommit": "f286d443f73fd15009ed4b2c8dbb96779d3937ec",
-  "applicationVersion": "0.6.3",
+  "sourceCommit": "1d68505d9bec7b18c3d34ba826f0dd5902fe593f",
+  "applicationVersion": "0.10.1",
   "edition": "Python / Qt",
   "language": "en",
   "theme": "docs-white",
-  "capturedAt": "2026-11-01T17:54:46.072162+00:00",
+  "capturedAt": "2026-12-29T11:15:37.875833+00:00",
   "viewport": [
     1440,
     960
   ],
-  "data": "Disposable synthetic project, provider without keys, local Skills and subagent display events. No model requests.",
+  "data": "Disposable synthetic project, provider without keys, sample Skills, tabs, database catalog and subagent events. No model requests.",
   "captures": [
     {
       "file": "chat-en.png",
-      "sha256": "3f7b3e18fb0bf21516b8383bcb4cbd036b58e2019b31e2d434a24bb522051d18"
+      "sha256": "14181b8c1b40b13d8698a25f832b68e0167f0697d3b10145cdd6dbe2a1ca0052"
     },
     {
       "file": "process-en.png",
-      "sha256": "9117c2ea4a298e5f0a5048a00df83250b050d09548444311587bf73b00185977"
+      "sha256": "3608b20ff98f307033d8bc485d2a6a228bd74fd85622c0592a63fc89fd12cd34"
     },
     {
       "file": "artifact-rendered-en.png",
-      "sha256": "4fb3fa4c9e52f3dd2bdd4567ec59b94c625e56878b087039629db946b5e1265f"
+      "sha256": "51e50242c5b43baedf9d19a49589919e7b07f41c9b62134b6dd29e45037451cb"
     },
     {
       "file": "artifact-source-en.png",
-      "sha256": "cc8ab2001a823b9661cb25820179b1e071eefa3928bf95721267ee086c0b3d70"
+      "sha256": "fd1b3aa8a55abf6760f84267fe6ffa5b11ccb07ca015e3910d13f971882d630e"
     },
     {
       "file": "subagents-en.png",
-      "sha256": "8e69ab999b476a46684e24a1a7e6a47b2d9199d04c8367789048aecebe9556e5"
+      "sha256": "5c30adc2c1dd6884d2f687591bcee5c6c7705de0280a2567cf7d3d5f4eceeaef"
     },
     {
       "file": "skills-en.png",
-      "sha256": "3482af3ca0ad4b8b89f8e3f723be96273de9d60395a6f0708e9f40ad32d97568"
+      "sha256": "b973c16cce3f2bb77a51eb596846c66a8da46fe4ed7036091f5edf163a3a8640"
     },
     {
       "file": "skill-menu-en.png",
-      "sha256": "fc8f5c748ffbac24f61aefd681e976f63554514518c59d545c494c4bd2370444"
+      "sha256": "d56919fa6e8f65362740dc706aa42e0e5fa37558cda1ad7904e9813791ccd6ad"
     },
     {
       "file": "providers-en.png",
-      "sha256": "b8a0c296d1f407d65cd38353de3a7dbbcd2fcb24d01b942d3b99dc89284816e9"
+      "sha256": "548f2df022d88e14f174a3d200f504f6145ac315c3356c4e549afc94841abc72"
     },
     {
       "file": "provider-choices-en.png",
-      "sha256": "ae16eb272d8b2e6ab6636cdd1cf2b0f7fdc5d96ee3cb87891a1938da0c4e21f6"
+      "sha256": "19e5851716c6f69f60e6b72f94e6a6db0c299430ccf01c2b4b8cc0a6e653f983"
     },
     {
       "file": "provider-key-en.png",
-      "sha256": "18d2ac25f3cf82479d136c9f56b832647d14c6b2619f6ba0507473ffc3a945b7"
+      "sha256": "f33bcc9e71f26ea1aea71720d86e80c0e644d4c0f3c7caa49a4944ce993773b9"
     },
     {
       "file": "api-proxy-en.png",
-      "sha256": "f3441facb2cc1649e5cf06768f2c6a13dc33091135fb67cf2c7246eda87ca6cd"
+      "sha256": "22a7a9422d16bd24abd55b6a5354449feb8fa6a03d0204bb46d0e0977db46061"
     },
     {
       "file": "model-mapping-en.png",
-      "sha256": "e03fe55e513a0982a37a448384054cd997434a472290e2b287427ed6361169c5"
+      "sha256": "8c81278ee61007526f1df42eac092c2de541c919ee34eb7ca94b0d6e5c43f08d"
     },
     {
       "file": "appearance-en.png",
-      "sha256": "19418cb5e2e584239a5aa485da2f9b43b3afa5c8df712b530b9b5086e88c2fc2"
+      "sha256": "d311f656153a6c97ceeed79bf63832719a145ed5dc87fb5d61735c6568b5221e"
     },
     {
       "file": "themes-en.png",
-      "sha256": "890bad22fccfd7697287fd58fb998003b7d1bbbd4c62fe13386357e793024511"
+      "sha256": "856b4bc8c1e46f60f14d312d4e8968c0cb90e71f3e5bdc14dcd4892b452c82ac"
     },
     {
       "file": "characters-en.png",
-      "sha256": "cb97e48342ba31605dc114f794cec77497ec32f5497fcd1eb10c1b874c476d59"
+      "sha256": "639661709ac56ad377715ad979a7358c0673b2aec440768728166fad9df8dc78"
     },
     {
       "file": "widgets-en.png",
-      "sha256": "adb2f79c552318e70a1e0bff8a6269163250e62c3f23846606ef742954398891"
+      "sha256": "e259d8b599bba7525af99ed5a902da8ab5d49545b1819100e74d8cd81478855c"
     },
     {
       "file": "mcp-en.png",
-      "sha256": "645fd88d5468a4be9850cd50f441fc8c70d569ae579f07fca6d8db087e61f198"
-    },
-    {
-      "file": "about-en.png",
-      "sha256": "c1a049ead1426e558fe074fc19d9c7bb084008f515cdef0ed8c1fba5b8a2d96b"
+      "sha256": "ae07349c6eef0a7fc6d3bf167c85a49b41b70b4f955aec6e152ffd6bc30fad2f"
     },
     {
       "file": "cli-path-en.png",
-      "sha256": "440413cf00be5fe332327c3b918c596f6b513040ba43deb4c48065d0d75574c5",
-      "sourceCommit": "697f5869fc75b63f31178e3db65b65c081630c59",
-      "applicationVersion": "0.7.15",
-      "buildDirty": true,
-      "capturedAt": "2026-12-04T18:35:52+00:00",
-      "platform": "macOS arm64",
-      "capture": "Cropped from the running packaged Umeko app with an isolated profile"
+      "sha256": "ee086bfcf348cebd90ba3768b178159ad04edd217ffe34c4d70e409d813d1d45"
+    },
+    {
+      "file": "about-en.png",
+      "sha256": "49e911dc4e6703b08d396d10fbbdcb25f58e4754098249ad7d3ad1c385ba8672"
+    },
+    {
+      "file": "browser-en.png",
+      "sha256": "b6fd44818a94ae3523a196932f76c9582cb72120be1f050d47692399462664e0"
+    },
+    {
+      "file": "computer-use-en.png",
+      "sha256": "61fbf4edf3f085acd5e63937fcce6d62bcb0227e6931c5a9bab14bf359c37c03"
+    },
+    {
+      "file": "memory-en.png",
+      "sha256": "eb8f564af4591f6b30ae56eba6edc8f421908274926d78f252af848ab4c3cab4"
+    },
+    {
+      "file": "media-en.png",
+      "sha256": "6ab9507ab5b90ab02aafd05020a1a6b5ec1b06a85c2623456f77c151878fb1ff"
+    },
+    {
+      "file": "remote-en.png",
+      "sha256": "a0775136f0744e7e1e8fe002e1f9665a631c833db0a85b3bce2c1c7a0773cd85"
+    },
+    {
+      "file": "capabilities-en.png",
+      "sha256": "eb2ea6aa61a5db112c0acd5c0cbb83c82dbea8f9b358d3317e5e506c0d27a222"
+    },
+    {
+      "file": "cowork-en.png",
+      "sha256": "4aee5623314fa183a04642ca8d2ca287c2c5e68276794f2399bb7bc6528b4c35"
+    },
+    {
+      "file": "briefing-en.png",
+      "sha256": "e300a437ed8dbd8569edc84c6586901a1b344951eeadab8868ced1418c15b5d7"
+    },
+    {
+      "file": "database-en.png",
+      "sha256": "aa20ef303b77ddfd26a99b1c203703fa3c0ded9451f3011c845b2fb5d31afec2"
+    },
+    {
+      "file": "im-weixin-en.png",
+      "sha256": "4ff15281480911bbad1529226ab7a3cf9bcb3b0f7481fd4d74e44a922dee3549"
+    },
+    {
+      "file": "im-feishu-en.png",
+      "sha256": "3338cf3fc03e3f1fa9ad1914c0c1c3454952447c139f4df8e223c34631cc0ea3"
+    },
+    {
+      "file": "im-qqbot-en.png",
+      "sha256": "f22e6329c97ea5bba6b825c20c92e07e3af59e53e422e151176bb0a655cef6a8"
+    },
+    {
+      "file": "im-custom-en.png",
+      "sha256": "10fb384ed281f6e98806e1228a600c3bf861ea5898fb8236217375728cc1bf59"
+    },
+    {
+      "file": "companion-en.png",
+      "sha256": "c94537870169df44fdb9ae762025f41d962359d1643eec242b99afc1e6d55d0c"
+    },
+    {
+      "file": "skin-store-en.png",
+      "sha256": "184298f405d4694e831b2b606245a3f3d902dbb9b6a1d91bccd2372b6e054c17"
     }
   ]
 }

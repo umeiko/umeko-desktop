@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -714,4 +714,186 @@ test("bridge serializes Turn 2 prompt behind an in-flight idle abort stopWork", 
   assert.equal(run.requests.length, 1, "Prompt after idle abort must reach upstream cleanly");
   assert.deepEqual(run.events.filter(e => e.type === "error"), [], "No busy/overlap error should be emitted");
   assert.ok(run.events.some(e => e.type === "delta" && e.text.includes("ok")));
+});
+
+test("explicit inputs reopen a stopped bridge without reviving the aborted turn", {timeout:90000}, async t => {
+  const run = await startBridge(t);
+  let sequence = 0;
+  const notification = wake => ({id:(++sequence).toString(16).padStart(32,"0"),
+    widgetId:"inbox", message:"incoming", data:{}, wake});
+  for (const type of ["silent", "wake", "follow-up", "steer", "native-steer", "terminal-follow-up", "terminal-steer"]) {
+    const events = run.events;
+    const start = events.length;
+    run.send({type:"prompt", text:"before stop", ...run.basePayload});
+    await run.wait(() => events.slice(start).some(e => e.type === "done"), "initial turn");
+    const stop = events.length;
+    const racing = notification(true);
+    run.bridge.stdin.write([{"type":"abort"}, {type:"widget-notify", notification:racing},
+      {type:"steer",text:"racing"}].map(item => JSON.stringify(item) + "\n").join(""));
+    await run.wait(() => events.slice(stop).some(e => e.type === "queue_rejected"), "active stop rejection");
+    await run.wait(() => events.slice(stop).some(e => e.type === "stop_state" && e.state === "done"), "stop");
+    assert.ok(events.some(e => e.id === racing.id && e.status === "cancelled"));
+    const offset = events.length, count = run.requests.length;
+    const update = notification(type !== "silent");
+    const widget = ["silent","wake"].includes(type);
+    run.send(widget ? {type:"widget-notify", notification:update} : {type, text:"new input"});
+    await run.wait(() => events.slice(offset).some(e => e.type === "queue_rejected" ||
+      (e.id === update.id && e.status === "cancelled") ||
+      (type === "silent" ? e.id === update.id && e.status === "delivered" : e.type === "done")), type);
+    const result = events.slice(offset);
+    assert.deepEqual(result.filter(e => e.type === "queue_rejected" || e.status === "cancelled" || e.type === "error"), []);
+    if (widget) assert.ok(result.some(e => e.id === update.id && e.status === "delivered"));
+    assert.equal(run.requests.length, count + Number(type !== "silent"));
+  }
+});
+
+test("standalone silent notification completes on cold and reused workers without inference", async t => {
+  const run = await startBridge(t);
+  for (const id of ["a".repeat(32), "b".repeat(32)]) {
+    const start = run.events.length;
+    run.send({...run.basePayload, type:"widget-notify", standaloneNotification:true,
+      notification:{id, widgetId:"inbox", message:"record", wake:false, data:{}}});
+    await run.wait(() => run.events.slice(start).some(e => e.type === "done"), "notification done");
+    assert.ok(run.events.some(e => e.id === id && e.status === "delivered"));
+    assert.equal(run.requests.length, 0);
+  }
+});
+
+test("silent first delivery survives shutdown and deduplicates on restart", {timeout:60000}, async t => {
+  const first = await startBridge(t);
+  const notification = {id:"d".repeat(32), widgetId:"inbox", message:"record", data:{}, wake:false};
+  const payload = {type:"widget-notify", standaloneNotification:true, notification};
+  first.send({...first.basePayload, ...payload});
+  await first.wait(() => first.events.some(e => e.status === "delivered"), "silent receipt");
+  first.send({type:"shutdown"});
+  await once(first.bridge, "exit");
+  const sessionDir = first.basePayload.sessionDir;
+  const file = readdirSync(sessionDir).find(name => name.endsWith(".jsonl"));
+  assert.ok(file, "silent delivery must create a transcript");
+  const sessionFile = join(sessionDir, file);
+  const second = await startBridge(t);
+  second.send({...second.basePayload, ...payload, workspace:first.dir, sessionDir, sessionFile});
+  await second.wait(() => second.events.some(e => e.id === notification.id && e.status === "delivered"), "duplicate");
+  assert.equal(first.requests.length + second.requests.length, 0);
+  assert.equal(readFileSync(sessionFile, "utf8").trim().split("\n")
+    .filter(line => JSON.parse(line).details?.widgetEventId === notification.id).length, 1);
+});
+
+test("concurrent cold widget replays wait for large history recovery", {timeout:60000}, async t => {
+  const run = await startBridge(t);
+  const {sessionDir, workspace} = run.basePayload;
+  mkdirSync(sessionDir, {recursive:true});
+  const sessionFile = join(sessionDir, "history.jsonl");
+  const timestamp = new Date().toISOString();
+  const ids = ["a".repeat(32), "b".repeat(32)];
+  const rows = [{type:"session", version:3, id:crypto.randomUUID(), cwd:workspace, timestamp}];
+  for (let i = 1; i < 15000; i++) {
+    rows.push({type:"custom_message", id:String(i), parentId:i === 1 ? null : String(i-1), timestamp,
+      customType:"umeko-widget-update", display:true, content:"previous", details:{widgetEventId:ids[i-1]}});
+  }
+  writeFileSync(sessionFile, rows.map(row => JSON.stringify(row)).join("\n") + '\n{"type":');
+  const order = [...ids, ids[0]];
+  run.bridge.stdin.write(order.map(id => JSON.stringify({...run.basePayload, sessionFile, type:"widget-notify",
+    notification:{id, widgetId:"inbox", message:"repeat", data:{}}})).join("\n") + "\n");
+  await run.wait(() => run.events.some(e => e.type === "done"), "replay completion");
+  assert.deepEqual(run.events.filter(e => e.type === "error"), []);
+  assert.deepEqual(run.events.filter(e => e.status === "delivered").map(e => e.id), order);
+  assert.equal(run.requests.length, 0);
+  const history = readFileSync(sessionFile, "utf8");
+  for (const id of ids) assert.equal(history.split(id).length - 1, 1);
+});
+
+test("persisted cold replays bypass a stalled wake and survive abort", {timeout:60000}, async t => {
+  const run = await startBridge(t, {onRequest: () => {}});
+  const {sessionDir, workspace} = run.basePayload;
+  mkdirSync(sessionDir);
+  const sessionFile = join(sessionDir, "history.jsonl");
+  const timestamp = new Date().toISOString();
+  const [a, b, c] = ["a", "b", "c"].map(x => x.repeat(32));
+  const rows = [{type:"session", version:3, id:crypto.randomUUID(), cwd:workspace, timestamp},
+    ...[a, b].map((id, i) => ({type:"custom_message", id:String(i+1), parentId:i ? "1" : null,
+      timestamp, customType:"umeko-widget-update", display:true, content:"previous", details:{widgetEventId:id}}))];
+  writeFileSync(sessionFile, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+  const payload = id => ({...run.basePayload, sessionFile, type:"widget-notify",
+    notification:{id, widgetId:"inbox", message:"wake", data:{}, wake:true}});
+  run.bridge.stdin.write([a,c,b,a].map(id => JSON.stringify(payload(id))).join("\n") + "\n");
+  await run.wait(() => run.requests.length === 1, "stalled wake");
+  run.send(payload(b));
+  const delivered = () => run.events.filter(e => e.status === "delivered").map(e => e.id);
+  await run.wait(() => delivered().length === 5, "all receipts before abort");
+  assert.deepEqual(delivered().sort(), [a,a,b,b,c]);
+  run.send({type:"abort"});
+  await run.wait(() => run.events.some(e => e.type === "done"), "abort");
+  assert.equal(run.requests.length, 1);
+  assert.ok(!run.events.some(e => [a,b].includes(e.id) && e.status === "cancelled"));
+});
+
+test("abort during initialization cancels the first notification by ID", {timeout:60000}, async t => {
+  const run = await startBridge(t);
+  const id = "f".repeat(32);
+  run.send({...run.basePayload, type:"widget-notify",
+    notification:{id, widgetId:"inbox", message:"wake", data:{}, wake:true}});
+  run.send({type:"abort"});
+  await run.wait(() => run.events.some(e => e.type === "done"), "cold abort");
+  assert.deepEqual(run.events.filter(e => e.type === "widget_delivery" && e.id === id)
+    .map(e => e.status), ["cancelled"]);
+  assert.equal(run.requests.length, 0);
+});
+
+test("unreadable history fails the first and queued notification by ID", {timeout:60000}, async t => {
+  const run = await startBridge(t);
+  const ids = ["d".repeat(32), "e".repeat(32)];
+  run.bridge.stdin.write(ids.map(id => JSON.stringify({...run.basePayload, sessionFile:run.dir,
+    type:"widget-notify", notification:{id, widgetId:"inbox", message:"wake", data:{}, wake:true}})).join("\n") + "\n");
+  await run.wait(() => run.events.some(e => e.type === "done"), "initialization failure");
+  assert.deepEqual(run.events.filter(e => e.type === "widget_delivery" && e.status === "failed")
+    .map(e => e.id).sort(), ids);
+  assert.equal(run.requests.length, 0);
+});
+
+test("cold redelivery acknowledges a persisted widget without another turn", {timeout:60000}, async t => {
+  const first = await startBridge(t);
+  const notification = {id:"c".repeat(32), widgetId:"session-group", message:"hello", data:{groupChat:true}};
+  first.send({...first.basePayload, type:"widget-notify", notification});
+  await first.wait(() => first.events.some(e => e.type === "done"), "original delivery");
+  first.send({type:"shutdown"});
+  await once(first.bridge, "exit");
+  const dir = first.basePayload.sessionDir;
+  const sessionFile = join(dir, readdirSync(dir).find(name => name.endsWith(".jsonl")));
+  const second = await startBridge(t);
+  second.send({...second.basePayload, workspace:first.dir, sessionDir:dir, sessionFile, type:"widget-notify", notification});
+  await second.wait(() => second.events.some(e => e.type === "done"), "replayed delivery");
+  assert.ok(second.events.some(e => e.id === notification.id && e.status === "delivered"));
+  assert.equal(first.requests.length + second.requests.length, 1);
+  const entries = readFileSync(sessionFile, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(entries.filter(e => e.details?.widgetEventId === notification.id).length, 1);
+});
+
+test("a background job from the aborted turn is recorded without waking a reopened session", {timeout:60000}, async t => {
+  const run = await startBridge(t, {onRequest({res}, count) {
+    if (count === 2) return; // Hold the parent open after the job started.
+    const command = 'node -e \'setInterval(()=>{if(require("node:fs").existsSync("release-job")) {console.log("cancelled"+"-output");process.exit(0)}},30)\'';
+    const delta = count === 1 ? {role:"assistant", content:null, tool_calls:[{id:"job", index:0, type:"function",
+      function:{name:"background_job", arguments:JSON.stringify({action:"start", command})}}]} : {role:"assistant",content:"ok"};
+    const chunk = (delta, finish_reason) => "data: " + JSON.stringify({id:"fixture", model:MODEL,
+      object:"chat.completion.chunk", created:1, choices:[{index:0,delta,finish_reason}]}) + "\n\n";
+    res.writeHead(200, {"Content-Type":"text/event-stream"});
+    res.end(chunk(delta, null) + chunk({}, count === 1 ? "tool_calls" : "stop") + "data: [DONE]\n\n");
+  }});
+  run.send({...run.basePayload, agent:{}, type:"prompt", text:"launch job"});
+  await run.wait(() => run.requests.length === 2, "parent waiting");
+  assert.ok(run.events.some(e => e.type === "tool" && e.name === "background_job" && e.state === "done"));
+  run.send({type:"abort"});
+  await run.wait(() => run.events.some(e => e.type === "done" && e.action === "prompt"), "parent stopped");
+  writeFileSync(join(run.dir, "release-job"), "");
+  await run.wait(() => run.events.some(e => e.type === "background_job_receipt"), "job recorded");
+  assert.equal(run.events.some(e => e.type === "done" && e.action === "background-job-results"), false);
+  const start = run.events.length;
+  run.send({type:"prompt", text:"unrelated fresh task", model:MODEL});
+  await run.wait(() => run.events.slice(start).some(e => e.type === "done"), "new turn");
+  const messages = JSON.stringify(run.requests[2].body.messages);
+  assert.match(messages, /unrelated fresh task/);
+  assert.doesNotMatch(messages, /Continue the user's task|Background command results|cancelled-output/);
+  assert.equal(run.events.some(e => e.type === "agent_run"), false);
+  assert.equal(run.requests.length, 3);
 });

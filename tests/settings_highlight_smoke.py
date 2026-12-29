@@ -10,7 +10,7 @@ os.environ.setdefault('UMEKO_LANGUAGE','zh')
 os.environ["UMEKO_DATA_DIR"] = tempfile.mkdtemp(prefix="umeko-pid-tabs-")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
 from app.storage import Store
 from main import create_application
@@ -57,12 +57,33 @@ def target(tab):
 
 
 try:
+    window.resize(1150, 760)
     window.setProperty("page", "settings")
-    QTest.qWait(120)
+    QTest.qWait(420)
     glow = find("settingsTabHighlight")
     assert not glow.property("moving")
     assert abs(glow.width() - find("settingsTab_0").width()) < 0.1
     assert abs(glow.y() - tab_y(find("settingsTab_0"))) < 0.1
+    nav = find("settingsNavScroll")
+    bar = find("settingsNavScrollBar")
+    shadow = find("settingsNavMoreBelow")
+    pinned = find("settingsReturnToUmeko")
+    pinned_y = pinned.y()
+    assert shadow.isVisible() and bar.isVisible() and 0 < bar.property("size") < 1
+    assert bar.x() >= find("settingsTab_0").width()
+    QTest.mouseMove(window, nav.mapToScene(nav.boundingRect().center()).toPoint())
+    QTest.qWait(240)
+    assert bar.opacity() > .95
+    thumb = bar.property("contentItem")
+    assert thumb.width() == 5
+    start = thumb.mapToScene(thumb.boundingRect().center()).toPoint()
+    bottom = bar.mapToScene(QPointF(bar.width() / 2, bar.height() - 1)).toPoint()
+    QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start)
+    QTest.mouseMove(window, bottom, 50)
+    QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, bottom)
+    QTest.qWait(100)
+    assert nav.property("atYEnd") and not shadow.isVisible()
+    assert pinned.y() == pinned_y
     button = find("settingsTab_6")
     dest_y = tab_y(button)
     QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, button.mapToScene(button.boundingRect().center()).toPoint())
@@ -79,6 +100,10 @@ try:
     settle()
     assert abs(glow.y() - tab_y(find("settingsTab_3"))) < 0.12
     assert abs(glow.width() - find("settingsTab_3").width()) < 0.12
+    assert shadow.isVisible() and pinned.y() == pinned_y
+    window.resize(1150, 1200)
+    QTest.qWait(180)
+    assert not bar.isVisible() and not shadow.isVisible()
     # Themes and a smaller window retain target geometry without idle updates.
     for theme in ("yanami","dark","light"):
         backend.setTheme(theme)
@@ -94,7 +119,7 @@ try:
     window.setProperty("page", "settings"); QTest.qWait(30)
     assert not glow.property("moving") and abs(glow.y() - tab_y(find("settingsTab_10"))) < 0.1
     assert not warnings, "\n".join(warnings)
-    print("SETTINGS_PID_OK: native clicks, continuous position/width/velocity, rapid retargeting, overshoot/settling, themes/resize, hidden cancellation, no idle frames")
+    print("SETTINGS_PID_OK: scroll thumb, end shadow, pinned footer, clicks, retargeting, overshoot, themes/resize, hidden cancellation")
 finally:
     backend.close()
     import shiboken6

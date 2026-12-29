@@ -9,12 +9,14 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
+os.environ["UMEKO_LANGUAGE"] = "zh"
 
 from PySide6.QtCore import QEvent, QEventLoop, QMetaObject, QObject, QPointF, QTimer, Qt
 from PySide6.QtGui import QKeyEvent
@@ -209,9 +211,16 @@ def main():
             QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
             assert window.property("page") == "settings" and key_button.property("recordingVoiceShortcut")
             assert backend.desktopSettings["voiceInputShortcut"] == "RightAlt"
+            hint = find(window, "voiceShortcutHint")
+            assert "Ctrl+N" in hint.property("text") and "新建会话" in hint.property("text")
+            QTest.keyClick(window, Qt.Key_A)
+            assert "输入文字" in hint.property("text") and "保留" not in hint.property("text")
+            QTest.keyClick(window, Qt.Key_Shift)
+            assert "搭配" in hint.property("text") and key_button.property("recordingVoiceShortcut")
             QTest.keyClick(window, Qt.Key_M, Qt.ControlModifier | Qt.ShiftModifier)
             until(lambda: backend.desktopSettings["voiceInputShortcut"] == "Ctrl+Shift+M")
             assert not key_button.property("recordingVoiceShortcut")
+            assert not key_button.property("shortcutError")
             assert key_button.property("text") == backend.voiceInput.shortcutLabel
             assert QMetaObject.invokeMethod(key_button, "clicked")
             QTest.keyClick(window, Qt.Key_Escape)
@@ -219,6 +228,22 @@ def main():
             assert backend.desktopSettings["voiceInputShortcut"] == "Ctrl+Shift+M"
             assert QMetaObject.invokeMethod(find(window, "voiceShortcutReset"), "clicked")
             until(lambda: backend.desktopSettings["voiceInputShortcut"] == "RightAlt")
+
+            def right_ctrl(kind):
+                key, scan, vk = (Qt.Key_Control, 0x11D, 0x11) if sys.platform == "win32" else (
+                    (Qt.Key_Meta, 0, 0x3E) if sys.platform == "darwin" else (Qt.Key_Control, 105, 0xFFE4))
+                return QKeyEvent(kind, key, Qt.NoModifier, scan, vk, 0)
+
+            assert QMetaObject.invokeMethod(key_button, "clicked")
+            for kind in (QEvent.KeyPress, QEvent.KeyRelease):
+                app.sendEvent(window, right_ctrl(kind))
+            assert backend.desktopSettings["voiceInputShortcut"] == "RightCtrl"
+            assert key_button.property("text") == "Right Ctrl"
+            assert QMetaObject.invokeMethod(key_button, "clicked")
+            for kind in (QEvent.KeyPress, QEvent.KeyRelease):
+                app.sendEvent(window, right_alt_event(kind))
+            assert not key_button.property("recordingVoiceShortcut")
+            assert backend.desktopSettings["voiceInputShortcut"] == "RightAlt"
 
             assert backend.saveMultimodalSettings(json.dumps({
                 "transcription": {
@@ -279,6 +304,107 @@ def main():
 
                 backend.voiceInput.toggleClick()
                 until(lambda: not backend.voiceInput.active and prompt.property("text") == "请帮我记录：今天下午三点开会。")
+
+            # Send before any partial text, wait for correction, and send exactly once.
+            stream1 = FakeStream([], "本周五开会")
+            correcting, resume = threading.Event(), threading.Event()
+            def correct(*args, **kwargs):
+                correcting.set()
+                assert resume.wait(8)
+                return Completion(text="本周五开会。")
+
+            prompt.setProperty("text", "")
+            with patch.object(backend.gateway.plugins, "transcription_stream", side_effect=fake_stream1), \
+                    patch.object(backend.gateway, "complete", side_effect=correct), \
+                    patch.object(backend, "_send", return_value=True) as sent:
+                backend.voiceInput.toggleClick()
+                mics[-1].feed(tone_pcm16())
+                button = find(window, "sendArea")
+                QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
+                                 button.mapToScene(button.boundingRect().center()).toPoint())
+                assert mics[-1].stopped and not backend.voiceInput.listening
+                until(lambda: correcting.is_set() and prompt.property("text") == "本周五开会")
+                assert backend.voiceInput.processing
+                prompt.forceActiveFocus()
+                QTest.keyClick(window, Qt.Key_Return)
+                sent.assert_not_called()
+                resume.set()
+                until(lambda: not backend.voiceInput.active and sent.called)
+                sent.assert_called_once_with("本周五开会。")
+
+            # A draft edited during correction belongs to the user. Late results
+            # must neither overwrite nor send it, even if Send came first.
+            correcting.clear()
+            resume.clear()
+            stream1 = FakeStream(["周五"], "周五开会")
+            prompt.setProperty("text", "")
+            with patch.object(backend.gateway.plugins, "transcription_stream", side_effect=fake_stream1), \
+                    patch.object(backend.gateway, "complete", side_effect=correct), \
+                    patch.object(backend, "_send", return_value=True) as sent:
+                backend.voiceInput.toggleClick()
+                mics[-1].feed(tone_pcm16())
+                until(lambda: prompt.property("text") == "周五")
+                QTest.keyClick(window, Qt.Key_Return)
+                until(lambda: correcting.is_set() and prompt.property("text") == "周五开会")
+                prompt.setProperty("text", "改到周六")
+                resume.set()
+                until(lambda: not backend.voiceInput.active)
+                assert prompt.property("text") == "改到周六"
+                sent.assert_not_called()
+
+            # Escape cancels the pending send even if the model replies late.
+            correcting.clear()
+            resume.clear()
+            stream1 = FakeStream([], "周五开会")
+            prompt.setProperty("text", "")
+            with patch.object(backend.gateway.plugins, "transcription_stream", side_effect=fake_stream1), \
+                    patch.object(backend.gateway, "complete", side_effect=correct), \
+                    patch.object(backend, "_send", return_value=True) as sent:
+                backend.voiceInput.toggleClick()
+                mics[-1].feed(tone_pcm16())
+                QTest.keyClick(window, Qt.Key_Return)
+                until(lambda: correcting.is_set() and prompt.property("text") == "周五开会")
+                QTest.keyClick(window, Qt.Key_Escape)
+                resume.set()
+                until(lambda: not backend.voiceInput._worker_thread.is_alive())
+                assert not backend.voiceInput.active and prompt.property("text") == "周五开会"
+                sent.assert_not_called()
+
+            # A failed correction keeps a draft and never sends the raw words.
+            stream1 = FakeStream([], "请人工确认")
+            prompt.setProperty("text", "")
+            with patch.object(backend.gateway.plugins, "transcription_stream", side_effect=fake_stream1), \
+                    patch.object(backend.gateway, "complete", side_effect=RuntimeError("fixture error")), \
+                    patch.object(backend, "_send", return_value=True) as sent:
+                backend.voiceInput.toggleClick()
+                mics[-1].feed(tone_pcm16())
+                QTest.keyClick(window, Qt.Key_Return)
+                until(lambda: not backend.voiceInput.active)
+                assert prompt.property("text") == "请人工确认"
+                sent.assert_not_called()
+
+            # Right Ctrl works while held, with no correction and a pre-existing draft.
+            assert backend.saveDesktopSettings('{"voiceInputShortcut":"RightCtrl"}')
+            assert backend.saveMultimodalSettings('{"transcription":{"correctionProviderId":"","correctionModel":""}}')
+            stream1 = FakeStream(["测试"], "测试结束")
+            prompt.setProperty("text", "前缀：")
+            prompt.setProperty("cursorPosition", 3)
+            with patch.object(backend.gateway.plugins, "transcription_stream", side_effect=fake_stream1), \
+                    patch.object(backend._voice_hotkey, "_is_foreground_chat", return_value=True), \
+                    patch("app.voice_input._windows_key_down", return_value=True), \
+                    patch.object(backend, "_send", return_value=True) as sent:
+                app.sendEvent(window, right_ctrl(QEvent.KeyPress))
+                until(lambda: backend.voiceInput.listening)
+                mics[-1].feed(tone_pcm16())
+                until(lambda: prompt.property("text") == "前缀：测试")
+                QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
+                                 button.mapToScene(button.boundingRect().center()).toPoint())
+                app.sendEvent(window, right_ctrl(QEvent.KeyRelease))
+                until(lambda: not backend.voiceInput.active and sent.called)
+                sent.assert_called_once_with("前缀：测试结束")
+            assert backend.saveDesktopSettings('{"voiceInputShortcut":"RightAlt"}')
+            assert backend.saveMultimodalSettings(json.dumps({"transcription": {
+                "correctionProviderId": llm["providerId"], "correctionModel": llm["model"]}}))
 
             # 4. Right Alt still transcribes with the button hidden.
             assert backend.saveDesktopSettings('{"showVoiceInputButton":false}')
@@ -357,6 +483,20 @@ def main():
                 assert backend.sideChat.state["draft"] == "侧边草稿：侧边识别完成。"
                 assert prompt.property("text") == "主会话草稿"
                 assert not backend.sideChat.state["count"] and not backend.busy
+
+            side_stream = FakeStream(["旁问"], "旁问内容")
+            side_prompt.setProperty("text", "")
+            with patch.object(backend.gateway.plugins, "transcription_stream", side_effect=fake_side_stream), \
+                    patch.object(backend.gateway, "complete", return_value=Completion(text="旁问内容。")), \
+                    patch.object(backend.sideChat, "_submit", return_value=True) as side_sent, \
+                    patch.object(backend, "_send", return_value=True) as main_sent:
+                click_side_mic()
+                mics[-1].feed(tone_pcm16())
+                until(lambda: side_prompt.property("text") == "旁问")
+                assert QMetaObject.invokeMethod(find(window, "sendSideQuestionButton"), "clicked")
+                until(lambda: not backend.voiceInput.active and side_sent.called)
+                side_sent.assert_called_once_with("旁问内容。", priority=False)
+                main_sent.assert_not_called()
 
             side_stream = FakeStream(["临时识别"], "收起后不应插入")
             side_prompt.setProperty("text", "保留侧边草稿")

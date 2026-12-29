@@ -303,7 +303,7 @@ Popup {
                                 color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible)
                                 horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                                 selectByMouse: true; validator: count.validator; inputMethodHints: Qt.ImhDigitsOnly
-                                selectionColor: Theme.accent; selectedTextColor: Theme.buttonText
+                                selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText
                             }
                             down.indicator: ActionButton {
                                 objectName: root.objectName + "_decrease"

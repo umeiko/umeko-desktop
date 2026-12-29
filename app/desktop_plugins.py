@@ -1,5 +1,6 @@
 """Session Widgets and application services, isolated workers and one QML slot."""
 from __future__ import annotations
+from .text_limits import clip_text
 from .workbench import allowed_widget
 import copy, hashlib, json, math, os, re, shutil, sys, threading, time, uuid, zipfile
 from pathlib import Path
@@ -229,7 +230,7 @@ class DesktopPlugins(QObject):
         if engine is None:
             return ''
         comp = QQmlComponent(engine, QUrl(url))
-        error = comp.errorString().strip()[:1000] if comp.isError() else ''
+        error = clip_text(comp.errorString().strip(), 1000) if comp.isError() else ''
         comp.deleteLater()
         state = self._reload_state(identifier)
         if state.get('uiError', '') != error:
@@ -241,7 +242,7 @@ class DesktopPlugins(QObject):
     def reportUiError(self, identifier, error):
         if not identifier or identifier not in self.entries or self.is_builtin(identifier):
             return
-        text = str(error or '').strip()[:1000]
+        text = clip_text(str(error or '').strip(), 1000)
         state = self._reload_state(identifier)
         if state.get('uiError', '') != text:
             state['uiError'] = text
@@ -437,7 +438,7 @@ class DesktopPlugins(QObject):
             if identifier in saved_configs:
                 validate_config(saved_configs[identifier], schema)
         except Exception as error:
-            message = str(error)[:1000]
+            message = clip_text(str(error), 1000)
             state['manifestError'] = message
             state['lastReloadAt'] = time.time()
             state['lastReloadKind'] = 'full'
@@ -578,7 +579,7 @@ class DesktopPlugins(QObject):
         try:
             self.export_package(identifier, local)
         except Exception as error:
-            self._status = str(error)[:1000]
+            self._status = clip_text(str(error), 1000)
             self.changed.emit()
             self.b.toast.emit(self._status)
             return False
@@ -929,11 +930,15 @@ class DesktopPlugins(QObject):
         return self.entries[identifier].get('builtin',False)
     def prompt_sources(self, record):
         """Cached declarations only; resolve the requesting chat, never the visible page."""
+        policy = getattr(record, '_plugin_policy', None)
+        restricted = policy is not None and 'umeko_desktop' not in policy.get('allowedTools', ())
         sources = []
         for identifier, entry in sorted(self.entries.items()):
             agent = entry.get('agent', {})
             text = agent.get('prompt', '') if isinstance(agent, dict) else ''
             if not isinstance(text, str) or not text.strip() or len(text.encode('utf-8')) > 8192:
+                continue
+            if restricted and re.search(r'\b(?:umeko_desktop|widgets\.(?:call|docs|list|result))\b', text):
                 continue
             if not self.enabled(identifier):continue
             if not self.session_enabled_for(identifier, record):continue
@@ -1082,7 +1087,7 @@ class DesktopPlugins(QObject):
             sessions=self.settings.setdefault('sessions',{})
             if self.storage_key in sessions:sessions[key]=sessions.pop(self.storage_key);self.save()
             self.storage_key=key;switched=True
-        messages=[{'role':m.get('role',''),'text':m.get('text','')[:2000]} for m in view.messages[-8:]]
+        messages=[{'role':m.get('role',''),'text':clip_text(m.get('text',''), 2000)} for m in view.messages[-8:]]
         remote_ws = self.b._remote_project_for_workspace(view.workspace) if hasattr(self.b, '_remote_project_for_workspace') else None
         value={'token':view.key,'id':view.id,'workspace':view.workspace,'title':view.title,'busy':view.busy,'messages':messages,
                'leafId':getattr(view,'search_leaf',''), **({'remoteWorkspace':remote_ws} if remote_ws else {})}
@@ -1257,15 +1262,19 @@ class DesktopPlugins(QObject):
             p.write(self.frame({'id':'initialize','operation':'initialize','arguments':{'path':str(self.path(identifier)),'stateDir':str(state),'config':config,'session':self.worker_session(identifier,self._session),'hostCapabilities':self._host_services.capabilities,'runtimes':self._host_services.runtimes()}}))
         def read_stderr():
             chunk=bytes(p.readAllStandardError())
-            if chunk and len(w['stderr'])<4096:
-                w['stderr'].extend(chunk[:4096-len(w['stderr'])])
+            if chunk and len(w['stderr'])<4100:
+                w['stderr'].extend(chunk[:4100-len(w['stderr'])])
         p.started.connect(initialize);p.readyReadStandardOutput.connect(lambda:self.receive(identifier,w));p.readyReadStandardError.connect(read_stderr)
         def failed(*_):
             if self.workers.get(identifier) is not w:return
             if identifier == 'scheduled-tasks':self._set_scheduled_sessions(set(), clear_details=True)
             self.workers.pop(identifier);self._host_services.stop(identifier)
-            stderr_lines=[line.strip() for line in w['stderr'].decode('utf-8','replace').splitlines() if line.strip()]
-            detail=stderr_lines[-1][:400] if stderr_lines and not self.is_builtin(identifier) else ''
+            # Retain a full code point of lookahead at the byte cap.
+            stderr = w['stderr'].decode('utf-8', 'replace')
+            if len(w['stderr']) > 4096:
+                stderr = clip_text(stderr, len(w['stderr'][:4096].decode('utf-8', 'ignore')))
+            stderr_lines=[line.strip() for line in stderr.splitlines() if line.strip()]
+            detail=clip_text(stderr_lines[-1], 400) if stderr_lines and not self.is_builtin(identifier) else ''
             error=f'插件进程已停止：{detail}' if detail else '插件进程已停止，重新启用可重试'
             if not self.is_builtin(identifier):
                 self._reload_state(identifier)['workerError']=error
@@ -1540,7 +1549,7 @@ class DesktopPlugins(QObject):
                 if path.exists():self.b.openChatboxPath(str(path),True)
                 elif path.parent.is_relative_to(root) and path.parent.is_dir():self.b.openChatboxPath(str(path.parent),False)
             return
-        if kind=='notification':self.b.toast.emit(str(args.get('message',''))[:1000]);return
+        if kind=='notification':self.b.toast.emit(clip_text(str(args.get('message','')), 1000));return
         if kind in ('session.send','session.attach') and 'session.write' not in perms:return
         if kind == 'session.attach' and args.get('kind') == 'terminal':
             target = args.get('session')
@@ -1785,7 +1794,7 @@ class DesktopPlugins(QObject):
         # changing the next install's progress bar.
         job = self._git_jobs.get(token)
         if job and token == self._git_progress_token and not job['cancel'].is_set():
-            self._git_progress_text = str(text)[:1000]
+            self._git_progress_text = clip_text(str(text), 1000)
             try:
                 value = int(percent)
             except (TypeError, ValueError):
@@ -1820,7 +1829,7 @@ class DesktopPlugins(QObject):
             was_cancelled = job['cancel'].is_set()
             self._cleanup_git_token(token)
             self._busy = False
-            self._status = 'Git 安装已取消' if was_cancelled else str(error)[:1000]
+            self._status = 'Git 安装已取消' if was_cancelled else clip_text(str(error), 1000)
             self.gitPluginFinished.emit(token, False, self._status)
             self.changed.emit()
             return
@@ -1863,7 +1872,7 @@ class DesktopPlugins(QObject):
                     self.gitPreviewChanged.emit();self.gitPluginPreview.emit(dict(self._git_preview));self.changed.emit()
                 except Exception as validation_error:
                     self._cleanup_git_token(token);self._busy = False
-                    self._status = str(validation_error)[:1000]
+                    self._status = clip_text(str(validation_error), 1000)
                     self.gitPluginFinished.emit(token, False, self._status)
                     self.changed.emit()
             if not self.manage({'id':'inspect_directory','operation':'inspect_directory','arguments':{'path':str(target)}},
@@ -1872,7 +1881,7 @@ class DesktopPlugins(QObject):
         except Exception as error:
             self._cleanup_git_token(token)
             self._busy = False
-            self._status = str(error)[:1000]
+            self._status = clip_text(str(error), 1000)
             self.gitPluginFinished.emit(token, False, self._status)
             self.changed.emit()
 
@@ -1884,7 +1893,7 @@ class DesktopPlugins(QObject):
             from .git_install import clone_git_source, parse_git_source, sanitize_git_url
             source = parse_git_source(str(url))
         except Exception as error:
-            self._status = str(error)[:1000];self.changed.emit();return ''
+            self._status = clip_text(str(error), 1000);self.changed.emit();return ''
         token = uuid.uuid4().hex
         root = self._git_staging_root/token
         try:

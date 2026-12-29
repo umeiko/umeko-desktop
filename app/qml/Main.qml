@@ -1390,22 +1390,9 @@ ApplicationWindow {
                 objectName: currentMode ? "projectList" : ""
                 // A full track would crowd the folder controls, so overlay a
                 // slim bar on the list's outer edge and only while it overflows.
-                ScrollBar.vertical: ScrollBar {
-                    id: sessionScrollBar
+                ScrollBar.vertical: SidebarScrollBar {
                     objectName: sessionList.currentMode ? "sidebarScrollBar" : ""
-                    width: 7; padding: 1
-                    policy: ScrollBar.AsNeeded
-                    visible: size < 1
-                    opacity: sidebarHover.hovered || pressed ? 1 : 0
-                    Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                    hoverEnabled: true
-                    contentItem: Rectangle {
-                        implicitWidth: 5
-                        radius: width / 2
-                        color: Theme.muted
-                        opacity: sessionScrollBar.pressed ? 0.85 : sessionScrollBar.hovered || sessionScrollBar.active ? 0.62 : 0.4
-                    }
-                    background: null
+                    reveal: sidebarHover.hovered
                 }
                 acceptedButtons: Qt.NoButton
                 spacing: 2; clip: true
@@ -2151,15 +2138,9 @@ ApplicationWindow {
                 id: sidebarDivider; objectName: "sidebarFooterDivider"
                 anchors.top: sessionList.bottom; anchors.left: parent.left
                 width: parent.width - 1; height: 1; color: Theme.line
-                Rectangle {
+                SidebarScrollShadow {
                     objectName: "sidebarMoreBelow"
-                    readonly property var list: backend.cowork.active ? coworkSessions.item : sessionList
-                    visible: !!list && !list.atYEnd && list.contentHeight > list.height
-                    anchors.bottom: parent.top; width: parent.width; height: 9
-                    gradient: Gradient {
-                        GradientStop { position: 0; color: Qt.alpha(Theme.ink, 0) }
-                        GradientStop { position: 1; color: Qt.alpha(Theme.ink, 0.08) }
-                    }
+                    list: backend.cowork.active ? coworkSessions.item : sessionList
                 }
             }
             Item {
@@ -2438,7 +2419,11 @@ ApplicationWindow {
                 property string pendingKey: ""
                 property int fillGeneration: -1
                 property string fillKey: ""
-                readonly property bool revealPending: !!currentPane && currentPane.concealed
+                // A draft can receive its transcript one event before promote().
+                // During a switch from a draft, the model changes before stage()
+                // can attach its resident pane. Only promotion needs this fallback.
+                property bool changingView: false
+                readonly property bool revealPending: currentPane ? currentPane.concealed : !changingView && backend.messageCount > 0
                 x: chatWidth.conversationLeft
                 Binding on width {
                     value: chatWidth.conversationWidth
@@ -2465,11 +2450,11 @@ ApplicationWindow {
                 function park(pane) {
                     pane.holding = false
                     if (pane.current) return
-                    if (!pane.view.followTail || !pane.renderReady) {
+                    if (!pane.renderReady || (!pane.view.followTail && !pane.messageModel?.paged)) {
                         releaseBodies(pane)
                         return
                     }
-                    // All paged tails inside the pane LRU can stay attached.
+                    // Keep paged reading positions as well as tails in the pane LRU.
                     // Only the most recently parked tail may keep a potentially
                     // much larger, non-paged live transcript.
                     const previous = panes[parkedTailKey]
@@ -2501,6 +2486,7 @@ ApplicationWindow {
                         if (currentPane.view.followTail)
                             currentPane.view.pinTail()
                         currentPane.positionedGeneration = stagedGeneration
+                        currentPane.openingRows = currentPane.firstFrameRows ? currentPane.view.count : 0
                         currentPane.firstPaintReady = !currentPane.restoreTimedOut
                         currentPane.concealed = false
                         fillKey = currentPane.viewKey
@@ -2556,13 +2542,25 @@ ApplicationWindow {
                     pane.holding = false
                     heldWelcome = welcomeShown && previous !== pane
                     currentPane = pane
+                    if (wasCached && pane.view.matchesViewport()) {
+                        pendingKey = ""
+                        pendingGeneration = -1
+                        // Do not reapply the cold opening's extra delegate margin.
+                        pane.openingRows = 0
+                        pane.current = true
+                        pane.refreshState()
+                        pane.positionedGeneration = stagedGeneration
+                        release()
+                        pane.view.scheduleRange()
+                        return
+                    }
                     pane.firstPaintReady = false
                     pane.restoreTimedOut = false
                     pane.attachedBodyEpoch = epoch
                     pane.concealed = true
                     pane.current = true
                     pane.view.restoring = true
-                    // A cached pane already has its viewport. The initial blank
+                    // A changed viewport needs positioning. The initial blank
                     // pane has no rows to position, so waiting a frame would
                     // unnecessarily block the welcome screen and first input.
                     if (wasCached || blank) {
@@ -2596,7 +2594,7 @@ ApplicationWindow {
                             const generation = host.pendingGeneration
                             host.pendingGeneration = -1
                             host.activate(host.pendingKey, generation)
-                        } else if (host.revealPending && (!host.currentPane.view.restoring || host.currentPane.view.firstScreenPositioned)) {
+                        } else if (host.currentPane && host.revealPending && (!host.currentPane.view.restoring || host.currentPane.view.firstScreenPositioned)) {
                             conversationHost.reveal()
                         } else if (host.fillGeneration >= 0) {
                             const generation = host.fillGeneration
@@ -2631,8 +2629,14 @@ ApplicationWindow {
                     stage(true)
                 }
                 Connections { target: backend
-                    function onViewAboutToChange() { conversationHost.deactivate() }
-                    function onViewChanged() { conversationHost.stage() }
+                    function onViewAboutToChange() {
+                        conversationHost.changingView = true
+                        conversationHost.deactivate()
+                    }
+                    function onViewChanged() {
+                        conversationHost.stage()
+                        conversationHost.changingView = false
+                    }
                     function onMessageCountChanged() {
                         if (!conversationHost.currentPane && backend.messageCount > 0)
                             Qt.callLater(conversationHost.promote)
@@ -2650,6 +2654,42 @@ ApplicationWindow {
                 Component {
                     id: conversationComponent
                     ConversationPane {
+                        id: sessionPane
+                        property int openingRows: 0
+                        readonly property bool warmingTail: openingRows > 0 && openingRows === view.count
+                            && current && firstPaintReady && messageModel?.paged && view.followTail
+                            && !view.restoring && !view.moving
+                        // Give the existing cache extent to the leading margin
+                        // so ListView creates the shells before the bodies settle.
+                        Binding {
+                            target: sessionPane.view
+                            property: "displayMarginBeginning"
+                            when: sessionPane.warmingTail
+                            value: sessionPane.view.reach
+                        }
+                        Binding {
+                            target: sessionPane.view
+                            property: "cacheBuffer"
+                            when: sessionPane.warmingTail
+                            value: 0
+                        }
+                        // Finish the retained tail after first paint. Otherwise
+                        // idle incubation can spill into the next warm switch.
+                        // Once live rows arrive, leave streaming to the view.
+                        FrameAnimation {
+                            running: sessionPane.warmingTail
+                                && Array.prototype.some.call(sessionPane.view.contentItem.children,
+                                    row => row.messageSlot && row.bodyIncubating)
+                            onTriggered: {
+                                const view = sessionPane.view
+                                const deadline = Date.now() + 6
+                                for (const row of view.contentItem.children) {
+                                    if (row.messageSlot && row.bodyIncubating)
+                                        row.finishIncubation()
+                                    if (Date.now() >= deadline) break
+                                }
+                            }
+                        }
                         x: 0; anchors.top: parent.top; anchors.bottom: parent.bottom
                         Component.onCompleted: width = conversationHost.width
                         Binding on width {

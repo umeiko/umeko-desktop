@@ -10,11 +10,13 @@ Ask the agent to bring its work into view:
 
 | Type | View |
 | --- | --- |
-| Images | Inline preview; click to enlarge, wheel to zoom and drag to pan |
+| Images | Inline preview. Click to enlarge, wheel to zoom and drag to pan |
 | Markdown | Source / rendered switch in the side pane |
 | Code, TXT and logs | Text preview, with syntax colors for supported languages |
-| Local static HTML | Source / webpage switch; webpage mode needs WebView |
-| HTTP(S) addresses | A single-page side browser with back, forward, reload and an address bar |
+| Local static HTML | Source / webpage switch. Webpage mode needs WebView |
+| HTTP(S) addresses | Embedded or system browser according to your preference |
+| PDF | Preview with the embedded web component when available, or use a system reader |
+| XLSX | Up to 32 rows and 12 columns of the first sheet, with 180 characters per cell. Formulas show stored results. |
 | Other files and folders | Cards for opening with a system app or revealing in the file manager |
 
 Markdown and HTML remember their last view modes separately. Large or complex documents show a partial preview, using source or plain text when needed. Open Office or PDF files in a system app to read them in full.
@@ -29,9 +31,11 @@ Markdown and HTML remember their last view modes separately. Large or complex do
 
 ## Cards and the side pane {#cards-and-the-side-pane}
 
-Click a delivered webpage card to open the pane. Its context menu offers **Open** in the system browser, **Copy URL** and **Attach to chat**. Local files offer copying, revealing and attachment actions. Attached files join your current draft, and you decide when to send it.
+In **Settings → General**, turn off **Open previews after submission** to keep the card in chat until you click it. **Open webpages with** applies to both links and local HTML. If a page renders incorrectly, try the system browser.
 
-Drag the pane's left edge to resize it; close it to release the preview. A new agent URL submission replaces the page; the same URL reloads it. The pane shows one page at a time.
+Right-click a file to reveal or attach it. Right-click a URL to copy or attach it. Attachments go into your draft for review. Drag the left edge to resize the pane. To compare pages, use multiple tabs in the browser Widget. See [browser and computer control](./automation) before allowing an agent to interact with a page.
+
+Open the workbook in a spreadsheet app to check a second sheet. To query and summarize data by field, see [Database](./database).
 
 ## Linux webpage component {#linux-webpage-component}
 

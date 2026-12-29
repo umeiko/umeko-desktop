@@ -1,5 +1,5 @@
 import { StdioTransport } from '@earendil-works/pi-mcp';
-import { isMcpTool, McpConnectionPool } from './mcp-connection-pool.mjs';
+import { isMcpTool, McpConnectionPool, withDesktopMcpResult } from './mcp-connection-pool.mjs';
 import { DATABASE_SERVER_NAME } from './database-mcp.mjs';
 
 // Keep Pi's MCP client lifecycle, including its initialize/discovery handshake
@@ -105,7 +105,9 @@ export function createWindowsSandboxMcp({ createExtension, createTransport, prep
           createTransport: (_server, work, auth) => deferredTransport(transportEntry, work, auth),
         }, create);
       },
-    })(pi);
+    })(new Proxy(pi, { get(target, key) {
+      return key === 'registerTool' ? tool => target.registerTool(withDesktopMcpResult(tool)) : target[key];
+    } }));
   };
 
   function invalidate() {

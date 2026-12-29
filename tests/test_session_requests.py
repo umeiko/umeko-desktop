@@ -34,6 +34,24 @@ class SessionRequestsTests(unittest.TestCase):
     def send(self, text='hello'):
         return self.call('send', id='b', text=text)['requestId']
 
+    def test_request_waits_for_stop_and_reaches_final_answer(self):
+        for warm in (False, True):
+            self.b.process, self.b.ready = object() if warm else None, warm
+            self.b.phase, self.b.cancelled = 'running', True
+            identifier = self.send()
+            self.api.drain()
+            self.host._command_pi.assert_not_called()
+            self.b.phase = 'idle'
+            self.emit('done')
+            self.api.drain()
+            self.assertEqual(self.host._command_pi.call_args.kwargs['notification']['id'], identifier)
+            self.b.cancelled = False
+            self.emit('widget_delivery', id=identifier, status='delivered')
+            self.emit('message', role='assistant', text='answer', stopReason='stop')
+            self.emit('done')
+            self.assertEqual(self.call('result', requestId=identifier)['result'], 'answer')
+            self.host._command_pi.reset_mock()
+
     def test_busy_or_read_only_target_is_not_recovered(self):
         self.b.busy = True
         with self.assertRaises(ValueError):

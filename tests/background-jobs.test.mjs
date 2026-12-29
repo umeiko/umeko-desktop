@@ -4,7 +4,7 @@ import childProcess, { execFileSync, spawn, spawnSync } from "node:child_process
 import { syncBuiltinESMExports } from "node:module";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtemp, mkdir, readFile, stat, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, stat, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,16 @@ import { blockedProcessCommand } from "../runtime/process-guard.mjs";
 import { createSubagentExtension } from "../runtime/subagents.mjs";
 
 test.after(closeCommandHost);
+
+test("failed direct launches leave no jobs or orphan logs", async t => {
+  const jobs = await createJobManager();
+  t.after(() => jobs.dispose({ removeDirectory: true }));
+  for (const shell of [join(jobs.directory, "missing.exe"), "bad\0path"]) {
+    await assert.rejects(jobs.start({ command: "echo test", shellConfig: { shell, args: [] } }));
+    assert.deepEqual(jobs.list(), []);
+    assert.deepEqual(await readdir(jobs.directory), []);
+  }
+});
 
 const quote = value => `'${String(value).replace(/'/g, `'\\''`)}'`;
 const nodeCommand = code => `${quote(process.execPath.replaceAll("\\", "/"))} -e ${quote(code)}`;
@@ -493,6 +503,61 @@ test("new byte-cursor case: a one-byte page preserves multibyte output", async (
   }
 });
 
+test("UTF-8 cursors and monitor gaps keep whole graphemes", async () => {
+  const jobs = await createJobManager({ getBashConfig: () => ({ shell: process.execPath, args: ["-e"] }) });
+  try {
+    for (const cluster of ["👩‍💻", "👍🏽", "🇯🇵", "👨‍👩‍👧‍👦", "e\u0301"]) {
+      const command = 'process.stdout.write(' + JSON.stringify(cluster) + ' + "Z".repeat(32767))';
+      const { id } = await jobs.start({ command, background: true, outputEncoding: "utf8" });
+      await jobs.wait(id, { timeoutMs: 10000 });
+      const first = await jobs.read(id, { maxBytes: 1 });
+      assert.equal(first.stdout, cluster);
+      assert.equal(first.stdoutOffset, Buffer.byteLength(cluster));
+      const monitor = await jobs.monitor(id, { initial: true });
+      assert.equal(monitor.stdout, "Z".repeat(32767));
+      assert.equal(monitor.stdoutOffset, Buffer.byteLength(cluster) + 32767);
+    }
+  } finally {
+    await jobs.dispose();
+    await rm(jobs.directory, { recursive: true, force: true });
+  }
+});
+
+for (const [cluster, bytes] of [["e" + "\u0301".repeat(60), 121], ["👩‍".repeat(30) + "💻", 214]]) {
+  test("tiny output page completes a " + bytes + "-byte grapheme", async () => {
+    const jobs = await createJobManager({ getBashConfig: () => ({ shell: process.execPath, args: ["-e"] }) });
+    try {
+      const command = "process.stdout.write(" + JSON.stringify(cluster + "!") + ")";
+      const { id } = await jobs.start({ command, background: true, outputEncoding: "utf8" });
+      assert.equal((await jobs.wait(id)).status, "completed");
+      const first = await jobs.read(id, { maxBytes: 2 });
+      assert.equal(first.stdoutOffset, bytes);
+      assert.equal(first.stdout, cluster);
+      assert.equal(first.hasMore, true);
+      const rest = await jobs.read(id, { stdoutOffset: first.stdoutOffset, maxBytes: 2 });
+      assert.equal(rest.stdout, "!");
+      assert.equal(rest.stdoutOffset, bytes + 1);
+      assert.equal(rest.hasMore, false);
+    } finally {
+      await jobs.dispose();
+      await rm(jobs.directory, { recursive: true, force: true });
+    }
+  });
+}
+
+test("an oversized grapheme cannot force an unbounded output page", async () => {
+  const jobs = await createJobManager({ getBashConfig: () => ({ shell: process.execPath, args: ["-e"] }) });
+  try {
+    const command = "process.stdout.write('e' + '\\u0301'.repeat(524288))";
+    const { id } = await jobs.start({ command, background: true, outputEncoding: "utf8" });
+    assert.equal((await jobs.wait(id)).status, "completed");
+    await assert.rejects(jobs.read(id, { maxBytes: 2 }), /grapheme exceeds maximum page size/);
+  } finally {
+    await jobs.dispose();
+    await rm(jobs.directory, { recursive: true, force: true });
+  }
+});
+
 test("completed output consumes incomplete or invalid UTF-8 instead of holding its cursor", async () => {
   const jobs = await createJobManager();
   try {
@@ -511,6 +576,75 @@ test("completed output consumes incomplete or invalid UTF-8 instead of holding i
   } finally {
     await jobs.dispose(); await rm(jobs.directory, { recursive: true, force: true });
   }
+});
+
+for (const output of ["ready>", "?", "输入:", "e" + "\u0301".repeat(59), "e" + "\u0301".repeat(18000)]) {
+  test("live prompt or extending tail, bytes " + Buffer.byteLength(output), async t => {
+    const jobs = await createJobManager();
+    t.after(() => jobs.dispose({ removeDirectory: true }));
+    const marks = output.endsWith("\u0301");
+    const expr = marks ? "'e'+'\\u0301'.repeat(" + (output.length - 1) + ")" : JSON.stringify(output);
+    const job = await jobs.start({ stdinOpen: true, background: true, outputEncoding: "utf8",
+      shellConfig: { shell: process.execPath, args: ["-e"] },
+      command: "process.stdout.write(" + expr + ");process.stdin.once('data',()=>{" +
+        (output.length > 1000 ? "process.stdout.write('\\u0301!');process.stdin.once('data',()=>process.exit(0))" :
+          "process.exit(0)") + "})" });
+    const deadline = Date.now() + 5000;
+    const bytes = Buffer.byteLength(output);
+    while ((await stat(job.stdoutPath)).size < bytes && Date.now() < deadline)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    const live = await jobs.monitor(job.id, { initial: true });
+    assert.equal(live.status, "running");
+    assert.equal(live.stdout, marks ? "" : output);
+    assert.equal(live.stdoutOffset, marks ? 0 : bytes);
+    assert.equal(live.hasMore, marks);
+    if (bytes > 32768) {
+      await jobs.write(job.id, "extend\n");
+      while ((await stat(job.stdoutPath)).size < bytes + 3 && Date.now() < deadline)
+        await new Promise(resolve => setTimeout(resolve, 10));
+      const next = await jobs.monitor(job.id, live);
+      assert.equal(next.status, "running");
+      assert.equal(next.stdout, "!");
+      assert.equal(next.stdoutOffset, bytes + 3);
+    }
+    await jobs.write(job.id, "finish\n");
+    assert.equal((await jobs.wait(job.id)).exitCode, 0);
+    if (marks) {
+      const flushed = await jobs.read(job.id, { ...live, maxBytes: 2 });
+      assert.equal(flushed.stdout, output + (bytes > 32768 ? "\u0301" : ""));
+    }
+  });
+}
+
+test("running output holds an extending cluster until its boundary arrives", async t => {
+  const jobs = await createJobManager();
+  t.after(() => jobs.dispose({ removeDirectory: true }));
+  const initial = "e" + "\u0301".repeat(59);
+  const job = await jobs.start({ stdinOpen: true, background: true,
+    shellConfig: { shell: process.execPath, args: ["-e"] },
+    command: "process.stdout.write('e'+'\\u0301'.repeat(59));" +
+      "process.stdin.once('data',()=>{process.stdout.write('\\u0301!');" +
+      "process.stdin.once('data',()=>process.exit(0))})" });
+  const deadline = Date.now() + 5000;
+  while ((await stat(job.stdoutPath)).size < 119 && Date.now() < deadline)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(await readFile(job.stdoutPath, "utf8"), initial);
+  for (const maxBytes of [2, 119, 512]) {
+    const first = await jobs.read(job.id, { maxBytes });
+    assert.equal(first.status, "running");
+    assert.equal(first.stdout, "");
+    assert.equal(first.stdoutOffset, 0);
+  }
+  await jobs.write(job.id, "continue\n");
+  while ((await stat(job.stdoutPath)).size < 122 && Date.now() < deadline)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  const second = await jobs.read(job.id, { maxBytes: 2 });
+  assert.equal(second.status, "running");
+  assert.equal(second.stdout, initial + "\u0301");
+  assert.equal(second.stdoutOffset, 121);
+  await jobs.write(job.id, "finish\n");
+  assert.equal((await jobs.wait(job.id, { timeoutMs: 10000 })).exitCode, 0);
+  assert.equal((await jobs.read(job.id, second)).stdout, "!");
 });
 
 test("running output retains a partial UTF-8 character until its remaining bytes arrive", async () => {

@@ -156,6 +156,10 @@ class DesktopPluginTests(unittest.TestCase):
         with patch.object(manager,'start',side_effect=AssertionError('Prompt discovery must not start a worker')):
             self.assertEqual([s['id'] for s in manager.prompt_sources(owner)],['prompt-a','prompt-service'])
             self.assertEqual([s['id'] for s in manager.prompt_sources(other)],['prompt-b','prompt-service'])
+            owner._plugin_policy = {'allowedTools': ['read']}
+            manager.entries['prompt-service']['agent']['prompt'] = 'Use umeko_desktop to call widgets.docs'
+            self.assertEqual([s['id'] for s in manager.prompt_sources(owner)], ['prompt-a'])
+            owner._plugin_policy = {'allowedTools': ['umeko_desktop']}
             manager.settings['enabled']['prompt-a']=False
             self.assertEqual([s['id'] for s in manager.prompt_sources(owner)],['prompt-service'])
             manager.settings['enabled']['prompt-service']=False
@@ -620,6 +624,47 @@ def create_plugin(context):return Fixture(context)
         self.assertIs(self.manager.settings['config']['session-demo']['showHidden'],True)
         self.assertTrue(control.execute({'operation':'widgets.uninstall','arguments':{'id':'session-demo'}})['ok'])
         self.assertNotIn('session-demo',self.manager.entries)
+
+    def test_widget_start_failure_settles_once_across_flushes(self):
+        record, channel = self.host._view, self.manager.bridge
+        self.host._write_pi = lambda frame, rec: None
+        attempts = []
+        def start(action, rec, notification):
+            attempts.append(notification['id'])
+            if len(attempts) == 1:
+                raise IsADirectoryError('history is a directory')
+            return True
+        self.host._command_pi = start
+        self.manager.openPage('file-tree')
+        self.wait(lambda:self.manager.workers['file-tree']['ready'])
+        for key in ('a'*32, 'b'*32):
+            channel.notify('file-tree', {'id':key, 'message':'incoming', 'wake':True})
+        channel.pi_event(record, {'type':'widget_delivery', 'id':'b'*32, 'status':'failed', 'error':'EISDIR'})
+        channel.pi_event(record, {'type':'done', 'action':'widget-notify'})
+        channel.flush()
+        self.assertEqual(attempts, ['a'*32, 'b'*32])
+        self.assertEqual([row['delivery'] for row in channel.messages], ['failed', 'failed'])
+        self.assertEqual(channel.messages[-1]['error'], 'EISDIR')
+
+    def test_widget_wake_and_silent_delivery_wait_for_stop(self):
+        record, channel = self.host._view, self.manager.bridge
+        frames = []
+        self.host._write_pi = lambda frame, rec: frames.append(frame['notification'])
+        self.host._command_pi = lambda action, rec, notification: frames.append(notification) or True
+        self.manager.openPage('file-tree')
+        self.wait(lambda:self.manager.workers['file-tree']['ready'])
+        for warm in (True, False):
+            for wake in (True, False):
+                record.ready, record.busy, record.cancelled, record.phase = warm, True, True, 'running'
+                key = str(len(channel.messages))*32
+                channel.notify('file-tree', {'id':key,'message':'incoming','wake':wake})
+                self.assertFalse(frames)
+                record.busy, record.phase = False, 'idle'
+                channel.pi_event(record, {'type':'done'})
+                self.wait(lambda:bool(frames))
+                self.assertEqual((frames[0]['id'],frames.pop()['wake']), (key,wake))
+                channel.pi_event(record, {'type':'widget_delivery','id':key,'status':'delivered'})
+                self.assertEqual(channel.messages[-1]['delivery'], 'delivered')
 
     def test_widget_notification_push_is_separate_from_editor_and_has_delivery_receipts(self):
         self.host._view.ready=True;self.host._view.phase='running';self.host._view.busy=True

@@ -16,10 +16,48 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::UNIX_EPOCH;
+use unicode_segmentation::UnicodeSegmentation;
 
 const ATTACHMENT_HEADER: &str = "\n\n附件（用户提供的路径；按需使用原生工具读取）：\n";
 const ATTACHMENT_ONLY_TEXT: &str = "请查看这些附件。";
 const CACHE_CAPACITY: usize = 32;
+
+// Older desktop snapshots could cut a UTF-16 pair in half. serde_json
+// rejects the entire entry in that case, breaking the parent chain. Repair
+// only unpaired escapes in a temporary copy, keeping file offsets intact.
+fn transcript_line<T: serde::de::DeserializeOwned>(line: &[u8]) -> serde_json::Result<T> {
+    fn unit(bytes: &[u8]) -> Option<u16> {
+        let digits = bytes.strip_prefix(br"\u")?.get(..4)?;
+        let mut code = [0; 2];
+        hex::decode_to_slice(digits, &mut code).ok()?;
+        Some(u16::from_be_bytes(code))
+    }
+
+    let error = match serde_json::from_slice(line) {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    let mut repaired = None;
+    let mut pos = 0;
+    while let Some(offset) = memchr(b'\\', &line[pos..]) {
+        let at = pos + offset;
+        // Skip escaped backslashes, including literal text like "\\ud800".
+        pos = (at + 2).min(line.len());
+        let Some(code @ 0xd800..=0xdfff) = unit(&line[at..]) else {
+            continue;
+        };
+        pos = at + 6;
+        if code <= 0xdbff && matches!(unit(&line[pos..]), Some(0xdc00..=0xdfff)) {
+            pos += 6;
+            continue;
+        }
+        repaired.get_or_insert_with(|| line.to_vec())[at..pos].copy_from_slice(br"\ufffd");
+    }
+    match repaired {
+        Some(bytes) => serde_json::from_slice(&bytes),
+        None => Err(error),
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -471,12 +509,15 @@ fn automatic_vision_role(entry: &Value) -> Option<&'static str> {
 }
 
 fn background_job_role(entry: &Value) -> Option<&'static str> {
-    if entry.get("type").and_then(Value::as_str) != Some("custom_message")
-        || entry.get("customType").and_then(Value::as_str) != Some("umeko-background-job-result")
-    {
+    if entry.get("customType").and_then(Value::as_str) != Some("umeko-background-job-result") {
         return None;
     }
-    let details = entry.get("details")?.as_object()?;
+    let details = match entry.get("type")?.as_str()? {
+        "custom" => entry.get("data"),
+        "custom_message" => entry.get("details"),
+        _ => None,
+    }?
+    .as_object()?;
     if details.get("version").and_then(Value::as_i64) != Some(1) {
         return None;
     }
@@ -564,7 +605,7 @@ fn split_attachments_title(text: &str) -> String {
     let trimmed = body.trim();
     let mut collapsed = String::new();
     let mut in_ws = false;
-    for ch in trimmed.chars().take(500) {
+    for ch in preview_prefix(trimmed, 500).chars() {
         if ch.is_whitespace() {
             if !in_ws {
                 collapsed.push(' ');
@@ -677,7 +718,7 @@ fn do_scan_entries(
         let at = offset + pos as u64;
         let has_nl = line.ends_with(b"\n");
 
-        let entry: Value = match serde_json::from_slice(line) {
+        let entry: Value = match transcript_line(line) {
             Ok(v) => v,
             Err(_) => {
                 if !has_nl {
@@ -954,7 +995,7 @@ fn do_scan_tail(
                 };
                 let line = &data[pos..line_end];
                 let at = size - chunk + pos as u64;
-                if let Ok(v) = serde_json::from_slice::<TailLine>(line) {
+                if let Ok(v) = transcript_line::<TailLine>(line) {
                     if let Some(id) = v.id {
                         if !id.is_empty() {
                             let is_msg = v.kind.as_deref() == Some("message");
@@ -1065,6 +1106,19 @@ fn do_scan_tail(
     })
 }
 
+// Preserve the desktop's scalar budget without keeping part of a grapheme.
+fn preview_prefix(text: &str, limit: usize) -> &str {
+    let Some((cut, _)) = text.char_indices().nth(limit) else {
+        return text;
+    };
+    let end = text
+        .grapheme_indices(true)
+        .take_while(|(i, _)| *i <= cut)
+        .last()
+        .map_or(0, |(i, _)| i);
+    &text[..end]
+}
+
 fn compact_entry(mut v: Value) -> Value {
     if v.get("type").and_then(Value::as_str) != Some("message") {
         return v;
@@ -1080,7 +1134,7 @@ fn compact_entry(mut v: Value) -> Value {
     if role == "toolResult" {
         if let Some(content) = msg.get("content") {
             let text = content_text(content);
-            let truncated: String = text.chars().take(8192).collect();
+            let truncated = preview_prefix(&text, 8192);
             msg.insert(
                 "content".to_string(),
                 Value::Array(vec![serde_json::json!({
@@ -1101,7 +1155,7 @@ fn compact_entry(mut v: Value) -> Value {
     } else if role == "bashExecution" {
         if let Some(out) = msg.get("output").and_then(Value::as_str) {
             if out.len() > 8192 {
-                let truncated: String = out.chars().take(8192).collect();
+                let truncated = preview_prefix(out, 8192).to_owned();
                 msg.insert("output".to_string(), Value::String(truncated));
             }
         }
@@ -1126,7 +1180,7 @@ fn do_read_compact(
             .map_err(|e| format!("seek failed: {e}"))?;
         file.read_exact(&mut buf)
             .map_err(|e| format!("read slice failed: {e}"))?;
-        let val: Value = serde_json::from_slice(&buf).map_err(|e| format!("parse slice failed: {e}"))?;
+        let val: Value = transcript_line(&buf).map_err(|e| format!("parse slice failed: {e}"))?;
         out.push(compact_entry(val));
     }
     Ok(out)
@@ -1313,6 +1367,29 @@ fn main() {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn compact_history_and_titles_keep_whole_graphemes() {
+        for cluster in ["👩‍💻", "👍🏽", "🇯🇵", "👨‍👩‍👧‍👦", "e\u{301}"] {
+            let raw = format!("{}{}z", "a".repeat(8191), cluster);
+            let row = compact_entry(serde_json::json!({
+                "type": "message", "message": {"role": "toolResult",
+                    "content": [{"type": "text", "text": raw}]}
+            }));
+            assert_eq!(row["message"]["content"][0]["text"], "a".repeat(8191));
+            let title = format!("{}{}z", "a".repeat(499), cluster);
+            assert_eq!(split_attachments_title(&title), "a".repeat(499));
+        }
+    }
+
+    #[test]
+    fn repairs_only_unpaired_surrogates_in_transcript_escapes() {
+        let line = br#"{"bad\uD800":["a\udfffb","\ud83c\udf19","\\ud800"]}"#;
+        let entry: Value = transcript_line(line).unwrap();
+        assert_eq!(entry["bad�"], serde_json::json!(["a�b", "🌙", r"\ud800"]));
+        assert!(transcript_line::<Value>(br#"{"k":"\ud800"#).is_err());
+        assert!(transcript_line::<Value>(br#"{"k":"\ud80g"}"#).is_err());
+    }
 
     fn unique_temp_dir(label: &str) -> std::path::PathBuf {
         let nanos = SystemTime::now()

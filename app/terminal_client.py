@@ -65,6 +65,11 @@ class TerminalClient:
         self.socket.flush()
         return self.sequence
 
+    @property
+    def completion_pending(self):
+        return any(frame.get("event") == "runtime" and frame["value"]["type"] in ("done", "exit")
+                   for frame in self.inbox)
+
     def read(self):
         self.app.processEvents()
         while self.inbox:

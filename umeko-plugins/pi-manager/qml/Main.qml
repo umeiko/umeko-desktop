@@ -125,8 +125,6 @@ Rectangle {
         font.pixelSize: 12 * root.sdk.scale
         color: root.sdk.colors.ink
         placeholderTextColor: root.sdk.colors.muted
-        selectionColor: root.sdk.colors.accentBg
-        selectedTextColor: root.sdk.colors.ink
         background: Rectangle {
             radius: 8
             color: field.enabled ? root.sdk.colors.bg : root.sdk.colors.hover
@@ -335,7 +333,7 @@ Rectangle {
                     objectName:"piManagerReadme";width:parent.width;height:Math.max(32,contentHeight)
                     text:root.details.markdown || root.t("正在读取本地说明…","Reading local documentation…")
                     textFormat:TextEdit.MarkdownText;readOnly:true;selectByMouse:true;wrapMode:TextEdit.WrapAnywhere
-                    color:root.sdk.colors.ink;selectionColor:root.sdk.colors.accentBg;font.pixelSize:13*root.sdk.scale
+                    color:root.sdk.colors.ink;selectionColor:root.sdk.colors.selectionBg;selectedTextColor:root.sdk.colors.selectionText;font.pixelSize:13*root.sdk.scale
                     onLinkActivated:link=>root.openLink(link)
                 }
                 Item {width:1;height:8}
@@ -562,7 +560,6 @@ Rectangle {
                         textFormat:TextEdit.PlainText;color:root.sdk.colors.ink
                         placeholderText:root.t("粘贴 MCP 配置（JSON）", "Paste the MCP configuration (JSON)")
                         placeholderTextColor:root.sdk.colors.muted
-                        selectionColor:root.sdk.colors.accentBg;selectedTextColor:root.sdk.colors.ink
                         background:Rectangle {radius:8;color:root.sdk.colors.bg;border.color:mcpInput.activeFocus ? root.sdk.colors.accent : root.sdk.colors.line}
                         onTextChanged: { mcpDialog.nameRequired=false; mcpName.text=""; mcpDialog.resetResults() }
                     }
@@ -590,7 +587,6 @@ Rectangle {
                     TextArea {
                         readOnly:true;selectByMouse:true;wrapMode:TextEdit.Wrap;textFormat:TextEdit.PlainText
                         color:root.sdk.colors.ink;text:mcpDialog.previewText()
-                        selectionColor:root.sdk.colors.accentBg;selectedTextColor:root.sdk.colors.ink
                         background:Rectangle {radius:8;color:root.sdk.colors.bg;border.color:root.sdk.colors.line}
                     }
                 }

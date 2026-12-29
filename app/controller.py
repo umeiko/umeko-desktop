@@ -2983,6 +2983,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record.cowork = session.get("cowork", "")
         if "workbench" in meta:
             record.workbench = self._workbenches.restore(meta)
+        record.workbench_starter = meta.get("workbenchStarter", "")
         record.history = [] if target_file else copy.deepcopy(session.get("history", []))
         record.model = session.get("model") or record.model
         record.provider = session.get("provider") or record.provider
@@ -5430,6 +5431,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record.cowork = session.get("cowork", "")
         if "workbench" in metadata:
             record.workbench = self._workbenches.restore(metadata)
+        record.workbench_starter = metadata.get("workbenchStarter", "")
         record.external_pi = (
             session.get("runtime") == "external-pi"
             or metadata.get("runtime") == "external-pi"
