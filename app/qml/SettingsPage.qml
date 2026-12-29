@@ -367,7 +367,7 @@ Item {
                     }
                 }
             }
-            ActionButton { text: I18n.t("返回会话"); glyph: "arrow-left"; quiet: true; onClicked: root.back() }
+            ActionButton { objectName: "settingsBackButton"; text: I18n.t("返回会话"); glyph: "arrow-left"; quiet: true; onClicked: root.back() }
         }
         Rectangle { Layout.fillWidth: true; Layout.topMargin: 16; height: 1; color: Theme.line }
         RowLayout {

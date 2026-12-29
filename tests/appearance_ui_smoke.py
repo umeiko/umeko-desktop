@@ -453,6 +453,8 @@ assert sys.argv[2] in restore_fonts(Path(sys.argv[1]))
         backend.transcriptChanged.emit()
         for scale in (.75, 1.25):
             backend.setFontScale(scale)
+            window.setProperty("page", "chat")
+            wait(lambda: not find("sidebarWidthMotion").property("moving"), "Restore chat sidebar")
             settle()
             assert_inside(find("settingsButton"), find("sidebar"))
             assert_inside(find("searchChatsButton"), find("sidebar"))

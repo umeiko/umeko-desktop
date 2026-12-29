@@ -27,6 +27,35 @@ FORCE_STOP_ESCALATION_GRACE_S = 1.0
 STOP_TERMINAL = {'done': 'stopped', 'failed': 'stop_failed', 'timed_out': 'stop_timed_out'}
 RECOVERABLE_ACTIONS = ('prompt', 'staged-continue', 'resume-model')
 
+# These Pi commands can run without creating a chat turn. Keep the short label
+# and its explanation together across cold starts and reused runtimes.
+SESSION_ACTIVITY = {
+    'inspect': ('正在检查工具', '正在检查当前会话可用的工具、技能和 MCP 服务。'),
+    'reload': ('正在刷新资源', '正在重新加载当前会话的工具、技能和扩展。'),
+    'mcp-command': ('正在重连 MCP', '正在重新连接 MCP 服务并更新工具列表。'),
+    'warm': ('正在准备会话', '正在启动会话运行环境。'),
+    'load': ('正在加载会话', '正在为组件加载会话数据。'),
+    'open': ('正在切换会话', '正在读取所选会话的历史记录。'),
+    'new': ('正在创建会话', '正在初始化新会话。'),
+    'fork': ('正在创建分支', '正在从选定消息创建会话分支。'),
+    'navigate': ('正在切换分支', '正在恢复所选分支的会话上下文。'),
+    'side-open': ('正在打开侧聊', '正在为侧聊准备会话上下文。'),
+    'subagent-open': ('正在连接子代理', '正在连接子代理会话并读取任务状态。'),
+    'system-prompt': ('正在读取提示词', '正在获取当前会话的系统提示词。'),
+    'plugin-session-acquire': ('正在准备组件会话', '正在为组件创建或恢复会话。'),
+}
+
+
+def _set_command_phase(record, *, loading=False):
+    if loading:
+        record.phase, record.tool_status = 'loading', '正在加载 Pi'
+    elif record.action in ('prompt', 'compact', 'widget-notify', 'resume-model', 'staged-continue'):
+        record.phase = 'running'
+        record.tool_status = {'compact': '正在压缩上下文', 'staged-continue': '正在分阶段继续'}.get(record.action, '正在生成')
+    else:
+        record.phase = 'working'
+        record.tool_status = SESSION_ACTIVITY.get(record.action, ('正在更新会话', ''))[0]
+
 
 def _clear_network_activity(record):
     start = record.network_activity_start
@@ -965,10 +994,9 @@ class PiControllerMixin:
         record.pet_activity = 'thinking'
         record.prompt_started = time.monotonic() if action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') else None
         record.prompt_started_at = int(time.time() * 1000) if record.prompt_started is not None else 0
-        record.phase = "loading" if not record.ready else "running" if action in ("prompt", "compact", "widget-notify", "resume-model", "staged-continue") else "working"
+        _set_command_phase(record, loading=not record.ready)
         if getattr(self, '_reasoning_discovery', None):
             self._reasoning_discovery.update_activity()
-        record.tool_status = "正在加载 Pi" if record.phase == "loading" else "正在压缩上下文" if action == "compact" else "正在分阶段继续" if action == "staged-continue" else "正在生成" if record.phase == "running" else "正在处理"
         contexts = getattr(getattr(self, "gateway", None), "generation_contexts", None)
         if contexts is not None:
             # A command starts only after the previous turn has become idle.
@@ -1786,8 +1814,7 @@ class PiControllerMixin:
             record.ready, record.prewarming = True, False
             command, record.warm_command = record.warm_command, None
             if command and not record.cancelled:
-                record.phase = 'running' if record.action in ('prompt', 'compact', 'widget-notify', 'resume-model', 'staged-continue') else 'working'
-                record.tool_status = '正在压缩上下文' if record.action == 'compact' else '正在分阶段继续' if record.action == 'staged-continue' else '正在生成' if record.phase == 'running' else '正在处理'
+                _set_command_phase(record)
                 self._write_first_warm_command(record, command)
                 if record.phase == 'running' and getattr(record, 'pending_prompts', None):
                     self._flush_pending_prompts(record)
@@ -2009,9 +2036,9 @@ class PiControllerMixin:
         elif kind == "ready":
             record.ready = True
             self._subagents.process_ready(record)
-            if not record.cancelled:
-                record.phase = "running" if record.action in ("prompt", "compact", "widget-notify", "resume-model", "staged-continue") else "working"
-                record.tool_status = "正在压缩上下文" if record.action == "compact" else "正在分阶段继续" if record.action == "staged-continue" else "正在生成" if record.phase == "running" else "正在处理"
+            # A late ready notification cannot start a command after its done event.
+            if not record.cancelled and record.phase == 'loading':
+                _set_command_phase(record)
             if event.get("session"):
                 info = event["session"]
                 if record.id.startswith("pending-") and record.action == "prompt":

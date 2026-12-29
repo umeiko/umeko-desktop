@@ -305,7 +305,24 @@ Item {
             Row {
                 id: trailingRow; objectName: "composerSendControls"
                 anchors.right: parent.right; anchors.bottom: parent.bottom; spacing: 10
-                TaskStatus { id: taskStatus; objectName: "composerTaskStatus"; status: backend.turnStatus; compact: true; width: Theme.icon(13) + 6 + taskMetrics.advanceWidth; visible: state.length > 0 && footer.trailingBudget >= footer.actionWidth + footer.voiceReserve + width + 10; anchors.verticalCenter: parent.verticalCenter }
+                // Read tool details only while hovering. Session setup can run
+                // without starting a turn, so hide the previous receipt then.
+                readonly property string activity: {
+                    if (!taskStatus.hovered && !statusHover.hovered) return ""
+                    const info = backend.composerActivity
+                    if (!info?.hint) return ""
+                    return I18n.t(info.hint) + (info.tools?.length ? " · " + info.tools.join(", ") : "")
+                }
+                TaskStatus {
+                    id: taskStatus; objectName: "composerTaskStatus"
+                    status: backend.turnStatus; compact: true
+                    showHoverDetails: true
+                    activityHint: live && !status.waitingSubagent ? trailingRow.activity : ""
+                    width: Theme.icon(13) + 6 + taskMetrics.advanceWidth
+                    visible: state.length > 0 && (live || (!backend.loading && !backend.compacting))
+                        && footer.trailingBudget >= footer.actionWidth + footer.voiceReserve + width + 10
+                    anchors.verticalCenter: parent.verticalCenter
+                }
                 Text {
                     id: statusText; objectName: "composerStatus"
                     readonly property real availableWidth: footer.trailingBudget - footer.actionWidth - footer.voiceReserve
@@ -314,10 +331,19 @@ Item {
                         : taskStatus.state === "stopping" ? ""
                         : backend.compacting ? I18n.t(backend.toolStatus)
                         : backend.loading ? I18n.t(backend.toolStatus || "正在加载 Pi") : ""
-                    visible: text.length > 0 && availableWidth >= statusMetrics.advanceWidth
+                    visible: text.length > 0 && availableWidth >= Math.min(Theme.control(42), statusMetrics.advanceWidth)
+                    width: Math.max(0, Math.min(availableWidth, Math.ceil(statusMetrics.advanceWidth)))
+                    elide: Text.ElideRight; textFormat: Text.PlainText
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(10)
                     color: voiceButton.listening ? "#dc2626" : Theme.muted
                     anchors.verticalCenter: parent.verticalCenter
+                    HoverHandler { id: statusHover }
+                    HoverTip {
+                        objectName: "composerActivityTip"
+                        active: statusHover.hovered
+                        heading: !voiceButton.activeHere && trailingRow.activity ? statusText.text : ""
+                        text: voiceButton.activeHere ? statusText.text : trailingRow.activity || statusText.text
+                    }
                 }
                 VoiceInputButton {
                     id: voiceButton

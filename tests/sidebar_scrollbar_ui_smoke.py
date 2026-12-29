@@ -94,6 +94,12 @@ try:
     window.resize(1360, 860)
     QTest.qWait(400)
     listing, bar = find("projectList"), find("sidebarScrollBar")
+    divider, more = find("sidebarFooterDivider"), find("sidebarMoreBelow")
+    api = find("apiProxySidebarStatus")
+    footer = find("openCoworkButton") if find("openCoworkButton").isVisible() else find("settingsButton")
+    assert not api.isVisible() and api.height() == 0
+    assert divider.y() == listing.y() + listing.height() and 0 < footer.y() - divider.y() <= 10
+    assert not more.isVisible()
     assert listing.property("contentHeight") <= listing.height(), "short fixture overflowed the sidebar"
     assert not bar.isVisible(), "A scroll bar showed for a list that fits"
     capture("sidebar-scrollbar-short")
@@ -104,6 +110,7 @@ try:
     QTest.qWait(120)
 
     assert bar.isVisible(), "No scroll bar for an overflowing sidebar"
+    assert more.isVisible(), "Missing cue for rows below the viewport"
     assert not warnings, "\n".join(warnings)
     # The bar stays invisible until the pointer is inside the panel.
     QTest.mouseMove(window, QPoint(900, 400))
@@ -132,6 +139,7 @@ try:
     assert abs(bar.property("position") - (1 - bar.property("size"))) < .01, bar.property("position")
     assert thumb.y() + thumb.height() >= bar.height() - 2, (thumb.y(), thumb.height())
     assert thumb.isVisible(), "Handle disappeared while scrolled to the bottom"
+    assert not more.isVisible(), "The last project must not be shaded"
     capture("sidebar-scrollbar-dragged")
 
     # Wheel scrolling keeps the handle in sync with the list.
@@ -142,6 +150,7 @@ try:
     QCoreApplication.sendEvent(window, wheel)
     QTest.qWait(200)
     assert listing.property("contentY") < bottom - 1, "Wheel did not scroll the sidebar"
+    assert more.isVisible()
     assert bar.property("position") < position, (bar.property("position"), position)
 
     # The bar must not block the row it sits next to.

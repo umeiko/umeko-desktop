@@ -68,9 +68,12 @@ try:
     assert not loader.property("asynchronous")
     page = find("settingsPage")
     assert page.isVisible() and page.property("tab") == 0
-    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, center)
+    wait_for(lambda: not find("sidebar").isVisible(), "settings collapse")
+    back = find("settingsBackButton")
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, back.mapToScene(back.boundingRect().center()).toPoint())
     QTest.mouseMove(window, QPoint(10, 10))
     assert not page.isVisible()
+    wait_for(lambda: find("sidebar").width() == backend.sidebarWidth, "restore chat sidebar")
     QTest.keyClick(window, Qt.Key_Comma, Qt.ControlModifier)
     assert page.isVisible() and page.property("tab") == 0
 

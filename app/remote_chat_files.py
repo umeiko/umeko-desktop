@@ -188,6 +188,7 @@ class RemoteChatFiles(QObject):
         ``mode`` ``preview``: text/code/markdown, images and videos open in Umeko's
         viewers, other files as a read-only copy in the system program,
         folders in the file tree. ``external``: always the system program.
+        ``draft``: preview only, never hand an unsent attachment to the OS.
         """
         info = self.describe_item(dict(item or {}))
         if not info:
@@ -195,6 +196,7 @@ class RemoteChatFiles(QObject):
         view, workspace, _ = self._current()
         remote = self._remote_of(info)
         executor = self._executor()
+        draft = mode == 'draft'
         mode = 'external' if mode == 'external' else 'preview'
 
         def work():
@@ -214,8 +216,10 @@ class RemoteChatFiles(QObject):
             if mode == 'preview' and (kind in ('markdown', 'code', 'text') or (kind == 'image' and size <= INLINE_IMAGE_BYTES)):
                 result = executor.preview_server_file(remote, server)
                 if result.get('ok'):
-                    result.update(action='preview', kind=kind)
+                    result.update(action='preview', kind=kind, draft=draft)
                 return result
+            if draft and kind != 'video':
+                return {'ok': False, 'unsupportedPreview': True}
             result = executor.download_server_file(remote, server)
             if result.get('ok'):
                 # A video needs the full file, even when its index is at the end.
@@ -282,6 +286,8 @@ class RemoteChatFiles(QObject):
             # Fixed texts so the English UI can translate them (I18n.t looks up whole strings).
             if result.get('missing'):
                 self.c.toast.emit('服务器上没有这个文件')
+            elif result.get('unsupportedPreview'):
+                self.c.toast.emit('暂不支持预览此附件')
             elif result.get('tooLarge'):
                 self.c.toast.emit('文件超过 512 MiB，无法完整下载')
             else:
@@ -306,6 +312,9 @@ class RemoteChatFiles(QObject):
         if not rows:
             return
         row = rows[0]
+        if result.get('draft') and row['kind'] == 'image' and not row.get('preview'):
+            self.c.toast.emit(row.get('previewNote') or '图片暂不可预览')
+            return
         row['truncated'] = bool(result.get('truncated'))
         row['serverBytes'] = int(result.get('size') or 0)
         self.opened.emit(request_id, row)

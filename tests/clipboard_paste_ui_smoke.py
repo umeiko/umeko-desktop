@@ -39,6 +39,14 @@ def open_menu():
     return menu
 
 
+def click(name):
+    button = find(name)
+    assert button.isVisible() and button.isEnabled(), name
+    point = button.mapToScene(button.boundingRect().center()).toPoint()
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
+    QTest.qWait(200)
+
+
 def choose(menu, name):
     action = menu.findChild(QObject, 'chatInput' + name)
     assert action and action.property('enabled'), name
@@ -61,6 +69,7 @@ def paste(data, expected, *, via_menu=False):
 
 try:
     assert app.platformName() == 'offscreen'
+    backend.dismissProviderWelcome()
     QTest.qWait(150)
     prompt = find('promptInput')
     code = 'def hello():\n\treturn "中文𠮷 <tag>"\n'
@@ -124,6 +133,14 @@ try:
         assert path.suffix == '.txt' and path.read_bytes() == content.encode('utf-8')
         request = attachment_prompt('分析附件', backend.attachments)
         assert str(path) in request and content not in request
+        prompt.setProperty('text', '保留草稿')
+        click('previewComposerAttachment')
+        pane = find('webPane')
+        assert pane.property('mode') == 'document' and pane.property('opened')
+        assert Path(pane.property('documentPath')) == path
+        assert backend.attachments == [item] and prompt.property('text') == '保留草稿'
+        pane.dismiss()
+        QTest.qWait(350)
         backend.removeAttachment(item['id'])
 
     # File-only data can synthesize text from its URL. Both that representation
@@ -142,7 +159,13 @@ try:
     data.setImageData(image)
     paste(data, '', via_menu=True)
     assert len(backend.attachments) == 1 and backend.attachments[0]['kind'] == 'image'
-    backend.removeAttachment(backend.attachments[0]['id'])
+    draft = backend.attachments
+    click('previewComposerAttachment')
+    assert find('imagePreviewPicture').isVisible()
+    click('closeImagePreview')
+    assert backend.attachments == draft
+    click('removeComposerAttachment')
+    assert not backend.attachments
 
     for urls in ([], [QUrl('https://example.invalid/source.py')],
                  [QUrl.fromLocalFile(str(file.with_name('missing.txt')))]):

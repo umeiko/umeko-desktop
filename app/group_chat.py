@@ -184,7 +184,7 @@ class GroupChat(QObject):
             except (OSError, ValueError):
                 continue
             url = QUrl.fromLocalFile(str(path)).toString()
-            items.append({'id': url, 'url': url, 'name': path.name,
+            items.append({'id': url, 'url': url, 'path': str(path), 'name': path.name,
                           'kind': 'image' if path.suffix.lower() in IMAGE_SUFFIXES else 'file'})
             if len(items) == 8:
                 break

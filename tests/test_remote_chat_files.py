@@ -269,6 +269,16 @@ class RemoteChatFilesTests(unittest.TestCase):
         self.assertTrue(self.opened[0][1]['truncated'])
         self.assertEqual(len(Path(self.opened[0][1]['path']).read_bytes()), limit)
 
+    def test_draft_preview_never_launches_an_unsupported_file(self):
+        with mock.patch.object(WorkspaceExecutor, 'download_server_file') as download:
+            self.files.open(self.tool_item('/home/umeko-dev/app/doc.docx'), 'draft')
+            self.settle(lambda: '暂不支持预览此附件' in self.toasts.items)
+            self.assertIn('暂不支持预览此附件', self.toasts.items)
+            download.assert_not_called()
+        self.files.open(self.tool_item('/var/log/app.log'), 'draft')
+        self.settle(lambda: self.opened)
+        self.assertEqual(self.opened[0][1]['serverPath'], '/var/log/app.log')
+
     def test_too_large_notice_uses_mib(self):
         self.server.files['/home/umeko-dev/app/huge.iso'] = b'x'
         with mock.patch.object(WorkspaceExecutor, 'download_server_file',

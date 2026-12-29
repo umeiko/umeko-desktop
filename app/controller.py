@@ -31,7 +31,7 @@ from .npm_config import npm_environment
 from .storage import Store
 from .platform_support import conversation_workspace
 from .pi_sessions import PiSessionPool, SessionState, clean_extension_modes, clean_skill_modes, clean_blocked_tools
-from .controller_runtime import PiControllerMixin, RECOVERABLE_ACTIONS
+from .controller_runtime import PiControllerMixin, RECOVERABLE_ACTIONS, SESSION_ACTIVITY
 from .task_recovery import TaskRecoveryStore, build_resume_prompt, is_valid_session_file, MAX_CONCURRENT_RESUMES
 from .remote_environments import RemoteEnvironments, valid_ssh_target
 from .remote_service import RemoteServiceClient
@@ -3020,7 +3020,41 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property(str, notify=chatChanged)
     def toolStatus(self):
+        if self._view.operation:
+            return "正在保存 MCP 配置"
         return self._view.tool_status
+
+    @Property("QVariantMap", notify=chatChanged)
+    def composerActivity(self):
+        """Describe only the current operation, never a previous turn or its arguments."""
+        record = self._view
+        if record.operation:
+            return {'hint': '正在验证并保存 MCP 服务配置。'}
+        if self.compacting:
+            return {'hint': '正在整理历史消息，为后续对话腾出上下文空间。'}
+        if not record.busy or record.cancelled:
+            return {}
+        if record.action in SESSION_ACTIVITY:
+            return {'hint': SESSION_ACTIVITY[record.action][1]}
+        if record.phase == 'loading':
+            return {'hint': '正在启动会话运行环境。'}
+        if record.approval:
+            return {'hint': '等待你的确认'}
+        if record.network_retry:
+            return {'hint': '正在重试模型请求。'}
+        if record.preparing_tools:
+            return {'hint': '正在准备工具调用', 'tools': [t['name'] for t in record.preparing_tools if t.get('name')][:3]}
+        if record.active_tool_ids:
+            row = next((m for m in reversed(record.messages) if m.get('role') == 'assistant'), {})
+            names = [t['name'] for t in row.get('tools', ()) if t.get('state') == 'running' and t.get('name')]
+            return {'hint': '正在运行工具', 'tools': list(dict.fromkeys(names))[:3]}
+        if record.action == 'widget-notify':
+            return {'hint': '正在响应组件或其他会话发来的消息。'}
+        if record.action == 'staged-continue':
+            return {'hint': '正在分阶段继续'}
+        if record.action == 'resume-model':
+            return {'hint': '正在恢复模型生成。'}
+        return {'hint': '正在生成回复。' if record.phase == 'running' else '正在等待会话操作完成。'}
 
     @Property(bool, notify=chatChanged)
     def compactionAvailable(self):

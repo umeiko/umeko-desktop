@@ -14,6 +14,8 @@ Item {
     property double nowMs: Date.now()
     property bool waitingApproval: false
     property bool externalHovered: false
+    property bool showHoverDetails: false
+    property string activityHint: ""
     // Cowork rows show unread conversations as text only; other callers keep the icon.
     property bool hideUnreadIcon: false
     readonly property string state: status.state || ""
@@ -183,8 +185,12 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
         }
     }
-    HoverHandler { id: statusPointer; enabled: root.iconOnly || root.timerVisible || root.boldIcons }
-    HoverTip { objectName: "taskStatusTip"; active: root.hovered; text: root.tooltipText }
+    HoverHandler { id: statusPointer; enabled: root.showHoverDetails || root.iconOnly || root.timerVisible || root.boldIcons }
+    HoverTip {
+        objectName: "taskStatusTip"; active: root.hovered
+        heading: root.activityHint ? root.tooltipText : ""
+        text: root.activityHint || root.tooltipText
+    }
     Accessible.role: Accessible.StaticText
     Accessible.name: text + (status.detail ? " · " + status.detail : "")
 }

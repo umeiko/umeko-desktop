@@ -353,7 +353,11 @@ ApplicationWindow {
     readonly property bool groupPageOpen: page === "sessionGroup"
     onGroupPageOpenChanged: if (!groupPageOpen) webPane.dismiss()
     readonly property bool previewSidebarCollapsed: webPane.opened && (page === "chat" || groupPageOpen) && width - Math.min(sidebarPreferredWidth, sidebarMaximumWidth) < chatMinimumWidth + webMinimumWidth
-    readonly property bool sidebarLayoutCollapsed: !searchVisible && (sidebarCollapsed || previewSidebarCollapsed)
+    // Settings has its own navigation. Temporary toggles here must not change
+    // the saved chat layout or reset the session list's scroll position.
+    property bool settingsSidebarExpanded: false
+    readonly property bool sidebarLayoutCollapsed: page === "settings" ? !settingsSidebarExpanded
+        : !searchVisible && (sidebarCollapsed || previewSidebarCollapsed)
     readonly property real webMaximumWidth: Math.max(webMinimumWidth, mainArea.width - chatMinimumWidth)
     function showChatWidthLimitHint() {
         const text = Character.scene("layout.tooNarrow", "")
@@ -373,7 +377,7 @@ ApplicationWindow {
     readonly property real sidebarMaximumWidth: Math.min(480, width - 760)
     property bool sidebarCollapseHintPending: false
     function showSidebarCollapseHint() {
-        if (!sidebarCollapseHintPending || !sidebarCollapsed || sidebarWidthMotion.moving) return
+        if (!sidebarCollapseHintPending || !sidebarLayoutCollapsed || sidebarWidthMotion.moving) return
         sidebarCollapseHintPending = false
         sidebarToggle.flashCollapseHint()
     }
@@ -384,6 +388,10 @@ ApplicationWindow {
     }
     function toggleSidebar() {
         sidebarCollapseHintPending = false; sidebarToggle.stopCollapseHint()
+        if (page === "settings") {
+            settingsSidebarExpanded = !settingsSidebarExpanded
+            return
+        }
         sidebarCollapsed = !sidebarCollapsed; saveSidebarLayout()
     }
     function settings(tab) {
@@ -577,6 +585,32 @@ ApplicationWindow {
         remoteOpenRequest = ""
         videoViewer.show(item)
     }
+    function previewDraftAttachment(item) {
+        remoteOpenRequest = ""
+        if (item.kind === "web") { previewChatWeb(item); return }
+        if (item.source === "remote" && !item.localPath) {
+            remoteOpenRequest = backend.remoteFiles.open(item, "draft")
+            return
+        }
+        // Resolve on click only. Draft images have a URL in 'preview', unlike chat media.
+        // For a pasted file in a remote workspace the local copy is available
+        // even while its upload is in progress. Never treat a server path as local.
+        const info = backend.chatboxFileInfo(item.localPath || item.path)
+        if (!info.path) { backend.toast("文件已移动或不存在"); return }
+        const document = info.kind === "file" && /\.(pdf|xlsx)$/i.test(info.path)
+            ? Object.assign({}, info, {kind: info.path.split(".").pop().toLowerCase()}) : info
+        if (["markdown", "code", "text", "pdf", "xlsx"].includes(document.kind)) {
+            const mode = webPane.opened ? webPane.mode : ""
+            const conversation = mode === "side" ? backend.sideChat.conversation
+                : mode === "subagent" ? backend.subagents.conversation : null
+            previewChatDocument(document, mode === "plugin" ? backend.desktopPlugins.page.id : "", conversation)
+        } else if (info.kind === "audio") {
+            chatboxAudio.toggle("draft:" + item.id, info.path)
+        } else if (info.kind === "file" || (info.kind === "image" && !info.preview)) {
+            // A preview click must not launch an executable via the OS file association.
+            backend.toast(info.previewNote || "暂不支持预览此附件")
+        } else previewChatImage(info)
+    }
     function previewChatImage(item, siblings) {
         if (item.kind === "web") { previewChatWeb(item); return }
         // Remote items never fall back to a local file check: a Windows server
@@ -611,6 +645,9 @@ ApplicationWindow {
         if (page !== "settings") backend.cancelVisionSetup()
         if (videoViewer.visible) videoViewer.close()
         if (page === "settings") {
+            settingsSidebarExpanded = false
+            searchVisible = false
+            searchFocusPending = false
             settingsVisited = true
             backend.ensureSettingsDependenciesReady()
         }
@@ -888,8 +925,8 @@ ApplicationWindow {
             x: window.macChromeLayout ? macTrafficLights.x + macTrafficLights.implicitWidth + 14 : 10
             anchors.verticalCenter: parent.verticalCenter
             width: Theme.control(28); height: Theme.control(28)
-            hint: window.sidebarCollapsed ? I18n.t("展开侧栏（Ctrl+B）") : I18n.t("收起侧栏（Ctrl+B）")
-            Accessible.name: window.sidebarCollapsed ? I18n.t("展开侧栏") : I18n.t("收起侧栏")
+            hint: window.sidebarLayoutCollapsed ? I18n.t("展开侧栏（Ctrl+B）") : I18n.t("收起侧栏（Ctrl+B）")
+            Accessible.name: window.sidebarLayoutCollapsed ? I18n.t("展开侧栏") : I18n.t("收起侧栏")
             property real collapseHint: 0
             function flashCollapseHint() { collapseHintPulse.restart() }
             function stopCollapseHint() { collapseHintPulse.stop(); collapseHint = 0 }
@@ -1100,7 +1137,7 @@ ApplicationWindow {
             // Keep content at its expanded width while the outer panel reveals or clips it.
             width: Math.max(window.sidebarMinimumWidth, sidebarResizeHandle.resizing ? sidebarResizeHandle.dragWidth : Math.min(window.sidebarPreferredWidth, window.sidebarMaximumWidth))
             anchors.top: parent.top; anchors.bottom: parent.bottom
-            enabled: (!window.sidebarCollapsed || window.searchVisible) && !sidebarWidthMotion.moving
+            enabled: !window.sidebarLayoutCollapsed && !sidebarWidthMotion.moving
             Item { anchors.fill: parent; visible: !window.searchVisible
             Row {
                 id: sidebarActions
@@ -1256,7 +1293,7 @@ ApplicationWindow {
                 id: sessionList
                 coworkMode: false
                 x: 12; y: sidebarSectionHeader.y + sidebarSectionHeader.height + 9
-                width: parent.width - 24; height: apiStatus.y - y - 16
+                width: parent.width - 24; height: Math.max(0, apiStatus.y - y - 9)
             }
             Loader {
                 id: coworkSessions
@@ -2032,9 +2069,25 @@ ApplicationWindow {
                 anchors.fill: parent; anchors.margins: 7; radius: 10; z: 21; visible: projectDrop.containsDrag && !projectDrop.internalSession; color: projectDrop.sessionDrop ? "transparent" : Theme.accentBg; border.color: Theme.accent
                 Column { anchors.horizontalCenter: parent.horizontalCenter; y: projectDrop.sessionDrop ? 12 : parent.height / 2 - height / 2; spacing: 12; Glyph { name: projectDrop.sessionDrop ? "chat" : "folder"; width: Theme.icon(26); height: Theme.icon(26); anchors.horizontalCenter: parent.horizontalCenter } Text { font.family: Theme.fontFamily; text: projectDrop.sessionDrop ? (projectDrop.targetProjectTitle ? I18n.t("导入会话到 %1").replace("%1", projectDrop.targetProjectTitle) : I18n.t("导入 JSONL 会话")) : I18n.t("打开项目文件夹"); color: Theme.accent; font.pixelSize: Theme.font(12, visible) } }
             }
+            // Keep the fixed controls visibly separate from the last scrollable row.
+            Rectangle {
+                id: sidebarDivider; objectName: "sidebarFooterDivider"
+                anchors.top: sessionList.bottom; anchors.left: parent.left
+                width: parent.width - 1; height: 1; color: Theme.line
+                Rectangle {
+                    objectName: "sidebarMoreBelow"
+                    readonly property var list: backend.cowork.active ? coworkSessions.item : sessionList
+                    visible: !!list && !list.atYEnd && list.contentHeight > list.height
+                    anchors.bottom: parent.top; width: parent.width; height: 9
+                    gradient: Gradient {
+                        GradientStop { position: 0; color: Qt.alpha(Theme.ink, 0) }
+                        GradientStop { position: 1; color: Qt.alpha(Theme.ink, 0.08) }
+                    }
+                }
+            }
             Item {
                 id: apiStatus; objectName: "apiProxySidebarStatus"; visible: backend.serverRunning
-                x: 26; anchors.bottom: coworkButton.visible ? coworkButton.top : settingsButton.top; anchors.bottomMargin: 9; width: parent.width - 52; height: 29
+                x: 26; anchors.bottom: coworkButton.visible ? coworkButton.top : settingsButton.top; anchors.bottomMargin: visible ? 9 : 0; width: parent.width - 52; height: visible ? 29 : 0
                 Rectangle { x: 1; y: 10; width: 6; height: 6; radius: 3; color: "#72a783" }
                 Text { font.family: Theme.fontFamily; x: 17; y: 5; width: Math.max(0, apiPort.x - x - 8); elide: Text.ElideRight; text: I18n.t("API 代理运行中"); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
                 Text { id: apiPort; anchors.right: parent.right; y: 5; text: ":" + UiSettings.server.port; color: Theme.muted; font.pixelSize: Theme.font(10, visible); font.family: "Consolas" }
@@ -2105,7 +2158,7 @@ ApplicationWindow {
         id: sidebarResizeHandle; objectName: "sidebarResizeHandle"
         x: sidebar.width - width / 2; y: header.height; width: 22; height: window.height - header.height - 5; z: 40
         // A PID target change must not hide the active handle and cancel its grab.
-        visible: resizing || !window.sidebarCollapsed && !sidebarWidthMotion.moving; enabled: !chatSelection.dragging
+        visible: resizing || !window.sidebarLayoutCollapsed && !sidebarWidthMotion.moving; enabled: !chatSelection.dragging
         cursorShape: Qt.SizeHorCursor; hoverEnabled: true; preventStealing: true
         readonly property bool resizing: sidebarGesture.active
         readonly property real dragWidth: sidebarGesture.dragWidth
@@ -2123,7 +2176,8 @@ ApplicationWindow {
                 // Preserve the last committed width for the next expansion.
                 sidebarWidthMotion.snapTo(Qt.rect(0, 0, releasedWidth + 1, 1))
                 window.sidebarCollapseHintPending = true
-                window.sidebarCollapsed = true
+                if (window.page === "settings") window.settingsSidebarExpanded = false
+                else window.sidebarCollapsed = true
                 sidebarGesture.end()
                 if (releasedWidth >= 0.5) sidebarWidthMotion.moving = true
             } else {

@@ -83,8 +83,35 @@ def check_turn_lifecycle():
     record = live_turn("ui-finished", phase="loading")
     assert_turn("running", "运行中")
     record.phase = "running"
+    backend._handle_pi_event(record, {"type": "tool_args_preparing", "tools": [{"id": "t", "name": "read"}]})
+    settle()
+    receipt = find('composerTaskStatus')
+    QTest.mouseMove(window, receipt.mapToScene(receipt.boundingRect().center()).toPoint())
+    QTest.qWait(680)
+    tool_tip = receipt.findChild(QObject, 'taskStatusTip')
+    assert tool_tip.property('shown') and 'read' in tool_tip.property('text')
     backend._handle_pi_event(record, {"type": "done"})
     settle()
+    assert_turn("finished", "已完成", "check")
+
+    # Inspection is a session operation, not a new user turn. A previous
+    # completion receipt must not compete with its activity label.
+    record.action, record.phase = 'inspect', 'loading'
+    backend._handle_pi_event(record, {"type": "ready"})
+    settle()
+    activity = find('composerStatus')
+    assert activity.isVisible() and activity.property('text') == '正在检查工具'
+    assert not find('composerTaskStatus').isVisible()
+    QTest.mouseMove(window, activity.mapToScene(activity.boundingRect().center()).toPoint())
+    QTest.qWait(680)
+    tip = activity.findChild(QObject, 'composerActivityTip')
+    assert tip.property('shown') and 'MCP' in tip.property('text')
+    backend._handle_pi_event(record, {"type": "done"})
+    settle()
+    assert not activity.isVisible() and not tip.property('shown')
+    backend._handle_pi_event(record, {"type": "ready"})
+    settle()
+    assert not backend.loading and not activity.isVisible()
     assert_turn("finished", "已完成", "check")
 
     record = live_turn("ui-failed")

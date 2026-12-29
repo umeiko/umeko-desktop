@@ -83,7 +83,13 @@ Flickable {
                 readonly property string usage: databaseAttachable
                     ? (modelData.databaseUsage || (databaseTable ? "database" : "ordinary")) : "ordinary"
                 readonly property bool indexed: usage !== "ordinary"
-                readonly property real markerWidth: indexed ? Theme.icon(16) + Theme.control(6) : 0
+                readonly property real markerWidth: databaseAttachable ? Theme.control(indexed ? 28 : 22) : 0
+                readonly property bool canPreview: !terminal && !!(modelData.localPath || (!uploading && modelData.path))
+                    && typeof root.Window.window?.previewDraftAttachment === "function"
+                readonly property string audioKey: "draft:" + modelData.id
+                readonly property bool playing: canPreview && typeof chatboxAudio !== "undefined" && !!chatboxAudio
+                    && chatboxAudio.activeKey === audioKey && chatboxAudio.playing
+                Component.onDestruction: if (typeof chatboxAudio !== "undefined" && chatboxAudio) chatboxAudio.deactivate(audioKey)
                 readonly property string usageHint: {
                     if (modelData.indexing) return I18n.t("索引中…")
                     if (usage === "existing") return I18n.t("使用资料库中的文档")
@@ -102,11 +108,11 @@ Flickable {
                 height: root.chipHeight
                 radius: terminal ? 10 : 7
                 color: terminal ? (Theme.dark ? Theme.accentBg : Theme.bg) : Theme.accentBg
-                border.color: terminal ? Theme.line : "transparent"
+                border.color: terminal ? Theme.line : playing || previewButton.hovered ? Qt.alpha(Theme.accent, 0.45) : "transparent"
                 opacity: uploading ? 0.65 : 1
                 HoverHandler { id: attachmentHover }
                 HoverTip {
-                    active: (chip.terminal || attachmentName.truncated) && attachmentHover.hovered && !removeButton.hovered && !chip.databaseAttachable
+                    active: !chip.canPreview && (chip.terminal || attachmentName.truncated) && attachmentHover.hovered && !removeButton.hovered && !chip.databaseAttachable
                     heading: chip.terminal ? I18n.t("终端") + " · " + chip.modelData.name : ""
                     text: chip.folder ? I18n.t("启动目录") + " · " + chip.folder : chip.modelData.name
                 }
@@ -131,26 +137,53 @@ Flickable {
                     font.pixelSize: Theme.font(chip.terminal ? 12 : 10, visible)
                     font.weight: chip.terminal ? Font.DemiBold : Font.Normal
                 }
-                StyledIcon {
-                    objectName: "databaseAttachmentIcon"
-                    visible: chip.indexed
-                    assetName: visible ? "file-database" : ""
-                    tint: Theme.accent
-                    x: attachmentName.x + attachmentName.width + Theme.control(6)
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Theme.icon(16)
-                    height: width
+                AbstractButton {
+                    id: previewButton
+                    objectName: "previewComposerAttachment"
+                    visible: chip.canPreview
+                    anchors { left: parent.left; right: usageButton.left; top: parent.top; bottom: parent.bottom }
+                    hoverEnabled: true
+                    Accessible.name: I18n.t("预览附件") + " · " + chip.modelData.name
+                    background: Rectangle {
+                        color: "transparent"; radius: chip.radius
+                        border.color: previewButton.visualFocus ? Theme.accent : "transparent"
+                    }
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    HoverTip {
+                        active: previewButton.hovered && !databaseUsageMenu.visible
+                        heading: attachmentName.truncated ? chip.modelData.name : ""
+                        text: chip.playing ? I18n.t("暂停") : I18n.t("点击预览附件")
+                    }
+                    onClicked: root.Window.window.previewDraftAttachment(chip.modelData)
+                    TapHandler {
+                        enabled: chip.databaseAttachable && usageButton.enabled
+                        acceptedButtons: Qt.RightButton
+                        onTapped: usageButton.openMenu()
+                    }
                 }
-                // Leave the remove button its own target. The whole file opens
-                // the usage menu, including when there is no database marker.
+                // The file, database action and remove button have separate hit targets.
                 AbstractButton {
                     id: usageButton
                     objectName: "databaseAttachmentUsageButton"
                     visible: chip.databaseAttachable
                     enabled: !chip.modelData.indexing
-                    anchors { left: parent.left; right: removeButton.left; top: parent.top; bottom: parent.bottom }
+                    anchors { right: removeButton.left; top: parent.top; bottom: parent.bottom }
+                    width: chip.markerWidth
                     hoverEnabled: true
                     Accessible.name: chip.modelData.name + " · " + chip.usageHint
+                    StyledIcon {
+                        objectName: "databaseAttachmentIcon"
+                        visible: chip.indexed
+                        assetName: visible ? "file-database" : ""
+                        tint: Theme.accent
+                        anchors.centerIn: parent
+                        width: Theme.icon(16); height: width
+                    }
+                    Glyph {
+                        visible: !chip.indexed
+                        name: "chevron-down"; color: Theme.muted
+                        anchors.centerIn: parent; width: Theme.icon(13); height: width
+                    }
                     background: Rectangle {
                         color: "transparent"
                         radius: chip.radius

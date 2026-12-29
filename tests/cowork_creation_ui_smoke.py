@@ -173,7 +173,7 @@ def test():
             assert cowork.webNetwork.settings['tlsVersion'] == '1.2'
             assert cowork.webNetwork.settings['proxyDns'] is True
             assert web.route({'scope': web.scope, 'toolPreferences': {}})['toolPreferences']['mode'] == 'direct'
-            click('settingsButton')
+            click('settingsBackButton')
             ordinary = backend._view
             ordinary.resources['toolCatalog'] = [
                 {'name': name, 'owner': f'builtin:{name}',
