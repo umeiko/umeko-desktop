@@ -15,6 +15,7 @@ from app.pi_terminal import console_runtime, prepare_terminal, powershell_litera
 from app.pi_runtime import PACKAGE, node_executable
 from app.pi_sessions import clean_extension_modes
 from app.filesystem_paths import filesystem_path
+from tests.test_session_files import wait
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / "runtime/releases/coding-1.5.2"
@@ -22,6 +23,14 @@ APP = QCoreApplication.instance() or QCoreApplication([])
 
 
 class NativeExtensionTests(unittest.TestCase):
+    def inspect_payload(self, controller):
+        # Cold Pi startup waits for the capability catalog before registering tools.
+        with patch.object(controller._pool, "start") as start:
+            self.assertTrue(controller._command_pi("inspect"))
+            wait(lambda: start.called, seconds=6)
+            start.assert_called_once()
+            return start.call_args.args[-1]
+
     def test_desktop_builtin_can_be_disabled_for_one_chat(self):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ,{"UMEKO_DATA_DIR":temp}):
             c=Controller(ROOT)
@@ -33,9 +42,10 @@ class NativeExtensionTests(unittest.TestCase):
                 manager.setExtensionMode("fixture","disabled")
                 self.assertEqual(record.extension_modes,{"builtin:codemode":"disabled"})
                 self.assertEqual(c.store.data["sessionMeta"][record.id]["extensionModes"],record.extension_modes)
-                with patch.object(c._pool,"start") as start:
-                    c._command_pi("inspect")
-                    self.assertEqual(start.call_args.args[-1]["sessionExtensions"],{"builtin:codemode":False})
+                c.browserControl.set_granted(record, True)
+                payload = self.inspect_payload(c)
+                self.assertEqual(payload["sessionExtensions"], {"builtin:codemode": False})
+                self.assertEqual(payload["browserUseSession"], record.id)
             finally:c.close()
 
     def test_invalid_chat_modes_do_not_break_session_loading(self):
@@ -63,9 +73,11 @@ class NativeExtensionTests(unittest.TestCase):
                 c._view=first
                 manager.setExtensionMode("fixture","disabled")
                 self.assertEqual(manager.extensionModes,{"builtin:mcp":"disabled"})
-                with patch.object(c._pool,"start") as start:
-                    c._command_pi("inspect")
-                    self.assertEqual(start.call_args.args[-1]["sessionExtensions"],{"builtin:mcp":False})
+                other.id = "other-chat"
+                c.browserControl.set_granted(other, True)
+                payload = self.inspect_payload(c)
+                self.assertEqual(payload["sessionExtensions"], {"builtin:mcp": False})
+                self.assertEqual(payload["browserUseSession"], "")
                 first.phase="idle"
                 manager.setExtensionMode("fixture","not-an-option")
                 self.assertEqual(manager.extensionModes,{"builtin:mcp":"disabled"})
