@@ -839,6 +839,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._start_catalog_timer()
         from .cowork import Cowork
         self._cowork = Cowork(self)
+        from .workbench import Workbenches
+        self._workbenches = Workbenches(self)
         self._local_occupancy = None
         self._voice_input.stateChanged.connect(self._local_activity_changed)
         for source in (self._side_chat, self._database, self._quote_mem, self._cowork.study):
@@ -1115,6 +1117,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property(QObject, constant=True)
     def sessionGroup(self):
         return self._session_group
+
+    @Property(QObject, constant=True)
+    def workbenches(self):
+        return self._workbenches
 
     def _new_view(self, workspace=None):
         if not self._welcome_greetings:
@@ -2613,6 +2619,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return False
         record = self._new_view(session.get("workspace") or self.store.data["workspace"])
         record.cowork = session.get("cowork", "")
+        if "workbench" in meta:
+            record.workbench = self._workbenches.restore(meta)
         record.history = [] if target_file else copy.deepcopy(session.get("history", []))
         record.model = session.get("model") or record.model
         record.provider = session.get("provider") or record.provider
@@ -5032,6 +5040,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         session_id = session["id"]
         metadata = self.store.data["sessionMeta"].get(session_id, {})
         record.cowork = session.get("cowork", "")
+        if "workbench" in metadata:
+            record.workbench = self._workbenches.restore(metadata)
         record.external_pi = (
             session.get("runtime") == "external-pi"
             or metadata.get("runtime") == "external-pi"

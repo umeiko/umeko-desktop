@@ -137,6 +137,8 @@ var ITEMS = [
     { id: "local-capabilities", title: "本地能力管理 (引擎与权重)", titleEn: "Local capabilities", category: "本地能力与环境", categoryEn: "Local & Environment",
       keywords: "本地模型 引擎 权重 asr tts irodori irodori-tts 生图 cowork 远程引擎 remote engine 下载",
       tab: 11, target: "openLocalCapabilities" },
+    { id: "workbench", title: "启用工作台", titleEn: "Enable workbenches", category: "本地能力与环境", categoryEn: "Local & Environment",
+      keywords: "workbench 工作台 搭建 侧栏 widget", tab: 11, target: "desktopWorkbenchEnabled" },
     { id: "cowork", title: "Cowork 协作模式", titleEn: "Cowork mode", category: "本地能力与环境", categoryEn: "Local & Environment",
       keywords: "cowork 协同办公 角色 目录 侧栏",
       tab: 11, target: "desktopCoworkEnabled" },
