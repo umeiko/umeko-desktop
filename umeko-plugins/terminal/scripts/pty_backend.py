@@ -1,5 +1,5 @@
 """Native ConPTY on Windows; a controlling POSIX PTY on macOS/Linux."""
-import os, queue, signal, subprocess, threading, time
+import os, queue, signal, subprocess, sys, threading, time
 
 
 class Writer:
@@ -123,25 +123,56 @@ if os.name=='nt':
             ClosePseudoConsole(self.console);self.writer.join(.5)
             for handle in (self.job,self.process,self.write_handle,self.read_handle):
                 if handle:CloseHandle(handle)
-else:
-    import sys
+elif sys.platform.startswith('linux'):
+    import errno
+    import fcntl
+    import select
+    import stat
+    import struct
+    import termios
     from ptyprocess import PtyProcess
 
-    def spawn_pty(argv, cwd, env, columns, rows):
-        if not sys.platform.startswith('linux'):
-            return PtyProcess.spawn(argv, cwd=str(cwd), env=env, dimensions=(rows, columns))
+    def _executable(command, cwd, env):
+        # Resolve relative PATH components in the child's working directory.
+        # Report errors here, before posix_spawn can return a wrapper PID.
+        search = [''] if os.path.dirname(command) else os.get_exec_path(env)
+        denied = None
+        for directory in search:
+            path = os.path.join(cwd, directory, command)
+            try:
+                mode = os.stat(path).st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except PermissionError:
+                denied = path
+                continue
+            if stat.S_ISREG(mode) and os.access(path, os.X_OK):
+                return path
+            denied = path
+        if denied is not None:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), denied)
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), command)
 
-        # The plugin already has reader/writer threads. Let libc create the
-        # session and open its controlling tty without running Python after fork.
-        import fcntl, struct, termios
+    def spawn_pty(argv, cwd, env, columns, rows):
+        cwd = os.path.abspath(cwd)
+        executable = _executable(argv[0], cwd, env)
         master, slave = os.openpty()
         try:
+            os.set_blocking(master, False)
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
+            # Open after setsid to acquire a controlling tty. Close even
+            # explicitly inheritable parent descriptors in the child only.
             actions = [(os.POSIX_SPAWN_OPEN, 0, os.ttyname(slave), os.O_RDWR, 0),
                        (os.POSIX_SPAWN_DUP2, 0, 1), (os.POSIX_SPAWN_DUP2, 0, 2)]
-            # posix_spawn has no cwd argument on Python 3.12. Pass every
-            # value as a positional parameter and keep the shell's PID.
-            command = ['sh', '-c', 'CDPATH= cd "$1" && shift && exec "$@"', 'sh', str(cwd), *argv]
+            if hasattr(os, 'POSIX_SPAWN_CLOSEFROM'):
+                actions.append((os.POSIX_SPAWN_CLOSEFROM, 3))
+            else:
+                actions.extend((os.POSIX_SPAWN_CLOSE, int(fd))
+                               for fd in os.listdir('/proc/self/fd') if int(fd) > 2)
+            # Python 3.12 has no posix_spawn cwd argument. Pass paths and
+            # arguments as data and exec in place to retain the session PID.
+            command = ['sh', '-c', 'CDPATH= cd "$1" && shift && exec "$@"',
+                       'sh', cwd, executable, *argv[1:]]
             pid = os.posix_spawn('/bin/sh', command, env, setsid=True, file_actions=actions,
                                  setsigdef=(signal.SIGPIPE,))
             return PtyProcess(pid, master)
@@ -151,9 +182,135 @@ else:
         finally:
             os.close(slave)
 
+    def _session_groups(sid):
+        # Job-control shells put background jobs in their own process groups.
+        # Those groups can still own the slave after the leader has exited.
+        groups = set()
+        for name in os.listdir('/proc'):
+            if not name.isdigit():
+                continue
+            try:
+                with open('/proc/' + name + '/stat', 'rb') as status:
+                    # comm can contain whitespace and closing parentheses.
+                    state, _, group, session = status.read().rsplit(b') ', 1)[1].split()[:4]
+                if int(session) == sid and state != b'Z' and int(group) > 0:
+                    groups.add(int(group))
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                continue
+        return groups
+
+    class NativePty(Writer):
+        def __init__(self, argv, cwd, env, columns, rows):
+            self.process = spawn_pty(argv, cwd, env, columns, rows)
+            self.pid = self.process.pid
+            self._reap = threading.Lock()
+            self._io = threading.Lock()
+            self._write_error = None
+            self.start_writer()
+
+        def _ready(self, event, deadline=None):
+            # Never hold either lock while waiting for the peer. Recheck
+            # closed under _io before using a possibly recycled descriptor.
+            poller = select.poll()
+            with self._io:
+                if self.closed:
+                    return False
+                poller.register(self.process.fd, event)
+            while not self.closed:
+                if deadline is not None and time.monotonic() >= deadline:
+                    self._write_error = 'Terminal input timed out'
+                    raise TimeoutError(self._write_error)
+                if poller.poll(50):
+                    return True
+            return False
+
+        def read(self):
+            while self._ready(select.POLLIN):
+                with self._io:
+                    if self.closed:
+                        break
+                    try:
+                        return os.read(self.process.fd, 32768)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        break
+            return b''
+
+        def write(self, text):
+            if self._write_error:
+                raise OSError(self._write_error)
+            super().write(text)
+
+        def write_bytes(self, data):
+            # Bypass BufferedRWPair: a blocked buffered write would also
+            # prevent fileobj.close() from acquiring the buffer's lock.
+            deadline = time.monotonic() + 5
+            while data:
+                if not self._ready(select.POLLOUT, deadline):
+                    raise OSError('Terminal is closed')
+                with self._io:
+                    if self.closed:
+                        raise OSError('Terminal is closed')
+                    try:
+                        data = data[os.write(self.process.fd, data):]
+                    except BlockingIOError:
+                        continue
+
+        def resize(self, columns, rows):
+            with self._io:
+                if not self.closed:
+                    self.process.setwinsize(rows, columns)
+
+        def _running(self):
+            # Raw reads never set PtyProcess.flag_eof, so isalive uses WNOHANG.
+            with self._reap:
+                return self.process.isalive()
+
+        def isalive(self):
+            return not self.closed and self._running()
+
+        def exit_code(self):
+            with self._reap:
+                return self.process.exitstatus
+
+        def _terminate_session(self):
+            for sig, grace in ((signal.SIGHUP, .15), (signal.SIGTERM, .15), (signal.SIGKILL, .5)):
+                groups = _session_groups(self.pid)
+                if self._running():
+                    groups.add(self.pid)
+                for group in groups:
+                    try:
+                        os.killpg(group, sig)
+                    except ProcessLookupError:
+                        pass
+                deadline = time.monotonic() + grace
+                while time.monotonic() < deadline:
+                    if not self._running() and not _session_groups(self.pid):
+                        return
+                    time.sleep(.01)
+            if self._running() or _session_groups(self.pid):
+                raise TimeoutError('Terminal session did not terminate')
+
+        def close(self):
+            with self._io:
+                if self.closed:
+                    return
+                self.closed = True
+            self.stop_writer()
+            try:
+                self._terminate_session()
+            finally:
+                self.writer.join(.5)
+                self.process.fileobj.close()
+                self.process.closed = True
+                self.process.fd = -1
+else:
+    from ptyprocess import PtyProcess
+
     class NativePty(Writer):
         def __init__(self,argv,cwd,env,columns,rows):
-            self.process=spawn_pty(argv,cwd,env,columns,rows)
+            self.process=PtyProcess.spawn(argv,cwd=str(cwd),env=env,dimensions=(rows,columns))
             self.lifecycle=threading.Lock()
             self.pid=self.process.pid;self._exit=None;self.start_writer()
         def read(self):
