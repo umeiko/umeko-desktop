@@ -523,6 +523,41 @@ test("UTF-8 cursors and monitor gaps keep whole graphemes", async () => {
   }
 });
 
+for (const [cluster, bytes] of [["e" + "\u0301".repeat(60), 121], ["👩‍".repeat(30) + "💻", 214]]) {
+  test("tiny output page completes a " + bytes + "-byte grapheme", async () => {
+    const jobs = await createJobManager({ getBashConfig: () => ({ shell: process.execPath, args: ["-e"] }) });
+    try {
+      const command = "process.stdout.write(" + JSON.stringify(cluster + "!") + ")";
+      const { id } = await jobs.start({ command, background: true, outputEncoding: "utf8" });
+      assert.equal((await jobs.wait(id)).status, "completed");
+      const first = await jobs.read(id, { maxBytes: 2 });
+      assert.equal(first.stdoutOffset, bytes);
+      assert.equal(first.stdout, cluster);
+      assert.equal(first.hasMore, true);
+      const rest = await jobs.read(id, { stdoutOffset: first.stdoutOffset, maxBytes: 2 });
+      assert.equal(rest.stdout, "!");
+      assert.equal(rest.stdoutOffset, bytes + 1);
+      assert.equal(rest.hasMore, false);
+    } finally {
+      await jobs.dispose();
+      await rm(jobs.directory, { recursive: true, force: true });
+    }
+  });
+}
+
+test("an oversized grapheme cannot force an unbounded output page", async () => {
+  const jobs = await createJobManager({ getBashConfig: () => ({ shell: process.execPath, args: ["-e"] }) });
+  try {
+    const command = "process.stdout.write('e' + '\\u0301'.repeat(524288))";
+    const { id } = await jobs.start({ command, background: true, outputEncoding: "utf8" });
+    assert.equal((await jobs.wait(id)).status, "completed");
+    await assert.rejects(jobs.read(id, { maxBytes: 2 }), /grapheme exceeds maximum page size/);
+  } finally {
+    await jobs.dispose();
+    await rm(jobs.directory, { recursive: true, force: true });
+  }
+});
+
 test("completed output consumes incomplete or invalid UTF-8 instead of holding its cursor", async () => {
   const jobs = await createJobManager();
   try {

@@ -302,11 +302,15 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
           // before advancing the cursor, up to the existing maximum page size.
           const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
           for (;;) {
-            const window = buffer.toString("utf8", 0, bytesRead);
+            // A code point split by the lookahead is not a replacement
+            // character. It might still extend the first grapheme.
+            const atEnd = offset + bytesRead >= size;
+            const window = new TextDecoder("utf-8", { ignoreBOM: true })
+              .decode(buffer.subarray(0, bytesRead), { stream: !atEnd });
             const first = segments.segment(window).containing(0).segment;
-            if (first.length < window.length || offset + bytesRead >= size) {
-              return page(first, Buffer.byteLength(first));
-            }
+            const length = Buffer.byteLength(first);
+            if (length > 1048576) throw new Error("Output grapheme exceeds maximum page size");
+            if (first.length < window.length || atEnd) return page(first, length);
             const next = Math.min(size - offset, bytesRead * 2, 1048576 + 4);
             if (next <= bytesRead) throw new Error("Output grapheme exceeds maximum page size");
             buffer = Buffer.alloc(next);

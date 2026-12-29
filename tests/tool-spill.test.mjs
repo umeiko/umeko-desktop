@@ -369,6 +369,22 @@ test('generic previews redact paths without damaging URL, MIME, date or brackets
   assert.ok(!preview.includes('alice'));
 });
 
+test('spill paths with spaces respect quotes, line endings and trailing prose', async t => {
+  const drive = 'C' + ':\\vault folder\\';
+  const raw = [
+    'See ' + drive + 'SECRET46.txt for details.',
+    'Open /vault folder/SECRET46 report.txt then continue.',
+    'Read "' + drive + 'private SECRET46" or \'/vault folder/private SECRET46\'.',
+    'Check /vault folder/SECRET46 at https://example.com/v1/items.',
+    'prefix' + drive + 'SECRET46.txt',
+    'Next line stays visible.',
+  ].join('\n');
+  const result = stub(await spill(event(raw + '\n' + big), fixture(t)));
+  assert.ok(result.includes('See [path] for details.\nOpen [path] then continue.\n' +
+    'Read "[path]" or \'[path]\'.\nCheck [path] at https://example.com/v1/items.\nprefix[path]\nNext line stays visible.'));
+  assert.ok(!result.includes('SECRET46'));
+});
+
 test('toolPreview stops at a whole grapheme even across the text block budget', async () => {
   const { toolPreview } = await import('../runtime/tool-spill.mjs');
   const line = 'x'.repeat(8191);

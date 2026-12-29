@@ -312,12 +312,22 @@ export function findBranchPriorPage(sessionManager, signature) {
 
 // Keep source paths out of previews too, including JSON-escaped Windows separators.
 function preview(text) {
-  return text.replace(/(?:(?<!\w)[A-Za-z]:[\\/]|\\\\|(?<=^|[\s"'(\[={:,])\/(?![/*]))[^\s"',<>\])}]*/g, '[path]');
+  // Quotes delimit the entire name, including spaces and punctuation.
+  const quoted = text.replace(/(["'\x60])(?:[A-Za-z]:[\\/]|\\\\|\/(?![/*]))[^\r\n]*?\1/g, '$1[path]$1');
+  // A drive with a backslash can touch a log prefix. Guard the forward
+  // slash form so a URL scheme cannot be mistaken for a drive.
+  const unquoted = /(?:[a-z]:\\|(?<!\w)[a-z]:\/|\\\\|(?<=^|[\s"'(\[={:,])\/(?![/*]))(?:[^\s"',;<>()\[\]{}|\x60]| (?![a-z]+:\/|[a-z]:\\))*/gi;
+  return quoted.replace(unquoted, path => {
+    // Keep spaces in directory names and in filenames with an extension.
+    // Preserve prose after the last component.
+    const leaf = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+    const end = leaf.match(/^.*\.\S+|^\S*/u)[0].length;
+    return '[path]' + leaf.slice(end);
+  });
 }
 
-// Redaction may expand a short path. Enforce the same limit on its replacement.
-function boundedPreview(value, bytes, tail = false) {
-  return clipBytes(preview(clipBytes(value, bytes, tail)), bytes, tail);
+function boundedPreview(value, bytes) {
+  return clipBytes(preview(value), bytes);
 }
 
 export function buildSpillStub(ref, rawText, data, prior) {
@@ -335,8 +345,9 @@ export function buildSpillStub(ref, rawText, data, prior) {
     const budget = GENERIC_PREVIEW_TOKENS * 3.5 - size(header + marker);
     const head = Math.floor(budget * .65);
     const tail = budget - head;
-    return header + boundedPreview(rawText, head) + marker +
-      boundedPreview(rawText, tail, true);
+    // Slicing first can discard the drive or root and expose a path suffix.
+    const safe = preview(rawText);
+    return header + clipBytes(safe, head) + marker + clipBytes(safe, tail, true);
   }
   const status = 'pageComplete: true, datasetComplete: ' + data.datasetComplete +
     (ref.hasMore == null ? '' : ', hasMore: ' + ref.hasMore);
