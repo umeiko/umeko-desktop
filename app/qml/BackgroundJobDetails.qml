@@ -34,6 +34,10 @@ Popup {
     property string stdout: ""
     property string stderr: ""
     property string stdin: ""
+    property string previewError: ""
+    readonly property string selectedPath: commandText.selectedText || streamText.selectedText
+    readonly property var fileReferences: streams.currentIndex === 2 ? [] : findFileReferences(selectedOutput, finished, selectedTruncated)
+
     readonly property int retainedCharacters: 64 * 1024
     readonly property string shellFontFamily: Qt.platform.os === "windows" ? "Consolas" : Qt.platform.os === "osx" ? "Menlo" : "monospace"
     readonly property string selectedOutput: streams.currentIndex === 0 ? stdout : streams.currentIndex === 1 ? stderr : stdin
@@ -42,7 +46,57 @@ Popup {
     readonly property color outputInk: streams.currentIndex === 1 ? "#ffb8b8" : streams.currentIndex === 2 ? "#a9ceff" : "#e3eaf5"
     readonly property real tailY: viewport ? viewport.originY + Math.max(0, viewport.contentHeight - viewport.height) : 0
 
+    function unprefixedFilePath(path) {
+        // A whole unquoted relative path, not a filename found inside prose.
+        const parts = path.split(/[\\/]/)
+        const name = parts.pop()
+        if (!parts.every(part => /^[\w.\-\u3400-\u9fff]+$/.test(part) && part !== "." && part !== "..")) return false
+        if (/^[\w.\-\u3400-\u9fff]+$/.test(name)) return true
+        // Spaces without quotes/prefix are ambiguous; recognize isolated Han name
+        // tokens only. Other ambiguous paths are still available by selection.
+        if (!/\.[a-z0-9]+$/i.test(name)) return false
+        const stem = name.slice(0, name.lastIndexOf("."))
+        const words = stem.split(/ +/)
+        return words.length > 1 && words.every(word => /^[\w.\-\u3400-\u9fff]+$/.test(word) && /[\u3400-\u9fff]/.test(word))
+    }
+
+    function findFileReferences(output, finished, truncated) {
+        // Recognize only complete, standalone file paths in recent output.
+        // Do not inspect the filesystem until the user picks one.
+        const end = finished ? output.length : output.lastIndexOf("\n")
+        if (end < 0) return []
+        let start = 0
+        if (end > 8192 || truncated) {
+            const newline = output.indexOf("\n", Math.max(0, end - 8192))
+            if (newline < 0 || newline >= end) return [] // Don't guess a cut-off path prefix.
+            start = newline + 1
+        }
+        const lines = output.slice(start, end).split("\n")
+        const files = []
+        for (let i = lines.length - 1; i >= 0 && files.length < 2; --i) {
+            const path = lines[i].trim()
+            if (path.length > 4096 || !/\.(pyw?|txt|md|json|csv|log|js|ts|rs|yaml|yml|toml)["']?$/i.test(path)
+                    || files.includes(path)) continue
+            if (/^(?:"[^"]+\.[a-z0-9]+"|'[^']+\.[a-z0-9]+'|(?:[a-z]:[\\/]|\.{0,2}[\\/])[^<>|*?]+)\s*$/i.test(path)
+                    || unprefixedFilePath(path))
+                files.push(path)
+        }
+        return files
+    }
+
+    function previewPath(path) {
+        if (unavailable || !path) return
+        previewError = backend.previewBackgroundJobFile(path)
+        if (!previewError) filePreview.open()
+    }
+
+    function closeTop() {
+        if (filePreview.visible) filePreview.close()
+        else close()
+    }
+
     function showJob(info) {
+        previewError = ""
         job = info
         command = info.command || ""
         commandTruncated = false
@@ -100,6 +154,7 @@ Popup {
     }
 
     onClosed: {
+        filePreview.close()
         backend.closeBackgroundJobOutput()
         job = ({})
         command = stdout = stderr = stdin = ""
@@ -139,6 +194,59 @@ Popup {
                 root.stdinTruncated = value.stdinTruncated
             }
             root.finished = value.status !== "running" && !value.hasMore
+        }
+    }
+
+    Popup {
+        id: filePreview
+        objectName: "backgroundJobFilePreview"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(root.width - 24, 720)
+        height: Math.min(root.height - 24, 490)
+        padding: 14
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        background: Rectangle { radius: 12; color: Theme.surface; border.color: Theme.line }
+        onOpened: backToOutput.forceActiveFocus()
+        onClosed: {
+            backend.backgroundFilePreview.cancel()
+            if (root.visible) closeButton.forceActiveFocus()
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            RowLayout {
+                Layout.fillWidth: true
+                ActionButton {
+                    id: backToOutput
+                    objectName: "backgroundJobBackToOutput"
+                    text: I18n.t("返回任务详情"); quiet: true
+                    onClicked: filePreview.close()
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: I18n.t("文件预览（只读）"); color: Theme.ink
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); elide: Text.ElideRight
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: backend.backgroundFilePreview.state.path || ""
+                textFormat: Text.PlainText; elide: Text.ElideMiddle
+                color: Theme.muted; font.family: root.shellFontFamily; font.pixelSize: Theme.font(11)
+            }
+            Loader {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                active: filePreview.visible
+                // Load the native text types only when the preview is opened.
+                // Supply the task reader before the surface is instantiated.
+                onActiveChanged: {
+                    if (active) setSource("DocumentSurface.qml", {preview: backend.backgroundFilePreview, webviewAvailable: false})
+                    else source = ""
+                }
+            }
         }
     }
 
@@ -183,8 +291,9 @@ Popup {
             TextArea {
                 id: commandText
                 objectName: "backgroundJobCommand"
+                onSelectedTextChanged: if (selectedText) streamText.deselect()
                 text: "$ " + root.command + (root.commandTruncated ? "\n…" : "")
-                readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText; wrapMode: TextEdit.WrapAnywhere
+                readOnly: true; selectByMouse: true; persistentSelection: true; textFormat: TextEdit.PlainText; wrapMode: TextEdit.WrapAnywhere
                 topPadding: 8; bottomPadding: 8; leftPadding: 12; rightPadding: 12
                 color: Theme.ink; font.family: root.shellFontFamily; font.pixelSize: Theme.font(12)
                 background: null
@@ -198,7 +307,7 @@ Popup {
                 padding: 3
                 spacing: 3
                 background: Rectangle { color: Theme.bg; radius: 8 }
-                onCurrentIndexChanged: root.followLatest()
+                onCurrentIndexChanged: { root.previewError = ""; root.followLatest() }
                 Repeater {
                     model: ["stdout", "stderr", "stdin"]
                     TabButton {
@@ -223,6 +332,14 @@ Popup {
             }
             Item { Layout.fillWidth: true }
             ActionButton {
+                objectName: "backgroundJobPreviewSelection"
+                Layout.preferredHeight: Theme.control(30)
+                visible: !root.unavailable && root.selectedPath.trim().length > 0
+                text: I18n.t("预览所选文件")
+                quiet: true
+                onClicked: root.previewPath(root.selectedPath)
+            }
+            ActionButton {
                 objectName: "backgroundJobJumpToLatest"
                 visible: !root.followingTail
                 Layout.preferredHeight: Theme.control(30)
@@ -236,6 +353,44 @@ Popup {
                 color: root.state === "failed" ? Theme.danger : Theme.muted
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
             }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 4
+            visible: !root.unavailable && root.fileReferences.length > 0
+            Text {
+                text: I18n.t("输出中的文件")
+                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
+            }
+            Repeater {
+                model: root.fileReferences
+                Button {
+                    id: fileButton
+                    required property string modelData
+                    required property int index
+                    objectName: "backgroundJobFile_" + index
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: Theme.control(225)
+                    Layout.preferredHeight: Theme.control(27)
+                    text: modelData
+                    focusPolicy: Qt.StrongFocus
+                    Accessible.name: I18n.t("预览文件") + " " + text
+                    background: Rectangle { radius: 5; color: fileButton.hovered || fileButton.activeFocus ? Theme.hover : Theme.bg }
+                    contentItem: Text {
+                        text: fileButton.text; textFormat: Text.PlainText; elide: Text.ElideMiddle
+                        color: Theme.accent; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.font(11)
+                    }
+                    onClicked: root.previewPath(modelData)
+                }
+            }
+            Item { Layout.fillWidth: true }
+        }
+        Text {
+            objectName: "backgroundJobPreviewError"
+            Layout.fillWidth: true
+            visible: !!root.previewError
+            text: I18n.t(root.previewError); textFormat: Text.PlainText; wrapMode: Text.Wrap
+            color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
         }
         Frame {
             Layout.fillWidth: true
@@ -278,10 +433,11 @@ Popup {
                 TextEdit {
                     id: streamText
                     objectName: "backgroundJobStreamText"
+                    onSelectedTextChanged: if (selectedText) commandText.deselect()
                     width: viewport.width
                     height: Math.max(implicitHeight, viewport.height)
                     text: root.selectedOutput
-                    readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText; wrapMode: TextEdit.WrapAnywhere
+                    readOnly: true; selectByMouse: true; persistentSelection: true; textFormat: TextEdit.PlainText; wrapMode: TextEdit.WrapAnywhere
                     topPadding: 12; bottomPadding: 12; leftPadding: 12; rightPadding: 14
                     color: root.outputInk
                     selectionColor: "#3a5787"; selectedTextColor: "#ffffff"
