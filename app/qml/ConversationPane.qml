@@ -710,11 +710,29 @@ Item {
             const item = index >= 0 ? itemAtIndex(index) : null;
             pane.controller.saveViewport(index, item ? contentY - item.y : 0, followTail);
         }
+        function matchesViewport() {
+            if (!count || followTail !== pane.controller.followTail || pane.firstFrameRows)
+                return false;
+            if (followTail)
+                return atYEnd && firstScreenReady();
+            const anchor = itemAtIndex(pane.controller.scrollAnchor);
+            if (!anchor || !anchor.bodyReady || Math.abs(contentY - anchor.y - pane.controller.scrollPosition) > 1)
+                return false;
+            const slots = slotMap().slots, rows = visibleRows(slots);
+            for (let i = rows.first; i <= rows.last; ++i)
+                if (!slots[i]?.shown)
+                    return false;
+            return rows.first >= 0;
+        }
         function restoreViewport() {
             releaseGroups();
             restoring = true;
             tailTimer.stop();
             followTail = pane.controller.followTail;
+            // The saved anchor can resolve after the model staged a tail-only
+            // opening. Its delegate must be allowed to load before reveal.
+            if (!followTail && pane.firstFrameRows)
+                pane.messageModel.finishOpen(pane.renderGeneration);
             restoreOffset = pane.controller.scrollPosition;
             restoreIndex = pane.controller.scrollAnchor;
             restoreAttempts = 0;

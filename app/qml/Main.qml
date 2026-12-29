@@ -2420,7 +2420,10 @@ ApplicationWindow {
                 property int fillGeneration: -1
                 property string fillKey: ""
                 // A draft can receive its transcript one event before promote().
-                readonly property bool revealPending: currentPane ? currentPane.concealed : backend.messageCount > 0
+                // During a switch from a draft, the model changes before stage()
+                // can attach its resident pane. Only promotion needs this fallback.
+                property bool changingView: false
+                readonly property bool revealPending: currentPane ? currentPane.concealed : !changingView && backend.messageCount > 0
                 x: chatWidth.conversationLeft
                 Binding on width {
                     value: chatWidth.conversationWidth
@@ -2447,11 +2450,11 @@ ApplicationWindow {
                 function park(pane) {
                     pane.holding = false
                     if (pane.current) return
-                    if (!pane.view.followTail || !pane.renderReady) {
+                    if (!pane.renderReady || (!pane.view.followTail && !pane.messageModel?.paged)) {
                         releaseBodies(pane)
                         return
                     }
-                    // All paged tails inside the pane LRU can stay attached.
+                    // Keep paged reading positions as well as tails in the pane LRU.
                     // Only the most recently parked tail may keep a potentially
                     // much larger, non-paged live transcript.
                     const previous = panes[parkedTailKey]
@@ -2539,13 +2542,25 @@ ApplicationWindow {
                     pane.holding = false
                     heldWelcome = welcomeShown && previous !== pane
                     currentPane = pane
+                    if (wasCached && pane.view.matchesViewport()) {
+                        pendingKey = ""
+                        pendingGeneration = -1
+                        // Do not reapply the cold opening's extra delegate margin.
+                        pane.openingRows = 0
+                        pane.current = true
+                        pane.refreshState()
+                        pane.positionedGeneration = stagedGeneration
+                        release()
+                        pane.view.scheduleRange()
+                        return
+                    }
                     pane.firstPaintReady = false
                     pane.restoreTimedOut = false
                     pane.attachedBodyEpoch = epoch
                     pane.concealed = true
                     pane.current = true
                     pane.view.restoring = true
-                    // A cached pane already has its viewport. The initial blank
+                    // A changed viewport needs positioning. The initial blank
                     // pane has no rows to position, so waiting a frame would
                     // unnecessarily block the welcome screen and first input.
                     if (wasCached || blank) {
@@ -2614,8 +2629,14 @@ ApplicationWindow {
                     stage(true)
                 }
                 Connections { target: backend
-                    function onViewAboutToChange() { conversationHost.deactivate() }
-                    function onViewChanged() { conversationHost.stage() }
+                    function onViewAboutToChange() {
+                        conversationHost.changingView = true
+                        conversationHost.deactivate()
+                    }
+                    function onViewChanged() {
+                        conversationHost.stage()
+                        conversationHost.changingView = false
+                    }
                     function onMessageCountChanged() {
                         if (!conversationHost.currentPane && backend.messageCount > 0)
                             Qt.callLater(conversationHost.promote)
