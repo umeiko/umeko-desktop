@@ -128,7 +128,7 @@ export function windowsShellHints(name, { platform = process.platform, powerShel
   if (platform !== 'win32') return '';
   if (name === 'bash') return bashHints;
   return name === 'powershell' && powerShellEnabled
-    ? `${powershellHints} New text files use UTF-8. On PowerShell 5.1, >> and Out-File -Append default to UTF-8 even for existing files. Use Add-Content -LiteralPath to append while keeping the file's encoding.`
+    ? `${powershellHints} New text files use UTF-8. In FullLanguage mode, >> and Out-File -Append preserve UTF-16LE files with a BOM. Use Add-Content -LiteralPath to append while keeping the file's encoding.`
     : '';
 }
 

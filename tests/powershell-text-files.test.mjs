@@ -35,7 +35,7 @@ function checkTextFiles(t, executable, legacy) {
 Set-Content -LiteralPath '新建.txt' -Value '中文'
 Add-Content -LiteralPath '追加新建.txt' -Value '中文'
 '中文' | Out-File -LiteralPath '输出.txt'
-'中文' > '重定向.txt'
+'中文','中文' > '重定向.txt'
 '中文' >> '重定向.txt'
 '中文' >> '重定向.txt'
 '中文' >> '二次追加.txt'
@@ -48,11 +48,11 @@ Add-Content -LiteralPath '追加新建.txt' -Value '中文'
 Add-Content -LiteralPath 'original-gbk.txt' -Value '${appended.trimEnd()}'
 $nativeEncoding = ${legacy ? "[Text.Encoding]::Default" : "[System.Text.CodePagesEncodingProvider]::Instance.GetEncoding(0)"}
 [IO.File]::WriteAllBytes((Join-Path $PWD 'append-system-encoding.bin'), $nativeEncoding.GetBytes('${appended.trimEnd()}' + [Environment]::NewLine))
-Add-Content -LiteralPath 'original-unicode.txt' -Value '中文'
+Add-Content -LiteralPath 'original-unicode.txt' -Value '追加'
 Add-Content -LiteralPath 'original-utf8.txt' -Value '中文'
 Add-Content -LiteralPath 'original-utf8.txt' -Value '中文'
-'中文' | Out-File -LiteralPath 'out-file-unicode.txt' -Append ${legacy ? "-Encoding Unicode" : ""}
-'中文' >> 'redirect-unicode.txt'
+'追加' | Out-File -LiteralPath 'out-file-unicode.txt' -Append
+'追加' >> 'redirect-unicode.txt'
 Set-Content -LiteralPath '显式.txt' -Value '中文' -Encoding Unicode
 Add-Content -LiteralPath '显式追加.txt' -Value '中文' -Encoding Unicode
 '中文' | Out-File -LiteralPath '显式输出.txt' -Encoding Unicode
@@ -70,7 +70,7 @@ ${legacy ? "" : "'中文' | Out-File -LiteralPath '代码页.txt' -Encoding 936"
   for (const filename of ["新建.txt", "追加新建.txt", "输出.txt", "append-new.txt"]) {
     assert.deepEqual(readFileSync(join(cwd, filename)), withDefault(1));
   }
-  assert.deepEqual(readFileSync(join(cwd, "重定向.txt")), withDefault(3));
+  assert.deepEqual(readFileSync(join(cwd, "重定向.txt")), withDefault(4));
   assert.deepEqual(readFileSync(join(cwd, "二次追加.txt")), withDefault(2));
   for (const filename of ["redirect-bom.txt", "append-utf8.txt"]) {
     assert.deepEqual(readFileSync(join(cwd, filename)), Buffer.concat([bom, utf8, utf8]));
@@ -78,14 +78,14 @@ ${legacy ? "" : "'中文' | Out-File -LiteralPath '代码页.txt' -Encoding 936"
   assert.deepEqual(readFileSync(join(cwd, "redirect-bomless.txt")), Buffer.concat([utf8, utf8]));
   assert.deepEqual(readFileSync(join(cwd, "original-utf8.txt")), Buffer.from(text.repeat(3)));
   const systemBytes = readFileSync(join(cwd, "append-system-encoding.bin"));
-  const appendedUtf8 = Buffer.from(appended, "utf8");
   assert.deepEqual(readFileSync(join(cwd, "original-gbk.txt")), Buffer.concat([gbk, systemBytes]));
-  assert.deepEqual(readFileSync(join(cwd, "redirect-gbk.txt")), Buffer.concat([gbk, legacy ? appendedUtf8 : systemBytes]));
-  const unicodePair = Buffer.concat([unicode, Buffer.from(text, "utf16le")]);
-  assert.deepEqual(readFileSync(join(cwd, "original-unicode.txt")), unicodePair);
-  assert.deepEqual(readFileSync(join(cwd, "out-file-unicode.txt")), unicodePair);
-  assert.deepEqual(readFileSync(join(cwd, "redirect-unicode.txt")),
-    legacy ? Buffer.concat([unicode, utf8]) : unicodePair);
+  assert.deepEqual(readFileSync(join(cwd, "redirect-gbk.txt")), Buffer.concat([gbk, systemBytes]));
+  for (const filename of ["redirect-unicode.txt", "out-file-unicode.txt", "original-unicode.txt"]) {
+    const bytes = readFileSync(join(cwd, filename));
+    const expected = "\uFEFF中文\r\n追加\r\n";
+    assert.equal(bytes.toString("utf16le"), expected, filename);
+    assert.deepEqual(bytes, Buffer.from(expected, "utf16le"), filename);
+  }
   for (const filename of ["显式.txt", "显式追加.txt", "显式输出.txt"]) {
     assert.deepEqual(readFileSync(join(cwd, filename)), unicode);
   }

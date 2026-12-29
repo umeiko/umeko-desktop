@@ -5,20 +5,27 @@ if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
 
 if ($PSVersionTable.PSVersion.Major -eq 5) {
     $PSDefaultParameterValues['Set-Content:Encoding'] = 'UTF8'
-    # 让 > 和 >> 使用同一编码，两者都调用 Out-File。
-    $PSDefaultParameterValues['Out-File:Encoding'] = 'UTF8'
+    if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
+        $PSDefaultParameterValues['Out-File:Encoding'] = {
+            if ($args[0].BoundParameters -contains 'Append') { 'Unicode' } else { 'UTF8' }
+        }
+    }
 }
 
 # 追加到已有文件时沿用原编码。新建文件继续使用该版本的 UTF-8 写入方式。
 function Set-UmekoAppendEncoding($parameters, [switch]$outFile) {
     if ($parameters.ContainsKey('Encoding') -or $parameters.ContainsKey('AsByteStream') -or
-        $parameters['WhatIf'] -or ($outFile -and !$parameters['Append'])) { return }
+        $parameters['WhatIf']) { return }
+    if ($outFile -and !$parameters['Append']) {
+        if ($PSVersionTable.PSVersion.Major -eq 5) { $parameters['Encoding'] = 'UTF8' }
+        return
+    }
 
     $path = $parameters['LiteralPath']
     if (!$path) {
         $path = if ($outFile) { $parameters['FilePath'] } else { $parameters['Path'] }
         if (!$path -or @($path).Count -ne 1 -or
-            [System.Management.Automation.WildcardPattern]::ContainsWildcardCharacters($path[0])) { return }
+            [System.Management.Automation.WildcardPattern]::ContainsWildcardCharacters(@($path)[0])) { return }
     }
     if (@($path).Count -ne 1) { return }
     $provider = $drive = $null
@@ -60,14 +67,11 @@ function Set-UmekoAppendEncoding($parameters, [switch]$outFile) {
     $commands = @{
         'Add-Content' = 'Microsoft.PowerShell.Management\Add-Content'
     }
-    # Windows PowerShell 5.1 的重定向不会结束代理的内部管道，连续写入同一文件会锁住它。
-    if ($PSVersionTable.PSVersion.Major -ge 7) {
-        $commands['Out-File'] = 'Microsoft.PowerShell.Utility\Out-File'
-    }
+    $commands['Out-File'] = 'Microsoft.PowerShell.Utility\Out-File'
     foreach ($name in $commands.Keys) {
         $command = Get-Command -Name $commands[$name] -CommandType Cmdlet
         $metadata = [System.Management.Automation.CommandMetadata]::new($command)
-        if ($name -eq 'Out-File') {
+        if ($name -eq 'Out-File' -and $PSVersionTable.PSVersion.Major -ge 7) {
             # 原 cmdlet 负责把编码名称或代码页转换成 Encoding。
             $metadata.Parameters['Encoding'].ParameterType = [object]
         }
@@ -75,7 +79,27 @@ function Set-UmekoAppendEncoding($parameters, [switch]$outFile) {
         $anchor = '$scriptCmd = {& $wrappedCmd @PSBoundParameters }'
         if (!$proxy.Contains($anchor)) { continue }
         $flag = if ($name -eq 'Out-File') { ' -outFile' } else { '' }
-        $proxy = $proxy.Replace($anchor, ('Set-UmekoAppendEncoding $PSBoundParameters' + $flag + "`n        " + $anchor))
+        $setup = 'Set-UmekoAppendEncoding $PSBoundParameters' + $flag + "`n"
+        if ($name -eq 'Out-File' -and $PSVersionTable.PSVersion.Major -eq 5) {
+            # 5.1 的重定向没有调用行，也不执行代理的 end。逐条关闭文件，避免下一次 >> 被锁住。
+            $setup += @'
+        $redirect = !$MyInvocation.Line
+        if ($redirect) {
+            @() | & $wrappedCmd @PSBoundParameters
+            $PSBoundParameters['Append'] = $true
+            return
+        }
+'@
+            $proxy = $proxy.Replace('$steppablePipeline.Process($_)', @'
+        if ($redirect) {
+            & $wrappedCmd @PSBoundParameters
+        } else {
+            $steppablePipeline.Process($_)
+        }
+'@)
+            $proxy = $proxy.Replace('$steppablePipeline.End()', 'if (!$redirect) { $steppablePipeline.End() }')
+        }
+        $proxy = $proxy.Replace($anchor, ($setup + "`n        " + $anchor))
         Microsoft.PowerShell.Management\Set-Item -LiteralPath "Function:script:$name" -Value ([ScriptBlock]::Create($proxy))
     }
 }
