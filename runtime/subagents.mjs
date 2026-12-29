@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { existsSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInputQueue } from "./input-queue.mjs";
+import { toolPreview } from "./tool-spill.mjs";
 import { chatboxItems } from "./chatbox.mjs";
 import { isMcpTool, restoredMcpToolsKey } from "./mcp-connection-pool.mjs";
 import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
@@ -79,7 +80,8 @@ function childEvent(event) {
   if (event.type.startsWith("tool_execution_")) return {type:"tool",id:event.toolCallId,name:event.toolName,args:boundedArgs(event.args),
     state:event.type === "tool_execution_end" ? event.isError ? "error" : "done" : "running",
     media:event.type === "tool_execution_end" ? chatboxItems(event.toolName, {...event.result,isError:event.isError}) : undefined,
-    result:event.type === "tool_execution_end" ? textOf(event.result?.content).slice(0,8192) : undefined};
+    mcp:event.type === "tool_execution_end" && isMcpTool(event.toolName) ? event.result?.details?.umekoMcp : undefined,
+    result:event.type === "tool_execution_end" ? toolPreview(event.result?.content) : undefined};
 }
 
 function resumeCard(id, args, state, child) {

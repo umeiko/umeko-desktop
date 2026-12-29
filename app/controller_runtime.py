@@ -2357,6 +2357,8 @@ class PiControllerMixin:
                     tool.pop('generationPending', None)
                 elif event.get('generationPending') is True and not record.cancelled:
                     tool['generationPending'] = True
+            if event['name'].startswith('mcp__') and isinstance(event.get('mcp'), dict):
+                tool['mcp'] = event['mcp']
             if event['name'] == 'apply_patch' and event['state'] == 'done':
                 tool['patchFiles'] = patch_files(event.get('patchFiles'))
             if isinstance(event.get('video'), dict):

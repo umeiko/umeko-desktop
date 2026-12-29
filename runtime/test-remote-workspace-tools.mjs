@@ -224,12 +224,11 @@ test("all 7 Pi built-in tools, user_bash, and system prompt route to remote with
     const grepRes = await registered.get("grep").execute("8", { pattern: "needle" });
     assert.match(grepRes.content[0].text, /hello\.txt:2: beta needle/);
 
-    // before_agent_start rewrites cwd to remote host:remotePath
-    const promptRes = await events.get("before_agent_start")({
-      systemPrompt: `Intro\nCurrent working directory: ${localCwd}\nOutro`,
-    });
-    assert.match(promptRes.systemPrompt, /Current working directory: \/home\/dev\/app \(remote workspace dev-host:\/home\/dev\/app, platform: linux\)/);
-    assert.doesNotMatch(promptRes.systemPrompt, new RegExp(localCwd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    const options = { cwd: localCwd, sections: {} };
+    assert.equal(await events.get("before_agent_start")({ systemPromptOptions: options }), undefined);
+    assert.equal(options.cwd, "/home/dev/app");
+    assert.match(options.sections.remote_workspace, /dev-host \(linux\)/);
+    assert.equal(options.forceSystemPrompt, undefined);
   } finally {
     rmSync(localCwd, { recursive: true, force: true });
   }

@@ -156,8 +156,17 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     outputEncoding ??= process.platform === "win32" ? "auto" : "utf8";
     const inspectOutput = launch.level === "off" && await observeOutput(command, workingDirectory, expectedOutput);
     if (disposed || signal?.aborted) throw new Error("aborted");
-    const child = launchCommand({ host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, commandLogProfile,
-      file: launch.file, fileArgs: launch.args, cwd: workingDirectory, logPath, errPath, logId: id, env: launch.env, stdinOpen });
+    // Direct spawn opens both logs before argument validation or the async
+    // error event. A failed start returns no ID with which to retrieve them.
+    const discardLogs = () => Promise.allSettled([logPath, errPath].map(path => rm(path, { force: true })));
+    let child;
+    try {
+      child = launchCommand({ host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, commandLogProfile,
+        file: launch.file, fileArgs: launch.args, cwd: workingDirectory, logPath, errPath, logId: id, env: launch.env, stdinOpen });
+    } catch (error) {
+      await discardLogs();
+      throw error;
+    }
     const job = { id, command, cwd: workingDirectory, child, shellName, logPath, errPath, toolCallId, owner, outputEncoding, stdinOpen,
       status: "running", exitCode: null, signal: null, startedAt: Date.now(),
       sandboxNotice: [notice, launch.notice].filter(Boolean).join("\n") };
@@ -198,11 +207,13 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
     await ready.finally(() => signal?.removeEventListener("abort", abort));
-    if (signal?.aborted) throw new Error("aborted");
     if (!job.pid) {
       await job.donePromise;
-      throw new Error(job.error || "Failed to spawn command");
+      registry.jobs.delete(id);
+      await discardLogs();
+      throw new Error(signal?.aborted ? "aborted" : job.error || "Failed to spawn command");
     }
+    if (signal?.aborted) throw new Error("aborted");
     if (background) detach(id);
     return snapshot(job);
   }
@@ -369,7 +380,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
 }
 
 const parameters = { type: "object", properties: {
-  action: { type: "string", enum: ["start", "status", "read", "write", "wait", "kill", "list"] },
+  action: { type: "string", description: "Operation on a command in this session", enum: ["start", "status", "read", "write", "wait", "kill", "list"] },
   command: { type: "string", description: "Shell command for start" },
   expectedOutput: { type:"string", maxLength:512, description:"Optional output filename in cwd for start. On local unsandboxed exit or kill, check artifact.state. A running wait timeout is not a process exit." },
   shell: { type: "string", enum: ["bash", "powershell"], description: "Shell for start (default: bash)" },
@@ -379,8 +390,8 @@ const parameters = { type: "object", properties: {
   id: { type: "string", description: "Job ID returned by start; only jobs in this session are accessible" },
   stdoutOffset: { type: "integer", minimum: 0, description: "Byte cursor returned by the previous read" },
   stderrOffset: { type: "integer", minimum: 0, description: "Byte cursor returned by the previous read" },
-  maxBytes: { type: "integer", minimum: 1, maximum: 1048576 },
-  timeoutMs: { type: "integer", minimum: 0, maximum: 60000 },
+  maxBytes: { type: "integer", minimum: 1, maximum: 1048576, description: "Maximum bytes per stream for a read" },
+  timeoutMs: { type: "integer", minimum: 0, maximum: 60000, description: "Maximum time to wait for exit in milliseconds" },
 }, required: ["action"] };
 
 export function createBackgroundJobsExtension(options = {}) {
@@ -478,6 +489,8 @@ export function createBackgroundJobsExtension(options = {}) {
     pi.on("session_before_switch", close);
     pi.on("session_shutdown", close);
     pi.registerTool({ name: "background_job", label: "Background job",
+      promptSnippet: "Start, inspect and control shell jobs in this session.",
+      promptGuidelines: ["Reuse the job ID and byte cursors for new output. Avoid polling while other work can proceed."],
       description: "Manage shell commands in this conversation. Start returns as soon as the command launches. The main desktop session receives a message when a background command ends, so continue other work instead of polling or waiting unless the result is needed immediately. Use the ID returned by bash, PowerShell, or start to read output with byte cursors, write to stdin, wait for exit, or kill the command tree.",
       parameters,
       async execute(toolCallId, input, signal, _onUpdate, ctx) {

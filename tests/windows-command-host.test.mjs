@@ -176,6 +176,8 @@ test("Windows command host falls back when the resident entry point cannot start
   const old = join(cwd, "legacy_host.py");
   await writeFile(old, [
     "import runpy, sys",
+    // A JSON diagnostic is not a protocol record, on either launch path.
+    "print('null', flush=True)",
     'if sys.argv[1] != "--umeko-bash-job": sys.exit(2)',
     "sys.argv = [" + JSON.stringify(main) + ", sys.argv[1]]",
     "sys.path.insert(0, " + JSON.stringify(fileURLToPath(new URL("..", import.meta.url))) + ")",

@@ -11,6 +11,13 @@ const windows = process.platform === "win32";
 const cleanupDeadlineMs = 1_500;
 const clean = { cleanup: "done", remaining: [] };
 
+function hostReply(line) {
+  try {
+    const value = JSON.parse(line);
+    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  } catch { /* Ignore non-protocol diagnostics. */ }
+}
+
 function launchWindowsHost({ host, hostScript, file, fileArgs, cwd, logPath, errPath, env, stdinOpen }) {
   const child = spawn(host, [...(hostScript ? [hostScript] : []), "--umeko-bash-job"], {
     cwd, env: { ...commandEnvironment(env ?? process.env), ...(!hostScript && { PYINSTALLER_RESET_ENVIRONMENT: "1" }) },
@@ -38,8 +45,8 @@ function launchWindowsHost({ host, hostScript, file, fileArgs, cwd, logPath, err
   child.once("error", error => finish({ code: 1, error: error.message, cleanup: "failed", remaining: null }));
   child.once("close", () => finish({ code: 1, error: "Windows command host exited", cleanup: "failed", remaining: null }));
   lines.on("line", line => {
-    let result;
-    try { result = JSON.parse(line); } catch { return; }
+    const result = hostReply(line);
+    if (!result) return;
     if (Number.isInteger(result.pid)) ready.resolve({ pid: result.pid, ppid: result.ppid });
     if (result.writeId !== undefined) {
       const write = writes.get(result.writeId);
@@ -159,8 +166,8 @@ class CommandHost {
       this.closed.resolve();
     });
     lines.on("line", line => {
-      let reply;
-      try { reply = JSON.parse(line); } catch { return; }
+      const reply = hostReply(line);
+      if (!reply) return;
       if (reply.type === "host_ready") {
         clearTimeout(startupTimer);
         this.ready.resolve(!this.closing);

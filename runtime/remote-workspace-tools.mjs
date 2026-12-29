@@ -647,19 +647,12 @@ export function createRemoteWorkspaceExtension({
     }));
 
     // Tell the model (and subagents) its real remote location (host:remotePath) instead of the local mirror path.
-    pi.on("before_agent_start", async event => {
+    pi.on("before_agent_start", ({ systemPromptOptions }) => {
       const platform = configuredPlatform || "linux";
       const remoteRoot = normalizeRemotePath(rawRemotePath, platform);
-      const label = `${host}:${remoteRoot}`;
-      const targetLine = `Current working directory: ${localCwd}`;
-      const replacement = `Current working directory: ${remoteRoot} (remote workspace ${label}, platform: ${platform}). All workspace tools (read, write, edit, bash, ls, find, grep) run directly on this remote server without needing ssh.`;
-      const prompt = String(event.systemPrompt || "");
-      const modified = prompt.includes(targetLine)
-        ? prompt.replace(targetLine, replacement)
-        : /^Current working directory: .+$/m.test(prompt)
-          ? prompt.replace(/^Current working directory: .+$/m, replacement)
-          : `${prompt}\n\n${replacement}`;
-      return { systemPrompt: modified };
+      systemPromptOptions.cwd = remoteRoot;
+      systemPromptOptions.sections.remote_workspace =
+        "Workspace tools run directly on " + host + " (" + platform + "). No SSH command is needed.";
     });
   };
 }

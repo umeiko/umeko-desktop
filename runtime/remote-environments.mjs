@@ -17,47 +17,47 @@ import { selectSshClient } from "./remote-ssh-client.mjs";
 import { listSshConfigHosts } from "./remote-ssh-config.mjs";
 import { RemoteConnection, detectRemotePlatform } from "./remote-transport.mjs";
 
-const select = (...values) => Type.Union(values.map(value => Type.Literal(value)));
-const name = Type.String({ minLength: 1, maxLength: 64 });
-const pathname = Type.String({ minLength: 1, maxLength: 4096 });
+const select = (description, ...values) => Type.Union(values.map(value => Type.Literal(value)), {description});
+const name = Type.String({ description: "Configured SSH environment name", minLength: 1, maxLength: 64 });
+const pathname = description => Type.String({ description, minLength: 1, maxLength: 4096 });
 const quoteSh = value => `'${String(value).replaceAll("'", "'\\''")}'`;
 const quotePs = value => `'${String(value).replaceAll("'", "''")}'`;
 const isMissingError = error => /ENOENT|not found|no such file|cannot find|os error 2\b|os error 3\b|系统找不到指定的文件|系统找不到指定的路径/i.test(String(error?.message ?? error));
 
 const commandArgs = Type.Object({
-  action: select("run", "read", "write", "kill"),
+  action: select("Remote operation", "run", "read", "write", "kill"),
   environment: name,
-  command: Type.Optional(Type.String({ minLength: 1, maxLength: 65536 })),
-  cwd: Type.Optional(pathname),
-  yieldMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 30000 })),
-  maxOutputBytes: Type.Optional(Type.Integer({ minimum: 1, maximum: 256 * 1024 })),
-  sessionId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
-  input: Type.Optional(Type.String({ minLength: 1, maxLength: 65536 })),
+  command: Type.Optional(Type.String({ description: "Command to execute on the remote host", minLength: 1, maxLength: 65536 })),
+  cwd: Type.Optional(pathname("Remote working directory")),
+  yieldMs: Type.Optional(Type.Integer({ description: "Milliseconds to wait before returning a running session", minimum: 0, maximum: 30000 })),
+  maxOutputBytes: Type.Optional(Type.Integer({ description: "Maximum output bytes to return", minimum: 1, maximum: 256 * 1024 })),
+  sessionId: Type.Optional(Type.String({ description: "Remote command session ID returned by run", minLength: 1, maxLength: 128 })),
+  input: Type.Optional(Type.String({ description: "Text for remote stdin, including any terminating newline", minLength: 1, maxLength: 65536 })),
 }, { additionalProperties: false });
 
 const fileArgs = Type.Object({
-  action: select("read", "write", "list", "search", "upload", "download"),
+  action: select("Remote operation", "read", "write", "list", "search", "upload", "download"),
   environment: name,
-  path: pathname,
-  cwd: Type.Optional(pathname),
-  localPath: Type.Optional(pathname),
-  content: Type.Optional(Type.String({ maxLength: 512 * 1024 })),
-  query: Type.Optional(Type.String({ minLength: 1, maxLength: 1024 })),
-  offset: Type.Optional(Type.Integer({ minimum: 0 })),
-  maxBytes: Type.Optional(Type.Integer({ minimum: 1, maximum: 8 * 1024 * 1024 })),
-  maxEntries: Type.Optional(Type.Integer({ minimum: 1, maximum: 10000 })),
-  maxMatches: Type.Optional(Type.Integer({ minimum: 1, maximum: 2000 })),
-  encoding: Type.Optional(select("utf8", "base64")),
-  recursive: Type.Optional(Type.Boolean()),
-  caseSensitive: Type.Optional(Type.Boolean()),
+  path: pathname("Remote file or directory"),
+  cwd: Type.Optional(pathname("Remote working directory")),
+  localPath: Type.Optional(pathname("Local transfer path")),
+  content: Type.Optional(Type.String({ description: "File contents for write", maxLength: 512 * 1024 })),
+  query: Type.Optional(Type.String({ description: "Text to search for", minLength: 1, maxLength: 1024 })),
+  offset: Type.Optional(Type.Integer({ description: "Starting byte offset for read", minimum: 0 })),
+  maxBytes: Type.Optional(Type.Integer({ description: "Maximum bytes to read", minimum: 1, maximum: 8 * 1024 * 1024 })),
+  maxEntries: Type.Optional(Type.Integer({ description: "Maximum directory entries to list", minimum: 1, maximum: 10000 })),
+  maxMatches: Type.Optional(Type.Integer({ description: "Maximum search matches to return", minimum: 1, maximum: 2000 })),
+  encoding: Type.Optional(select("File content encoding", "utf8", "base64")),
+  recursive: Type.Optional(Type.Boolean({ description: "Include subdirectories" })),
+  caseSensitive: Type.Optional(Type.Boolean({ description: "Match case when searching" })),
 }, { additionalProperties: false });
 
 const networkArgs = Type.Object({
-  action: select("status", "test", "on", "off", "auto", "proxychains"),
+  action: select("Remote operation", "status", "test", "on", "off", "auto", "proxychains"),
   environment: name,
-  url: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })),
-  command: Type.Optional(Type.String({ minLength: 1, maxLength: 65536 })),
-  cwd: Type.Optional(pathname),
+  url: Type.Optional(Type.String({ description: "HTTP(S) endpoint to test", minLength: 1, maxLength: 4096 })),
+  command: Type.Optional(Type.String({ description: "Command to execute on the remote host", minLength: 1, maxLength: 65536 })),
+  cwd: Type.Optional(pathname("Remote working directory")),
 }, { additionalProperties: false });
 
 function response(result) {
@@ -582,6 +582,8 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
     },
     extension(pi) {
       pi.registerTool({
+        promptSnippet: "Run and control commands in a named SSH environment.",
+        promptGuidelines: ["Reuse the remote_command sessionId to read output or send input."],
         name: "remote_command", label: "Remote command", parameters: commandArgs,
         description: "Run shell commands in a named SSH environment. Run returns output and a sessionId; if running, read it to get new output, write input including its newline, or kill that session. Use umeko_desktop remote-environments.list to find configured environments. The session can survive a network interruption. " + networkDescription,
         annotations: { readOnlyHint: false, destructiveHint: true },
@@ -592,6 +594,8 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
         },
       });
       pi.registerTool({
+        promptSnippet: "Browse, search and transfer remote files.",
+        promptGuidelines: ["Use remote_files for SSH file operations. Only localPath refers to this computer."],
         name: "remote_files", label: "Remote files", parameters: fileArgs,
         description: "Read or write a file, list a directory, search file contents, or upload/download a file or directory in a named SSH environment. path and cwd are remote. localPath is a local workspace path for transfers. Reconnecting resumes in-progress file transfers. " + networkDescription,
         annotations: { readOnlyHint: false, destructiveHint: true },
@@ -604,6 +608,8 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
         },
       });
       pi.registerTool({
+        promptSnippet: "Inspect or configure network sharing for an SSH environment.",
+        promptGuidelines: ["Check remote_network status before changing sharing settings."],
         name: "remote_network", label: "Remote network", parameters: networkArgs,
         description: "Inspect a named SSH environment's network, test an HTTP(S) URL, temporarily turn sharing on or off, or restore automatic detection. For a program that ignores proxy environment variables, the proxychains action runs a command with proxychains-ng when it is available on Linux. " + networkDescription,
         annotations: { readOnlyHint: false, destructiveHint: true },

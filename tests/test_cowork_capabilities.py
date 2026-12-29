@@ -323,6 +323,11 @@ class CoworkCapabilitiesTests(unittest.TestCase):
         role['skills'].append(TRANSLATOR_NAME)
         self.assertFalse(cowork.saveType(json.dumps(role)))
 
+    def test_document_and_data_roles_offer_partial_edits_and_directory_listing(self):
+        for role in ('office', 'papers', 'data'):
+            with self.subTest(role=role):
+                self.assertTrue({'edit', 'ls'} <= set(self.config(role)['cowork']['allowedTools']))
+
     def test_document_inheritance_and_legacy_opt_out(self):
         cowork = self.cowork
         role = cowork.typeDetails('office')

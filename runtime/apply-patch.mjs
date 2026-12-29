@@ -206,11 +206,13 @@ export function createApplyPatchExtension(isEnabled) {
     });
     pi.registerTool({
       name: APPLY_PATCH, label: 'Apply patch', exposure: 'model-only', defaultActive: false,
+      promptSnippet: 'Apply a patch to add, edit, move or delete files.',
+      promptGuidelines: ['Prefer apply_patch for multi-file changes, moves and deletions.'],
       executionMode: 'sequential', annotations: {readOnlyHint: false, destructiveHint: true},
       description: `Apply one patch to add, update, move or delete one or more files. Send the raw patch text in the patch string.
 Start with *** Begin Patch and end with *** End Patch. Each file starts with *** Add File: path, *** Delete File: path, or *** Update File: path.
 Prefix each added line with +. In an update optionally put *** Move to: path immediately below the file header. Start a chunk with @@ or @@ followed by a complete existing line to start matching after that line. Follow with lines prefixed by a space for unchanged context, - for removals, or + for additions. Use more context or an @@ anchor for repeated lines. *** End of File limits matching to the file's end. Use workspace-relative paths when possible. If any file fails, the patch is rolled back.`,
-      parameters: {type: 'object', properties: {patch: {type: 'string'}}, required: ['patch'], additionalProperties: false},
+      parameters: {type: 'object', properties: {patch: {type: 'string', description: 'Raw patch including the Begin Patch and End Patch markers.'}}, required: ['patch'], additionalProperties: false},
       async execute(_id, input, signal, _update, ctx) {
         signal?.throwIfAborted();
         if (!isEnabled(ctx.model)) throw new Error('apply_patch is disabled for this model.');

@@ -113,6 +113,8 @@ def tool_view(tool_id, name, arguments, cwd, result=None, *, _path_cache=None):
     row = {"id": tool_id, "name": name, "arguments": arguments, "path": path, **location,
         "state": "running" if result is None else "error" if result.get("isError") else "done",
         "result": content_text(result.get("content", []))[:8192] if result else ""}
+    if isinstance(name, str) and name.startswith('mcp__') and isinstance(details, dict) and isinstance(details.get('umekoMcp'), dict):
+        row['mcp'] = details['umekoMcp']
     media = result_media(name, result)
     if media: row["media"] = media
     if name == 'apply_patch' and row['state'] == 'done' and isinstance(details, dict):

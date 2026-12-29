@@ -80,11 +80,11 @@ export function chatboxExtension(pi, getWebview = () => ({}), onDelivery = () =>
     promptSnippet: "Use submit_to_chatbox to show artifacts, audio, images, videos, documents, code or webpages in Umeko. Local audio plays inline. Submit video files by path for click-to-play preview.",
     promptGuidelines: ["For a better user experience, after creating or updating a user-facing artifact, prefer submitting its local path with submit_to_chatbox rather than only mentioning its path. Also use it when the user asks to see an image or receive a generated/downloaded file. Markdown, code and text are previewed in the side pane; images render independently of model vision support. Large-file previews may be truncated or simplified; the original file remains available."],
     parameters: Type.Object({items: Type.Array(Type.Object({
-      path: Type.String({minLength: 1, maxLength: 8192}),
-      kind: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("image"), Type.Literal("audio"), Type.Literal("video"), Type.Literal("file"), Type.Literal("web"), Type.Literal("markdown"), Type.Literal("code"), Type.Literal("text")])),
-      title: Type.Optional(Type.String({maxLength: 160})),
-      caption: Type.Optional(Type.String({maxLength: 1000})),
-    }), {minItems: 1, maxItems: 12})}),
+      path: Type.String({minLength: 1, maxLength: 8192, description: "File or folder path, file URL or HTTP(S) link"}),
+      kind: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("image"), Type.Literal("audio"), Type.Literal("video"), Type.Literal("file"), Type.Literal("web"), Type.Literal("markdown"), Type.Literal("code"), Type.Literal("text")], {description: "Preview type, inferred from the path by default"})),
+      title: Type.Optional(Type.String({maxLength: 160, description: "Display title for the item"})),
+      caption: Type.Optional(Type.String({maxLength: 1000, description: "Short note accompanying the item"})),
+    }), {minItems: 1, maxItems: 12, description: "Artifacts to show in chat, in display order"})}),
     async execute(_id, params, signal, _update, ctx) {
       const items = [], errors = [];
       let webview;

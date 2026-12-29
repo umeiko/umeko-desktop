@@ -300,3 +300,22 @@ test('generic previews redact paths without damaging URL, MIME, date or brackets
   assert.ok(preview.includes(safe + ' [path] ([path])'));
   assert.ok(!preview.includes('alice'));
 });
+
+test('bounded desktop text keeps valid Unicode and ignores malformed blocks', async t => {
+  const { toolPreview } = await import('../runtime/tool-spill.mjs');
+  assert.equal(toolPreview([null, { type: 'text', text: {} }, ...blocks('ok')]), 'ok');
+  assert.equal(toolPreview('a'.repeat(8191) + '🌙'), 'a'.repeat(8191));
+  assert.equal(toolPreview([...blocks('a'.repeat(8190)), ...blocks('中文')]), 'a'.repeat(8190) + '\n中');
+  assert.equal(toolPreview('\ud800a'), '�a');
+  assert.equal(await spill(event(big + '\ud800'), fixture(t)), undefined);
+});
+
+test('private envelope metadata never becomes an archive source or preview', async t => {
+  const ctx = fixture(t);
+  const structuredContent = { _meta: { private: big }, structuredContent: { rows: [big] } };
+  const umekoMcp = { _meta: { ui: { resourceUri: 'ui://fixture' } } };
+  const result = await spill(event('ok', { toolName: 'mcp__fixture__list', structuredContent, details: { umekoMcp } }), ctx);
+  assert.deepEqual(result.details.umekoMcp, umekoMcp);
+  assert.equal(disk(ctx, result), JSON.stringify(structuredContent.structuredContent));
+  assert.doesNotMatch(stub(result), /private|ui:\/\/fixture/);
+});

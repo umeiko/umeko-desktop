@@ -901,11 +901,15 @@ class DesktopPlugins(QObject):
         return self.entries[identifier].get('builtin',False)
     def prompt_sources(self, record):
         """Cached declarations only; resolve the requesting chat, never the visible page."""
+        policy = getattr(record, '_plugin_policy', None)
+        restricted = policy is not None and 'umeko_desktop' not in policy.get('allowedTools', ())
         sources = []
         for identifier, entry in sorted(self.entries.items()):
             agent = entry.get('agent', {})
             text = agent.get('prompt', '') if isinstance(agent, dict) else ''
             if not isinstance(text, str) or not text.strip() or len(text.encode('utf-8')) > 8192:
+                continue
+            if restricted and re.search(r'\b(?:umeko_desktop|widgets\.(?:call|docs|list|result))\b', text):
                 continue
             if not self.enabled(identifier):continue
             if not self.session_enabled_for(identifier, record):continue

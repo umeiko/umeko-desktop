@@ -20,6 +20,11 @@ def result_media(name, result):
     return items[:12] if isinstance(items, list) else []
 
 
+def _byte_count(value):
+    # JSON exponents can decode as infinity. Only expose integral file sizes to Qt.
+    return type(value) in (int, float) and 0 <= value < 2**63 and int(value) == value
+
+
 def media_view(items):
     out = []
     for item in items[:12]:
@@ -60,10 +65,10 @@ def media_view(items):
             if item.get("previewNote") and not row["previewNote"]:
                 row["previewNote"] = str(item["previewNote"])[:300]
             # serverBytes: size of the server file; set when the runtime holds a whole copy here.
-            if isinstance(item.get("serverBytes"), (int, float)):
+            if _byte_count(item.get("serverBytes")):
                 row["serverBytes"] = int(item["serverBytes"])
             known = item.get("serverBytes", item.get("bytes"))
-            if isinstance(known, (int, float)) and not row["bytes"]:
+            if _byte_count(known) and not row["bytes"]:
                 row["bytes"] = int(known)
         out.append(row)
     return out

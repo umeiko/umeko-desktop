@@ -528,12 +528,33 @@ test('restricted Cowork without vision tools, globalCoordinator, and imChannel d
 
         await command({ type: 'prompt', text: `Run ${scenario.name}` });
         const sys = combinedSystemText(requests[0]);
+        if (scenario.extra.globalCoordinator) {
+          assert.match(sys, /<tools>[\s\S]*- super_agent:/);
+          assert.match(sys, /- umeko_desktop:/);
+        }
         assert.equal(sys.includes(VISION_ROUTING_PROMPT), false);
         assert.equal(sys.includes('<vision_routing>'), false);
         assert.equal(sys.includes('does not support native image/vision input'), false);
       });
     });
   }
+});
+
+test('restricted plugin prompts omit desktop-dependent Widgets on startup and refresh', async t => {
+  await withBridge(t, async ({ baseInput, command, requests }) => {
+    const widgetPrompts = [
+      { id: 'control', text: 'Use umeko_desktop for widgets.call.' },
+      { id: 'reader', text: 'Keep the reader instructions.' },
+    ];
+    await command({ ...baseInput, type: 'prompt', text: 'Read this', models: [{ id: 'fixture' }], model: 'fixture',
+      pluginSessionPolicy: { allowedTools: ['read'], mode: 'auto' }, widgetPrompts });
+    await command({ type: 'prompt', text: 'Continue', widgetPrompts });
+    assert.equal(requests.length, 2);
+    for (const request of requests) {
+      assert.match(combinedSystemText(request), /Keep the reader instructions/);
+      assert.doesNotMatch(combinedSystemText(request), /umeko_desktop|widgets\.call/);
+    }
+  });
 });
 
 test('Quick OCR (ocrFallback) session never receives static or dynamic vision-over-OCR prompt overrides', { timeout: 60000 }, async t => {

@@ -37,6 +37,22 @@ const object = value => value !== null && typeof value === 'object';
 const joined = blocks => blocks.map(b => b.text).join('\n');
 const size = text => Buffer.byteLength(text, 'utf8');
 
+// Keep previews bounded without joining the entire output or emitting half
+// of a UTF-16 surrogate pair at the desktop protocol boundary.
+export function toolPreview(content) {
+  const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+  if (!Array.isArray(blocks)) return '';
+  let preview = '', separator = '';
+  for (const block of blocks) {
+    if (block?.type !== 'text' || typeof block.text !== 'string') continue;
+    if (separator) preview += separator;
+    preview += block.text.slice(0, 8192 - preview.length);
+    if (preview.length === 8192) break;
+    separator = '\n';
+  }
+  return preview.replace(/[\uD800-\uDBFF]$/, '').toWellFormed();
+}
+
 function trustedOutput(file, roots) {
   if (typeof file !== 'string' || !path.isAbsolute(file)) return;
   const absolute = path.resolve(file);
@@ -87,7 +103,8 @@ export function resolveFullToolSource(event, { trustedTempDirs = [tmpdir()] } = 
       const decoded = trustedOutput(file, trustedTempDirs);
       if (decoded !== undefined) return full(decoded);
     }
-    const payload = Array.isArray(raw.content) ? raw.structuredContent : raw;
+    // An envelope with no text blocks can still carry private client metadata.
+    const payload = Array.isArray(raw.content) || '_meta' in raw ? raw.structuredContent : raw;
     if (object(payload)) {
       const serialized = JSON.stringify(payload);
       if (blocks && raw.content.length ? size(serialized) > size(text) :
@@ -316,6 +333,7 @@ export async function handleToolResultSpill(event, ctx) {
     const source = resolveFullToolSource(event, ctx);
     if (!source.recoverable) return;
     const { text } = source;
+    if (!text.isWellFormed()) return; // UTF-8 conversion would silently corrupt the archived source.
     const bytes = size(text);
     const data = detectDataset(text);
     if (!data && Math.ceil(bytes / 3.5) <= GENERIC_MIN_TOKENS) return;

@@ -3,13 +3,23 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtemp, mkdir, readFile, stat, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, stat, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBackgroundJobsExtension, createJobManager } from "../runtime/background-jobs.mjs";
 import { blockedProcessCommand } from "../runtime/process-guard.mjs";
 import { createSubagentExtension } from "../runtime/subagents.mjs";
+
+test("failed direct launches leave no jobs or orphan logs", async t => {
+  const jobs = await createJobManager();
+  t.after(() => jobs.dispose({ removeDirectory: true }));
+  for (const shell of [join(jobs.directory, "missing.exe"), "bad\0path"]) {
+    await assert.rejects(jobs.start({ command: "echo test", shellConfig: { shell, args: [] } }));
+    assert.deepEqual(jobs.list(), []);
+    assert.deepEqual(await readdir(jobs.directory), []);
+  }
+});
 
 const quote = value => `'${String(value).replace(/'/g, `'\\''`)}'`;
 const nodeCommand = code => `${quote(process.execPath.replaceAll("\\", "/"))} -e ${quote(code)}`;

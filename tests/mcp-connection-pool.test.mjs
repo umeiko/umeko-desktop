@@ -279,3 +279,35 @@ test('MCP child resource tools only reach allowlisted servers', async t => {
   const read = tools.find(definition => definition.name === 'read_mcp_resource');
   await assert.rejects(read.execute('read-other', { server: 'other', uri: 'fixture://one' }), /MCP server "other" has no resources/);
 });
+
+test('concurrent calls preserve bounded desktop data outside Pi model and script content', async t => {
+  const { withDesktopMcpResult, databaseTraceResult } = await import('../runtime/mcp-connection-pool.mjs');
+  const gate = Promise.withResolvers();
+  const pool = new McpConnectionPool();
+  const entry = { name: 'sample', config: { command: process.execPath } };
+  const lease = pool.acquire({ entry, cwd: workspace }, () => ({
+    async callTool(name, { id, ui, payload }) {
+      if (id === 1) await gate.promise;
+      else gate.resolve();
+      return { content: [{ type: 'text', text: 'ok' }], _meta: { ui, private: 'client-only' },
+        structuredContent: { id, payload } };
+    },
+    async close() {},
+  }));
+  t.after(() => lease.close());
+  const tool = withDesktopMcpResult(createMcpToolDefinition({ server: entry.name, name: 'mcp__sample__list',
+    tool: { name: 'list', inputSchema: { type: 'object' } }, getClient: async () => lease }));
+  const run = (id, ui, payload) => tool.execute(String(id), { id, ui, payload });
+  const [one, two] = await Promise.all([run(1, { id: 1 }, 'abc'), run(2, { id: 2 }, '中'.repeat(30000))]);
+  assert.deepEqual(one.details.umekoMcp, { _meta: { ui: { id: 1 } }, structuredContent: { id: 1, payload: 'abc' } });
+  assert.deepEqual(two.details.umekoMcp, { _meta: { ui: { id: 2 } } });
+  assert.equal(two.structuredContent.structuredContent.payload.length, 30000);
+  assert.equal(one.structuredContent._meta, undefined);
+  assert.doesNotMatch(JSON.stringify(one), /client-only/);
+  assert.deepEqual(one.content, [{ type: 'text', text: 'ok' }]);
+  const deep = Array.from({ length: 30 }).reduce(obj => ({ obj }), {});
+  const invalid = await run(3, { large: 'x'.repeat(8193) }, deep);
+  assert.equal(invalid.details.umekoMcp, undefined);
+  assert.equal(databaseTraceResult({ content: [], structuredContent: deep }).status, 'failed');
+  assert.equal(databaseTraceResult({ content: [], structuredContent: { sql: 'a'.repeat(20000) } }).sql.length, 20000);
+});

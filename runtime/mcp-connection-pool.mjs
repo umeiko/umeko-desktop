@@ -1,5 +1,66 @@
 import { mcpNamespace } from '@earendil-works/pi-mcp';
 import { resolve } from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+// Pi removes _meta before exposing a result to scripts. Capture only UI data
+// in the matching desktop call, even for overlapping calls on one transport.
+const desktopCall = new AsyncLocalStorage();
+
+function boundedObject(value, bytes) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  // Check before serialization: a very deep or large reply must not force a
+  // second unbounded allocation. Never truncate a JSON object mid-field.
+  let remaining = bytes;
+  function fits(item, depth) {
+    if (depth > 24 || --remaining < 0) return false;
+    if (typeof item === 'string') return (remaining -= item.length) >= 0 && item.isWellFormed();
+    if (typeof item === 'number') return Number.isFinite(item);
+    if (!item || typeof item !== 'object') return true;
+    if (Array.isArray(item) && item.length > remaining) return false;
+    for (const key in item) {
+      if (!Object.hasOwn(item, key)) continue;
+      if ((remaining -= key.length) < 0 || !key.isWellFormed() || !fits(item[key], depth + 1)) return false;
+    }
+    return true;
+  }
+  try {
+    if (fits(value, 0) && Buffer.byteLength(JSON.stringify(value)) <= bytes) return value;
+  } catch { /* Optional metadata cannot invalidate a completed call. */ }
+}
+
+// Database owns a separate SQL/CSV trace, outside ordinary tool previews.
+// Leave room for the envelope and arguments under the 16 MiB event limit.
+export function databaseTraceResult(raw) {
+  const data = Array.isArray(raw?.content) ? raw.structuredContent : raw;
+  return boundedObject(data, 8 * 1024 * 1024) ?? { status: 'failed', error: 'Invalid or oversized Database trace' };
+}
+
+// Pi already limits converted MCP text by bytes. Apply the tighter character
+// budget after conversion, retaining the tail with any full-output pointer.
+function limitModelText(result) {
+  const text = result.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
+  if (text.length <= 8192 && text.isWellFormed()) return result;
+  const marker = '\n… [truncated] …\n';
+  const clipped = text.length > 8192;
+  const preview = clipped ? text.slice(0, 4096).replace(/[\uD800-\uDBFF]$/, '') + marker +
+    text.slice(-(4096 - marker.length)).replace(/^[\uDC00-\uDFFF]/, '') : text;
+  return { ...result, content: [{ type: 'text', text: preview.toWellFormed() },
+    ...result.content.filter(block => block.type !== 'text')],
+    details: { ...result.details, ...(clipped && { truncated: true }) } };
+}
+
+export function withDesktopMcpResult(tool) {
+  if (!tool.name.startsWith('mcp__')) return tool;
+  return { ...tool, async execute(...args) {
+    const call = {};
+    const result = limitModelText(await desktopCall.run(call, () => tool.execute(...args)));
+    if (tool.name.startsWith('mcp__umeko_database__')) return result;
+    const structuredContent = boundedObject(result.structuredContent?.structuredContent, 64 * 1024);
+    if (!call.ui && !structuredContent) return result;
+    const mcp = { ...(call.ui && { _meta: { ui: call.ui } }), ...(structuredContent && { structuredContent }) };
+    return { ...result, details: { ...result.details, umekoMcp: mcp } };
+  } };
+}
 
 const policyFields = new Set(['enabled', 'exposure', 'toolExposure', 'description']);
 const resourceTools = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
@@ -221,7 +282,12 @@ class McpConnectionLease {
     });
   }
 
-  async callTool(name, args, options) { return this.#request('callTool', [name, args], options); }
+  async callTool(name, args, options) {
+    const result = await this.#request('callTool', [name, args], options);
+    const call = desktopCall.getStore();
+    if (call) call.ui = boundedObject(result?._meta?.ui, 8192);
+    return result;
+  }
   async readResource(uri, options) { return this.#request('readResource', [uri], options); }
   async resourcesPage(cursor, options) { return this.#request('resourcesPage', [cursor], options); }
   async resourceTemplatesPage(cursor, options) { return this.#request('resourceTemplatesPage', [cursor], options); }

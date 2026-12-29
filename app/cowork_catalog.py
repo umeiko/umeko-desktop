@@ -193,7 +193,7 @@ BUILTINS = [
            ('从 CSV 或 Excel 中发现趋势、异常和变化。', 'Find trends, outliers and changes in CSV or Excel data.'),
            'Inspect the schema and summarize missing values, duplicates and units before computing. Use reproducible calculations and verify totals. Use the available file tools or Python standard library for CSV. For Excel, follow the bundled Office Skill’s format-specific preflight. Explain assumptions, include relevant charts or a workbook when requested, and deliver output files with submit_to_chatbox.',
            [('分析这份表格的趋势和异常', 'Find trends and outliers in this spreadsheet'), ('按类别汇总数据并画图', 'Summarize the data by category and make a chart')],
-           ('read', 'write', 'bash', 'powershell', 'submit_to_chatbox'), ('office-artifacts',), 'files'),
+           ('read', 'write', 'edit', 'ls', 'bash', 'powershell', 'submit_to_chatbox'), ('office-artifacts',), 'files'),
     recipe('briefing', 'clock', 'amber', ('每日早报', 'Morning Briefing'),
            ('聚合 AI 前沿、Umeko 更新与自定义信息源，制作图文早报或带字幕的视频早报。', 'Aggregate AI news, Umeko updates and custom sources into an HTML briefing or captioned video.'),
            'Follow the morning-briefing Skill to manage user-selected sources (defaulting to one-sentence AI prompt sources, AI frontiers, and recent umeiko/umeko-desktop new features). Support adding one-sentence natural-language sources as well as RSS, GitHub and web sources and TrendRadar-style keyword filters. Default to an offline single-file illustrated "Umeko DAILY" HTML newspaper delivered via submit_to_chatbox unless a Video briefing is requested. '

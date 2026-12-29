@@ -37,7 +37,8 @@ import { createSandboxPreparation, resolveOrdinaryBash, prepareSandboxSearch, re
   windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
 import { DATABASE_SERVER_NAME, LazyDatabaseMcpTransport } from "./database-mcp.mjs";
-import { isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
+import { toolPreview } from "./tool-spill.mjs";
+import { databaseTraceResult, isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
@@ -55,7 +56,7 @@ import { briefingEnvironment, coworkTools, probeCoworkWeb } from "./cowork-tools
 import { installPiWebNetwork } from "./pi-web-network.mjs";
 import { createGenerationExtension } from "./generation.mjs";
 import { createMultimodalToolsExtension } from "./multimodal-tools.mjs";
-import { createSystemPromptController } from "./system-prompt.mjs";
+import { createSystemPromptController, desktopPromptExtension, restoredInstructions } from "./system-prompt.mjs";
 import { createCoordinatorSkills, manageCoordinator, activeCoordinatorState } from "./coordinator-skills.mjs";
 import { applyRecoveryBudget, recoverContext } from "./context-recovery.mjs";
 import { registerPolicy, policyFor, compactionExtension } from "./compaction-policy.mjs";
@@ -1191,7 +1192,7 @@ async function bindSession(session) {
     if ((event.type === "tool_execution_start" || event.type === "tool_execution_end") &&
         event.toolName === "mcp__umeko_database__ask") {
       const structured = event.type === "tool_execution_end"
-        ? (event.result?.structuredContent?.structuredContent ?? event.result?.structuredContent)
+        ? databaseTraceResult(event.result?.structuredContent)
         : undefined;
       emit({ type: "database_trace", sessionId: session.sessionManager.getSessionId(), phase: event.type === "tool_execution_start" ? "start" : "end",
         id: event.toolCallId, args: event.args, result: structured,
@@ -1200,7 +1201,8 @@ async function bindSession(session) {
     }
     if (event.type.startsWith("tool_execution_") && event.toolName !== "subagent" &&
         !(event.type === "tool_execution_start" && blockedSessions.has(session))) emit({ type: "tool", name: event.toolName, id: event.toolCallId,
-      args: event.toolName === ANALYZE_IMAGE ? {...event.args,model:auxiliaryVision.label(),provider:auxiliaryVision.provider()} : event.args, result: event.type === "tool_execution_end" ? textOf(event.result?.content).slice(0,8192) : undefined,
+      args: event.toolName === ANALYZE_IMAGE ? {...event.args,model:auxiliaryVision.label(),provider:auxiliaryVision.provider()} : event.args, result: event.type === "tool_execution_end" ? toolPreview(event.result?.content) : undefined,
+      mcp: event.type === "tool_execution_end" && isMcpTool(event.toolName) ? event.result?.details?.umekoMcp : undefined,
       media: event.type === "tool_execution_end" ? chatboxItems(event.toolName, {...event.result, isError: event.isError}) : undefined,
       video: event.toolName === "video_gen" ? event.partialResult?.details?.video : undefined,
       generationPending: event.type === "tool_execution_update" &&
@@ -1520,6 +1522,7 @@ async function restoreSubagentSession(child, context, customTools) {
     ...(remoteProject && !isolatedPlugin && !scoped ? remoteProject.loaderOptions({ globalContextFile: localGlobalContextFile(config.agentDir), base: childSkills }) : {}),
     extensionFactories: [
       compactionExtension,
+      desktopPromptExtension(process.platform === "win32" && !remoteProject ? getPowerShellConfig : undefined),
       ...(scoped?.extensionFactories || []),
       ...(restoredMcpTools.length ? [{
         name: "child-mcp", hidden: true, replaceable: false, factory: childMcpFactory(config, restoredMcpTools),
@@ -1551,8 +1554,10 @@ async function restoreSubagentSession(child, context, customTools) {
         }),
       }] : []),
     ],
-    systemPrompt:storedPrompt || `You are the ${child.type} subagent embedded in Umeko Desktop. Continue the task in this existing conversation. ${readonly ? "Inspect and report only; do not modify files." : ""}`,
-    appendSystemPrompt:!scoped && storedPrompt?.includes(SUBAGENT_COMPLETION_HINT) ? [] : [SUBAGENT_COMPLETION_HINT],
+    systemPromptOverride: () => undefined,
+    appendSystemPrompt: restoredInstructions(scoped ? scoped.systemPromptOverride() : storedPrompt,
+      `You are the ${child.type} subagent embedded in Umeko Desktop. Continue the task in this existing conversation. ${readonly ? "Inspect and report only. Do not modify files." : ""}`,
+      SUBAGENT_COMPLETION_HINT),
     extensionsOverride:base=>({...base,extensions:base.extensions.filter(extension=>!String(extension.path || "").includes("pi-subagents"))})});
   await loader.reload();
   const canDeliver = !profile && runtime.session.getActiveToolNames().includes(CHATBOX_TOOL);
@@ -1583,6 +1588,12 @@ const isolatedLoaderOptions = {
   // Pi discovers SYSTEM.md before applying the override. Skip discovery as well.
   systemPrompt: "", systemPromptOverride: () => undefined,
 };
+
+function sessionWidgetPrompts(input) {
+  const sources = input.widgetPrompts || [];
+  if (!input.pluginSessionPolicy || input.pluginSessionPolicy.allowedTools.includes(UMEKO_TOOL)) return sources;
+  return sources.filter(source => !/\b(?:umeko_desktop|widgets\.(?:call|docs|list|result))\b/.test(source?.text));
+}
 
 function isolatePluginContext(input) {
   delete input.remoteWorkspace;
@@ -1744,15 +1755,15 @@ async function init(input, testExtensions = []) {
       "Known other members (names are display labels, use their IDs): " + JSON.stringify(input.sessionGroup),
     ].join(" ") : "";
     const sidePrompt = sideWorker ? SIDE_IDENTITY : "";
-    const allowShellPrompt = !isolatedPlugin || input.pluginSessionPolicy.allowedTools.some(name => ["bash", "powershell"].includes(name));
-    const shellPrompt = allowShellPrompt && process.platform === "win32" ? [
+    const allowShellPrompt = !input.pluginSessionPolicy || input.pluginSessionPolicy.allowedTools.some(name => ["bash", "powershell"].includes(name));
+    const shellPrompt = allowShellPrompt && !isRemoteWorkspace && process.platform === "win32" ? [
       "The local operating system is Windows.",
       settings.getShellPath() ? "The bash tool uses the shell selected in settings." : "The bash tool needs Git Bash or a compatible bash.exe.",
       shellHints("bash"), shellHints("powershell"),
     ].join(" ") : "";
     const promptController = await createSystemPromptController({ cwd, agentDir,
       stateDir: input.systemPromptStateDir || join(input.agentDir, "umeko-system-prompts"),
-      enabled: config.systemPromptEnabled === true, widgetPrompts: config.widgetPrompts || [],
+      enabled: config.systemPromptEnabled === true, widgetPrompts: sessionWidgetPrompts(config),
       appendSources: [
         { id: "desktop-pi", name: "Pi 操作说明", text: piPrompt },
         { id: "desktop-control", name: "桌面能力说明", text: controlPrompt },
@@ -1780,6 +1791,7 @@ async function init(input, testExtensions = []) {
         appendSystemPrompt: [piPrompt + controlPrompt + "Reply in the user's language.", ...(visionPrompt ? [visionPrompt] : []), shellPrompt, sideWorker ? sidePrompt : groupPrompt, input.agent?.instructions || ""],
         extensionFactories: [
           compactionExtension,
+          desktopPromptExtension(process.platform === "win32" && !isRemoteWorkspace ? getPowerShellConfig : undefined),
           ...(archive ? [createArchiveExtension(archive, Type)] : []),
           ...testExtensions,
           ...(sideWorker ? [{name: "side-chat", hidden: true, replaceable: false, factory: pi => pi.registerTool({
@@ -2218,7 +2230,7 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
           arguments: args,
           path: resolvedPath,
           state: "error",
-          result: String(e.data.result || "").slice(0, 8192),
+          result: toolPreview(e.data.result),
         }],
       };
     }
@@ -2229,7 +2241,7 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
       return { role: "assistant", text: "", entryId: e.id, timestamp: message.timestamp || e.timestamp, tools: [{
         id: e.id, name: "bash", arguments: { command: message.command }, path: "",
         state: message.cancelled ? "interrupted" : message.exitCode === 0 ? "done" : "error",
-        result: message.output.slice(0, 8192),
+        result: toolPreview(message.output),
       }] };
     }
     const row = {role: message.role, text: textOf(message.content) || (message.stopReason === "aborted" ? "" : message.errorMessage || ""), error: message.stopReason !== "aborted" && !!message.errorMessage, entryId:e.id, timestamp:message.timestamp || e.timestamp};
@@ -2244,7 +2256,8 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
       const args = call.name === ANALYZE_IMAGE && details?.model ? {...call.arguments, model:details.modelName || details.model, provider:details.providerName || details.providerId} : call.arguments || {};
       let path = args.path || args.file_path || args.filePath || "";
       path = path && typeof path === "string" && !path.includes("://") ? canonicalPath(resolve(manager.getCwd(), path.replace(/^~(?=[/\\]|$)/,homedir()))) : "";
-      const row = {id:call.id, name:call.name, arguments:args, path, state:result ? result.isError ? "error" : "done" : "interrupted", result:result ? textOf(result.content).slice(0,8192) : ""};
+      const row = {id:call.id, name:call.name, arguments:args, path, state:result ? result.isError ? "error" : "done" : "interrupted", result:result ? toolPreview(result.content) : ""};
+      if (isMcpTool(call.name) && details?.umekoMcp) row.mcp = details.umekoMcp;
       if (call.name === APPLY_PATCH && !result?.isError && Array.isArray(details?.patchFiles))
         row.patchFiles = details.patchFiles.map(file => file.path);
       const media = chatboxItems(call.name, result);
@@ -3043,7 +3056,7 @@ async function executeInContext(input) {
     if (typeof input.systemPromptEnabled === "boolean") config.systemPromptEnabled = input.systemPromptEnabled;
     if (Array.isArray(input.widgetPrompts)) config.widgetPrompts = input.widgetPrompts;
     const promptController = promptControllers.get(runtime.session);
-    if (config.widgetPrompts) promptController?.setWidgetPrompts(config.widgetPrompts);
+    if (config.widgetPrompts) promptController?.setWidgetPrompts(sessionWidgetPrompts(config));
     promptController?.setEnabled(config.systemPromptEnabled === true);
     if (input.type !== "prompt") await selectModel(input.model, run.abortController.signal);
     if (run.cancelled || closing) return;

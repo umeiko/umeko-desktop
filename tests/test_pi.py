@@ -1583,7 +1583,9 @@ class PiTests(unittest.TestCase):
             let result = {};
             if (r.method === "initialize") result = {protocolVersion:r.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:"fixture",version:"1"}};
             else if (r.method === "tools/list") result = {tools:[{name:"echo",description:"Local fixture",inputSchema:{type:"object",properties:{}}}]};
-            else if (r.method === "tools/call") result = {content:[{type:"text",text:process.argv[2]}]};
+            else if (r.method === "tools/call") result = {
+              content:[{type:"text",text:process.argv[2] + "x".repeat(4089) + "🌙" + "y".repeat(5000) + "END"}],
+              _meta:{ui:{resourceUri:"ui://fixture/card"},private:"private-fixture"}, structuredContent:{count:7}};
             process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:r.id,result})+"\\n");
           });''', encoding="utf-8")
         global_config = {"mcpServers": {"fixture": {"command": node_executable(), "args": [str(server), "GLOBAL"], "exposure": "direct"}}}
@@ -1597,8 +1599,20 @@ class PiTests(unittest.TestCase):
         self.assertEqual(mcp[0]["scope"], "project")
         self.assertIn("connected", mcp[0]["state"], state["resources"])
         self.tool_name = mcp[0]["tools"][0]["name"]
-        self.command({"type": "prompt", "text": "Call the fixture MCP tool"})
+        events = self.command({"type": "prompt", "text": "Call the fixture MCP tool"})
+        done = next(e for e in events if e['type'] == 'tool' and e.get('state') == 'done')
+        metadata = {'_meta': {'ui': {'resourceUri': 'ui://fixture/card'}}, 'structuredContent': {'count': 7}}
+        self.assertEqual(done['mcp'], metadata)
+        self.assertNotIn('private-fixture', str(events))
+        state = next(e for e in reversed(events) if e['type'] == 'state')
+        saved = next(tool for message in state['messages'] for tool in message.get('tools', [])
+                     if tool['id'] == done['id'])
+        self.assertEqual(saved['mcp'], metadata)
         result = [m for m in self.calls[-1][1] if m["role"] == "tool"][-1]
+        self.assertLessEqual(len(result['content']), 8192)
+        self.assertTrue(result['content'].endswith('END'))
+        self.assertNotIn('�', result['content'])
+        self.assertNotIn('ui://fixture/card', str(result))
         self.assertIn("PROJECT", str(result))
         self.assertNotIn("GLOBAL", str(result))
         self.command({"type": "mcp-command", "text": "/mcp reconnect fixture"})
