@@ -58,6 +58,7 @@ var strings = {
   "停止网页操作": "Stop browser control",
   "只读模式": "Read-only mode",
   "仅控制 Umeko 内置浏览器，无需安装 CUA 或授予系统权限。": "Controls only Umeko’s built-in browser. No CUA installation or system permissions required.",
+  "每个会话有独立的标签页。切换会话后，网页操作会在后台继续。": "Each chat has its own tabs. Browser actions continue in the background when you switch chats.",
   "每个会话只需授权一次，重启后仍有效。网页内容可能发送给模型。关闭此功能会撤销所有会话的网页授权。": "Allow once per chat, even across restarts. Page content may be shared with the model. Turning this off revokes browser access for all chats.",
   "请在「常规」中将「网页打开方式」改为内置网页预览，并重启 Umeko。": "In General, set “Open webpages with” to Embedded web preview and restart Umeko.",
   "在新建的本机对话中启用": "Enable in new local chats",

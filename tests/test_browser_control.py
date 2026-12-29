@@ -66,7 +66,7 @@ class BrowserControlTests(TestCase):
             self.assertEqual(len(replies), 1)
             save.assert_not_called()
 
-    def test_background_and_restricted_sessions(self):
+    def test_unregistered_and_restricted_sessions(self):
         self.request(record=SessionState(phase='running'))
         for attr in ('terminal_owned', 'external_pi', 'cowork', 'global_agent', 'im_channel', '_plugin_policy', 'cancelled'):
             with patch.object(self.record, attr, True, create=True):
@@ -105,6 +105,9 @@ class BrowserControlTests(TestCase):
         self.bridge.finish(SessionState())
         self.assertTrue(self.bridge.active)
         self.backend.viewAboutToChange.emit()
+        self.assertTrue(self.bridge.active)
+        self.backend._write_pi.assert_not_called()
+        self.bridge.stop()
         self.assertFalse(self.bridge.active)
         self.backend._write_pi.assert_called_once_with({'type': 'browser_revoke', 'keepSession': True}, self.record)
         self.bridge.reply('one', '{"ok":true}')
@@ -115,6 +118,52 @@ class BrowserControlTests(TestCase):
         self.assertEqual([key for key, _ in self.requests], ['one', 'three'])
         self.bridge._timeout()
         self.assertFalse(self.bridge.active)
+
+    def test_sessions_can_use_equal_request_ids_and_only_their_own_replies(self):
+        b = self.backend
+        self.record.id = 'first'
+        self.bridge.set_granted(self.record, True)
+        self.request()
+        b.newSession()
+        other = b._view
+        other.phase = 'running'
+        self.addCleanup(setattr, other, 'phase', 'idle')
+        event = dict(type='browser_request', id='one', turn='first', params={'action':'tabs'})
+        b._handle_pi_event(other, event)
+        self.assertTrue(self.bridge.active and b.browserControl.active)
+        b.browserControl.reply('one', '{"ok":true,"tabs":[]}')
+        self.assertIs(b._write_pi.call_args.args[1], other)
+        self.bridge.reply('one', '{"ok":true,"tabs":[]}')
+        self.assertIs(b._write_pi.call_args.args[1], self.record)
+        b._handle_pi_event(other, {'type':'browser_end'})
+        self.assertTrue(self.bridge.active)
+        self.assertFalse(b.browserControl.active)
+        self.request('two')
+        self.assertEqual(self.requests[-1][0], 'two')
+        self.assertTrue(b.saveDesktopSettings('{"browserUseEnabled":false}'))
+        self.assertFalse(self.bridge.active)
+        self.assertIs(b._write_pi.call_args.args[1], self.record)
+
+    def test_background_start_requires_own_consent_and_survives_idle_cache_pressure(self):
+        b = self.backend
+        self.record.id = 'first'
+        b.newSession()
+        b._view.id = 'second'
+        b.browserControl.set_granted(b._view, True)
+        event = dict(type='browser_request', id='one', turn='first', params={'action':'tabs'})
+        b._handle_pi_event(self.record, event)
+        self.assertFalse(self.bridge.active)
+        b._handle_pi_event(self.record, {'type':'browser_granted'})
+        b._handle_pi_event(self.record, event)
+        self.assertTrue(self.bridge.active)
+        old = b.browserControl
+        b.newSession()
+        self.assertTrue(b.setSessionCacheSize(0))
+        self.assertTrue(self.bridge.active)
+        self.assertNotIn(old.sessionKey, b.browserSessions._channels)
+        b.browserSessions.release(self.record.key)
+        self.assertFalse(self.bridge.active)
+        self.assertNotIn(self.record.key, b.browserSessions._channels)
 
     def test_browser_consent_is_saved_per_chat_and_revoked_only_on_request(self):
         b = self.backend

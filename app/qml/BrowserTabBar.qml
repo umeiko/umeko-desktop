@@ -8,6 +8,7 @@ Item {
     readonly property bool overflow: host.count > 1 && host.count * (Theme.control(108) + 3) > width - buttonSize - 6
     readonly property int arrowSpace: overflow ? buttonSize : 0
 
+    function closeMenu() { tabMenu.close() }
     FloatingMenu {
         id: tabMenu
         objectName: "webTabMenu"

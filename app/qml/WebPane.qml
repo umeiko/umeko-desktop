@@ -9,9 +9,9 @@ Rectangle {
     property bool resizing: false
     property bool passiveResizing: false
     property bool deferContentLayout: false
-    readonly property string pageUrl: browser.current?.location || ""
+    readonly property string pageUrl: browser?.current?.location || ""
     property string pageTitle: ""
-    readonly property var backTarget: mode === "web" ? browser.current?.origin : previewConversation
+    readonly property var backTarget: mode === "web" ? browser?.current?.origin : previewConversation
     property string mode: "web"
     readonly property bool subagentInputFocused: !!agentSurface.item && agentSurface.item.inputFocused
     signal sideConfigureProvider()
@@ -42,13 +42,16 @@ Rectangle {
     required property real minimumPaneWidth
     required property real maximumPaneWidth
     // A browser tool override never replaces the user's shared panel width.
-    property real browserWidth: 0
-    onResizingChanged: if (resizing) browserWidth = 0
-    onModeChanged: if (mode !== "web") browserWidth = 0
-    onOpenedChanged: if (!opened) browserWidth = 0
+    readonly property real browserWidth: browser?.requestedWidth ?? 0
+    onResizingChanged: if (resizing && browser) browser.requestedWidth = 0
+    onModeChanged: if (mode !== "web" && browser) browser.opened = false
+    onOpenedChanged: if (!opened && browser) browser.opened = false
     property real dragWidth: 0
     property real contentWidth: 480
-    Component.onCompleted: contentWidth = preferredWidth
+    Component.onCompleted: {
+        contentWidth = preferredWidth
+        ensureBrowser(backend.browserControl)
+    }
     Binding on contentWidth {
         value: pane.resizing && pane.opened ? pane.dragWidth : pane.preferredWidth
         when: !pane.deferContentLayout
@@ -74,7 +77,9 @@ Rectangle {
         if (mode === "side") backend.sideChat.closeView()
         if (mode === "document") backend.documentPreview.cancel()
         previewWidget = ""; previewConversation = null
+        if (!browser) ensureBrowser(backend.browserControl)
         mode = "web"; opened = true
+        browser.opened = true
     }
     function submit(url, title, conversation) {
         const clean = backend.normalizeWebUrl(url)
@@ -196,17 +201,77 @@ Rectangle {
         }
         ActionButton { id: closeWebPaneButton; objectName: "closeWebPaneButton"; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; width: Theme.control(28); height: width; quiet: true; glyph: "x"; hint: I18n.t("关闭预览"); onClicked: pane.dismiss() }
     }
-    WebBrowser {
-        id: browser
-        sidePane: pane
-        anchors.fill: parent
-        visible: pane.mode === "web"
-        opened: pane.opened && pane.mode === "web"
-        live: pane.live && pane.mode === "web"
-        headerHeight: heading.height
-        leftInset: previewBack.visible ? previewBack.x + previewBack.width + 4 : 9
-        onCloseRequested: pane.dismiss()
-        onControlOpenRequested: pane.openBrowser()
+    // Native WebViews need a mapped child surface for capture and WebView2
+    // input. Keep active background pages beyond the window's right edge,
+    // in the same Qt scene. Idle pages retain their DOM without painting.
+    Item {
+        id: parking
+        parent: pane.parent
+        x: parent.width + 32
+        height: pane.height
+        enabled: false
+    }
+    property var browsers: ({})
+    property Item browser: null
+    function ensureBrowser(channel) {
+        const key = channel.sessionKey
+        const selected = key === backend.conversationToken
+        if (!browsers[key]) {
+            browsers[key] = browserFactory.createObject(selected ? pane : parking, {channel})
+        }
+        if (selected) browser = browsers[key]
+    }
+    function parkBrowser() {
+        if (!browser) return
+        const old = browser
+        old.focus = false
+        old.parent = parking
+        browser = null
+        if (!old.opened && !old.controlActive) {
+            delete browsers[old.channel.sessionKey]
+            old.destroy()
+        }
+    }
+    function restoreBrowser() {
+        const saved = browsers[backend.conversationToken]
+        if (!saved) return
+        browser = saved
+        if (saved.opened) {
+            openBrowser()
+            snapWidth()
+        }
+        saved.parent = pane
+    }
+    Connections {
+        target: backend.browserSessions
+        function onHostRequested(channel) { pane.ensureBrowser(channel) }
+        function onReleased(key) {
+            const item = pane.browsers[key]
+            if (!item) return
+            if (item === pane.browser) { pane.dismiss(); pane.browser = null }
+            item.opened = false
+            delete pane.browsers[key]
+            item.destroy()
+        }
+    }
+    Component {
+        id: browserFactory
+        WebBrowser {
+            sidePane: pane
+            presented: parent === pane
+            width: presented ? pane.width : Math.max(pane.minimumPaneWidth, Math.min(pane.maximumPaneWidth,
+                        requestedWidth < 0 ? pane.maximumPaneWidth : requestedWidth || pane.defaultWidth))
+            height: pane.height
+            visible: presented ? pane.mode === "web" : opened && controlActive
+            live: presented ? pane.live && pane.mode === "web" : opened && controlActive
+            headerHeight: Theme.control(44)
+            leftInset: presented && previewBack.visible ? previewBack.x + previewBack.width + 4 : 9
+            onCloseRequested: if (presented) pane.dismiss()
+            onControlOpenRequested: {
+                if (presented) pane.openBrowser()
+                else opened = true
+            }
+        }
     }
     Item {
         id: viewSwitch; x: 16; y: heading.height; width: parent.width-32
