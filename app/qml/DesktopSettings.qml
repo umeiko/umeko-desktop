@@ -478,6 +478,32 @@ Column {
             width: parent.width; spacing: 9
             RowLayout {
                 Layout.fillWidth: true; spacing: 12
+                SettingsIcon { name: "cowork-workspace" }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 5
+                    Text {
+                        text: backend.language === "en" ? "Enable workbenches" : "启用工作台"
+                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold
+                    }
+                    Text {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: backend.language === "en" ? "Show Workbenches in the sidebar and start chats with dedicated tools, skills and Widgets." : "在侧栏显示工作台，用专属工具、技能和 Widget 开始会话。"
+                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    }
+                }
+                Toggle {
+                    objectName: "desktopWorkbenchEnabled"
+                    checked: backend.desktopSettings.workbenchEnabled === true
+                    Accessible.name: backend.language === "en" ? "Enable workbenches" : "启用工作台"
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => backend.desktopSettings.workbenchEnabled === true)
+                        backend.saveDesktopSettings(JSON.stringify({workbenchEnabled:value}))
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 12
             SettingsIcon { name: "cowork-mode" }
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 5

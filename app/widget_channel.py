@@ -4,6 +4,7 @@ import copy, hashlib, json, os, re, time
 from collections import OrderedDict, deque
 from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl
+from .workbench import allowed_widget
 
 
 WIDGET_REPLY_WAIT_MS = 10_000
@@ -94,9 +95,11 @@ class WidgetChannel(QObject):
             temporary=path.with_suffix('.tmp');temporary.write_text(json.dumps({'sequence':state['sequence'],'messages':state['messages']},ensure_ascii=False),encoding='utf-8');temporary.replace(path)
         except OSError:self.b.toast.emit('Widget 消息记录保存失败')
 
-    def require(self, identifier, active=False):
+    def require(self, identifier, active=False, caller=None):
         if identifier not in self.m.entries:raise ValueError('Widget ID 不存在')
-        if active and (not self.m.enabled(identifier) or not self.m.session_enabled(identifier)):raise ValueError('请先在当前会话激活该 Widget')
+        if active and (not self.m.enabled(identifier) or not (
+                self.m.session_enabled_for(identifier, caller) if caller and caller is not self.b._view
+                else self.m.session_enabled(identifier))):raise ValueError('请先在当前会话激活该 Widget')
         return self.m.entries[identifier]
 
     def document(self,identifier):
@@ -119,6 +122,7 @@ class WidgetChannel(QObject):
         direct = self.direct_tools(caller)
         for entry in self.m.rows:
             identifier=entry['id'];application=self.m.application(identifier)
+            if not allowed_widget(caller or self.b._view, identifier):continue
             active=entry['enabled'] and (application or entry['sessionEnabled'] and (caller is None or caller is self.b._view))
             if active_only and not active:continue
             try:document=str(self.document(identifier))
@@ -175,6 +179,10 @@ class WidgetChannel(QObject):
         target=caller or self.b._view
         name=operation.removeprefix('widgets.')
         identifier=args.get('id','')
+        if getattr(target, 'workbench', None) and (
+                (identifier and not allowed_widget(target, identifier))
+                or name not in ('list','status','docs','messages','result','call','activate','open','close','resource')):
+            raise ValueError('该工作台未开放此 Widget 操作')
         if target is not self.b._view and name not in ('list','resource','messages','result','status') and not (name in ('docs','call') and self.m.application(identifier)):
             raise ValueError('会话级 Widget 接口绑定当前显示的主会话，请切回该会话后调用')
         state=self.remember(target)
@@ -182,7 +190,7 @@ class WidgetChannel(QObject):
         if name=='status':
             if identifier:
                 return {'widget':self.m.reload_status(identifier)}
-            return {'widgets':[self.m.reload_status(k) for k in sorted(self.m.entries)]}
+            return {'widgets':[self.m.reload_status(k) for k in sorted(self.m.entries) if allowed_widget(target, k)]}
         if name=='resource':return {'path':str(self.sdk_path())}
         if name=='docs':
             entry=self.require(identifier);path=self.document(identifier)
@@ -212,7 +220,7 @@ class WidgetChannel(QObject):
             if not isinstance(config,dict):raise ValueError('config 必须为 JSON 对象')
             token=self.m.saveConfig(identifier,json.dumps(config,ensure_ascii=False))
         elif name=='call':
-            entry=self.require(identifier,True);method=args.get('method');arguments=args.get('arguments',{});timeout=args.get('timeoutMs',20000)
+            entry=self.require(identifier,True,target);method=args.get('method');arguments=args.get('arguments',{});timeout=args.get('timeoutMs',20000)
             if not isinstance(arguments,dict) or len(json.dumps(arguments))>65536:raise ValueError('arguments 必须为最多 64 KiB 的 JSON 对象')
             if method not in entry.get('agent',{}).get('methods',{}):raise ValueError('该方法未在 Widget 的 Agent 接口中公开，请先调用 widgets.docs')
             global_tools = [t for t in self.m.widget_tools.declarations(identifier)
@@ -334,7 +342,8 @@ class WidgetChannel(QObject):
 
     def notify(self,identifier,args):
         if self.m.closed:return
-        if identifier not in self.m.entries or not self.m.enabled(identifier) or not self.m.session_enabled(identifier):return
+        if identifier not in self.m.entries or not self.m.enabled(identifier):return
+        if not self.m.application(identifier) and not self.m.session_enabled(identifier):return
         message=args.get('message');event_id=args.get('id');request=args.get('requestId','');data=args.get('data',{});wake=args.get('wake',True)
         if not isinstance(message,str) or not message.strip() or len(message)>8000 or not isinstance(event_id,str) or not re.fullmatch('[a-f0-9]{32}',event_id) or not isinstance(data,dict) or type(wake) is not bool:return
         if not isinstance(request,str) or len(request)>64 or len(json.dumps(args,ensure_ascii=False).encode('utf-8'))>32768:return
@@ -355,6 +364,8 @@ class WidgetChannel(QObject):
         if not state or self.workspace(target.get('workspace'))!=self.workspace(state['snapshot'].get('workspace')):
             self.reject(identifier,event_id,request,'目标聊天引用已失效或工作目录已改变');return
         if not application and state is not self.current:return
+        if not allowed_widget(self.record_for(state), identifier):
+            self.reject(identifier,event_id,request,'目标工作台未启用此 Widget');return
         if any(row['id']==event_id for row in state['messages']):return
         now=time.monotonic();rate=self.rates.setdefault(identifier,deque())
         while rate and now-rate[0]>60:rate.popleft()
@@ -401,7 +412,8 @@ class WidgetChannel(QObject):
         for row in state['messages']:
             if row['delivery']!='pending':continue
             identifier=row['widgetId']
-            if identifier not in self.m.entries or not self.m.enabled(identifier) or not self.m.application(identifier) and (state is not self.current or not self.m.session_enabled(identifier)):
+            if (identifier not in self.m.entries or not self.m.enabled(identifier) or not allowed_widget(record, identifier)
+                    or not self.m.application(identifier) and (state is not self.current or not self.m.session_enabled(identifier))):
                 self.receipt(row,'cancelled',state=state);continue
             if record.busy and (not getattr(record,'ready',False) or getattr(record,'phase','')!='running'):return
             if not getattr(record,'ready',False) and not row['wake']:continue

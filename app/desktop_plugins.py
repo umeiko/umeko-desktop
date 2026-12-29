@@ -1,5 +1,6 @@
 """Session Widgets and application services, isolated workers and one QML slot."""
 from __future__ import annotations
+from .workbench import allowed_widget
 import copy, hashlib, json, math, os, re, shutil, sys, threading, time, uuid, zipfile
 from pathlib import Path
 from shiboken6 import isValid
@@ -131,7 +132,7 @@ class DesktopPlugins(QObject):
             return
         self._defer_subprocess_autostart = False
         for identifier, e in self.entries.items():
-            if self.enabled(identifier) and self.session_enabled(identifier) and (self.application(identifier) or not e.get('page')):
+            if self.enabled(identifier) and (self.application(identifier) or not e.get('page') and self.session_enabled(identifier)):
                 self.start(identifier)
 
     def is_builtin(self, identifier):
@@ -867,12 +868,18 @@ class DesktopPlugins(QObject):
         except ValueError:return ''
         return self._host_services.request_for(self._page,{'operation':operation,'arguments':args,'session':self._session},page=True)
     def session_enabled(self,identifier):
+        view = getattr(self.b, '_view', None)
+        if not allowed_widget(view, identifier):
+            return False
         if identifier == 'database':
             return self._database_session_enabled()
         if self.application(identifier):return self.enabled(identifier)
         sessions=self.settings.get('sessions',{})
-        return identifier in sessions[self.storage_key] if self.storage_key in sessions else self.entries[identifier].get('builtin',False)
+        return identifier in sessions[self.storage_key] if self.storage_key in sessions else (
+            bool(getattr(view, 'workbench', None)) or self.entries[identifier].get('builtin',False))
     def session_enabled_for(self, identifier, record):
+        if not allowed_widget(record, identifier):
+            return False
         if identifier == 'database':
             return self.b.database.enabled_for(record)
         if self.application(identifier):
@@ -881,11 +888,12 @@ class DesktopPlugins(QObject):
         for key in (record.id, 'draft:' + record.key):
             if key and key in sessions:
                 return identifier in sessions[key]
-        return self.entries[identifier].get('builtin', False)
+        return bool(getattr(record, 'workbench', None)) or self.entries[identifier].get('builtin', False)
 
     def skills_enabled(self,record):
         """Resolve the caller's Widget preference, including background chats."""
         identifier='skill-manager'
+        if not allowed_widget(record, identifier):return False
         if identifier not in self.entries or not self.enabled(identifier) or record.global_agent:return False
         sessions=self.settings.get('sessions',{})
         for key in (record.id,'draft:'+record.key):
@@ -893,9 +901,6 @@ class DesktopPlugins(QObject):
         return self.entries[identifier].get('builtin',False)
     def prompt_sources(self, record):
         """Cached declarations only; resolve the requesting chat, never the visible page."""
-        sessions = self.settings.get('sessions', {})
-        selected = next((sessions[key] for key in (record.id, 'draft:' + record.key)
-                         if key and key in sessions), None)
         sources = []
         for identifier, entry in sorted(self.entries.items()):
             agent = entry.get('agent', {})
@@ -903,13 +908,14 @@ class DesktopPlugins(QObject):
             if not isinstance(text, str) or not text.strip() or len(text.encode('utf-8')) > 8192:
                 continue
             if not self.enabled(identifier):continue
-            if not self.application(identifier) and (record.global_agent or
-                not (identifier in selected if selected is not None else entry.get('builtin', False))):continue
+            if not self.session_enabled_for(identifier, record):continue
+            if not self.application(identifier) and record.global_agent:continue
             sources.append({'id': identifier, 'name': entry.get('name', identifier), 'text': text})
         return sources
 
     def system_prompt_enabled(self, record):
         identifier = 'system-prompt'
+        if not allowed_widget(record, identifier):return False
         if identifier not in self.entries or not self.enabled(identifier):return False
         sessions = self.settings.get('sessions', {})
         for key in (record.id, 'draft:' + record.key):
@@ -942,7 +948,8 @@ class DesktopPlugins(QObject):
     @Property('QVariantList',notify=changed)
     def sessionPlugins(self):
         side = getattr(self.b, 'sideChat', None)
-        rows = [e for e in self.rows if e['id'] != 'database' or self._database_supported()]
+        rows = [e for e in self.rows if e['id'] != 'database' or (
+            allowed_widget(self.b._view, 'database') and self._database_supported())]
         pages = [e for e in rows if e['enabled'] and e['sessionEnabled'] and e['hasPage']
                  and (e['id'] != 'side-chat' or side and side.available(self.b._view))]
         # Database is a built-in native page.  Keep its row visible while the
@@ -1016,6 +1023,8 @@ class DesktopPlugins(QObject):
             temporary=self.registry.with_suffix('.tmp');temporary.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding='utf-8');temporary.replace(self.registry);return True
         except OSError:self._status='插件设置保存失败';self.changed.emit();return False
     def worker_session(self, identifier, source):
+        if not allowed_widget(self.b._view, identifier):
+            return {'token': '', 'id': '', 'workspace': '', 'title': '', 'busy': False, 'messages': []}
         if identifier == 'scheduled-tasks' and self.entries[identifier].get('builtin'):
             info = self._host_services.scheduled_service().metadata()
             return {**source, 'timerGlobalTargets':info['global_targets'], 'timerTimeZone':info['time_zone']}
@@ -1037,7 +1046,7 @@ class DesktopPlugins(QObject):
         key=view.id or 'draft:'+view.key
         switched=self._session.get('token')!=view.key or self._session.get('workspace')!=view.workspace
         if switched:
-            if self._page!="global-agents": self.closePage()
+            if self._page!="global-agents" or not allowed_widget(view, self._page): self.closePage()
             for identifier in list(self.workers):
                 if not self.application(identifier):self.stop(identifier)
             self.storage_key=key
@@ -1054,12 +1063,12 @@ class DesktopPlugins(QObject):
         if switched:
             self._cards_request = ''
             self._set_review_cards({})
-            if view.id and self.enabled('change-review'):
+            if view.id and self.enabled('change-review') and allowed_widget(view, 'change-review'):
                 self._cards_refresh.start(60)
             self.changed.emit()
         for identifier in list(self.workers):self.send(identifier,{'id':uuid.uuid4().hex,'operation':'session','arguments':{'session':self.worker_session(identifier,value)}})
         for identifier,e in self.entries.items():
-            if self.enabled(identifier) and self.session_enabled(identifier) and (self.application(identifier) or not e.get('page')):
+            if self.enabled(identifier) and (self.application(identifier) or not e.get('page') and self.session_enabled(identifier)):
                 if self._defer_subprocess_autostart and not (identifier in ('desktop-pet', 'global-agents') and e.get('builtin')):
                     continue
                 self.start(identifier)
@@ -1100,6 +1109,8 @@ class DesktopPlugins(QObject):
     @Slot(str,bool)
     def setSessionEnabled(self,identifier,value):
         if identifier not in self.entries:return
+        if getattr(self.b._view, 'workbench', None) and (
+                self.application(identifier) or not allowed_widget(self.b._view, identifier)):return
         if identifier == 'database':
             database = getattr(self.b, 'database', None)
             setter = getattr(database, 'setSessionEnabled', None) if database else None
@@ -1143,6 +1154,7 @@ class DesktopPlugins(QObject):
                     ledger.clear(record)
     @Slot(str,result=bool)
     def openPage(self,identifier):
+        if not allowed_widget(self.b._view, identifier):return False
         if self.closed or (identifier == 'database' and not self._database_supported()):return False
         # Chat notifications are debounced; bind a newly opened page immediately.
         self.synchronize()
@@ -1293,11 +1305,16 @@ class DesktopPlugins(QObject):
     def call(self,method,raw):
         return self.call_for(self._page,method,raw)
     def call_for(self,identifier,method,raw,*,agent=False,timeout_ms=20000,session=None):
+        # The channel and direct tool dispatcher have already checked the caller.
+        # A background application call must not inherit the foreground chat's scope.
+        background = (agent and session and session.get('token') != getattr(self.b._view, 'key', None)
+                      and identifier in self.entries and self.application(identifier))
+        if not background and not allowed_widget(self.b._view, identifier):return ''
         # Import verifies every Opus clip for both settings and agent requests.
         if identifier == 'desktop-pet' and method == 'importAppearance':
             timeout_ms = max(timeout_ms, 180000)
         if (identifier not in self.entries or not self.enabled(identifier)
-                or (not self.session_enabled(identifier) and identifier != 'database')):return ''
+                or (not background and not self.session_enabled(identifier) and identifier != 'database')):return ''
         if agent and method not in self.entries[identifier].get('agent',{}).get('methods',{}):return ''
         if identifier == 'database' and self._native_page(identifier):
             if not agent or method != 'manage':

@@ -15,6 +15,8 @@
 | `shell.refreshEnvironment` | 无 | 无 | 否 |
 | `pi.run` | `command: string`, `scope: string=""` | 无 | 否 |
 | `vision.configure` | `config: json` | 无 | 否 |
+| `workbenches.list`（仅 python） | 无 | 无 | 否 |
+| `workbenches.preview`（仅 python） | `id: string` | 无 | 否 |
 | `cowork.list`（仅 python） | 无 | 无 | 否 |
 | `cowork.get`（仅 python） | `id: string` | 无 | 否 |
 | `cowork.create`（仅 python） | `config: json` | 无 | 否 |
