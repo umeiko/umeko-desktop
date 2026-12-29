@@ -55,7 +55,8 @@ class RuntimeResourcesTest(unittest.TestCase):
         self.verifier.parent.mkdir(parents=True)
         self.verifier.write_text(VERIFY_RUNTIME, encoding='utf-8')
         for name, content in {
-            'bridge.mjs': 'import "./modules/first.mjs";',
+            'bridge.mjs': ('import "./modules/first.mjs";\n'
+                           'new URL("./dependency.mjs", import.meta.url);'),
             'package.json': '{"dependencies":{}}',
             'modules/first.mjs': 'export * from "./second.mjs";',
             'modules/second.mjs': 'import("./first.mjs");',
@@ -81,6 +82,37 @@ class RuntimeResourcesTest(unittest.TestCase):
             path.write_text(content, encoding='utf-8')
         self.package = Path(directory) / 'package'
         shutil.copytree(self.runtime, self.package)
+        self.bundle = Path('releases') / RELEASE_NAME / 'subagents-bundled.mjs'
+        (self.package / self.bundle).write_text('export default {};', encoding='utf-8')
+
+    def test_generated_bundle_is_optional_in_source_and_required_in_package(self):
+        self.assertNotIn(self.bundle, collect_resources(self.source))
+        verify_resources(self.package, self.source)
+        shutil.copyfile(self.package / self.bundle, self.runtime / self.bundle)
+        self.assertIn(self.bundle, collect_resources(self.source))
+        (self.package / self.bundle).unlink()
+        with self.assertRaisesRegex(RuntimeError, 'subagents-bundled'):
+            verify_resources(self.package, self.source)
+
+    def test_only_guarded_generated_url_is_optional(self):
+        bridge = (ROOT / "runtime/bridge.mjs").read_text(encoding="utf-8")
+        start = bridge.index("  const optionalSubagentBundle = ")
+        guarded = bridge[start:bridge.index("    : nativeSubagents;", start) + len("    : nativeSubagents;")]
+        fixture = self.runtime / "bridge.mjs"
+        fixture.write_text(guarded, encoding="utf-8")
+        self.assertNotIn(Path("subagents-bundled.mjs"), collect_resources(self.source))
+        for code in (guarded.replace("existsSync", "always"),
+                     guarded.replace("compatibleSubagents", "import"),
+                     guarded.replace("nativeSubagents", "null"),
+                     guarded + '\nnew URL("./subagents-bundled.mjs", import.meta.url);'):
+            fixture.write_text(code, encoding="utf-8")
+            with self.assertRaises(FileNotFoundError):
+                collect_resources(self.source)
+
+    def test_missing_import_is_still_an_error(self):
+        (self.runtime / 'bridge.mjs').write_text('import "./subagents-bundled.mjs";', encoding='utf-8')
+        with self.assertRaises(FileNotFoundError):
+            collect_resources(self.source)
 
     def test_checks_transitive_modules_scripts_and_copied_directories(self):
         required = {path.as_posix() for path in collect_resources(self.source)}

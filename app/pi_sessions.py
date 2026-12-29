@@ -1013,8 +1013,8 @@ class PiSessionPool(QObject):
     def retire(self, record):
         """Dispose an idle instance without blocking navigation on process exit."""
         self.recordRetiring.emit(record.key)
-        if record is self.current and not record.process and not record.file:
-            self.discard_standby()
+        # An unclaimed worker has no draft resources. Retiring a draft (e.g.
+        # after editing skills) leaves its original idle deadline intact.
         from .database import release
         self._release_runtime_owner(record)
         self._release_generation_contexts(record)

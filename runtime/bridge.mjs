@@ -93,8 +93,10 @@ function configureEnvironment() {
 }
 configureEnvironment();
 installProviderPolicy();
-const Pi = await import("@earendil-works/pi-coding-agent");
-const undici = await import("undici");
+const [Pi, undici] = await Promise.all([
+  import("@earendil-works/pi-coding-agent"),
+  import("undici"),
+]);
 const originalFetch = globalThis.fetch;
 let gatewayOrigin = "";
 let gatewayDispatcher = null;
@@ -537,7 +539,7 @@ const batch = createBatch({emit, english:() => permissionPolicy.language !== "zh
   ask:(title, detail, signal, limit, total) => ask(false, "confirm", title, detail, [], undefined, undefined,
     {signal, desktopOnly:true, batchLimit:limit, batchTotal:total})});
 const gatewayRecovery = createGatewayRecovery(() => closing);
-const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagentSession,
+const subagentOptions = { emit, restoreSession: restoreSubagentSession,
   resolveModel: alias => modelRuntime?.getModel("umeko", alias), streamMaxRetries: streamMaxRetriesFor,
   gatewayRecovery,
   childSessionFinished(id) {
@@ -548,7 +550,9 @@ const subagents = createSubagentExtension({ emit, restoreSession: restoreSubagen
     if (parentSessionId) shellSnapshots.linkChild(sessionId, parentSessionId);
   },
   getParentRun: () => currentRun, getCowork: () => config?.cowork,
-  getAdmission: () => config?.desktopSubagentAdmission === true ? subagentAdmission : null });
+  getAdmission: () => config?.desktopSubagentAdmission === true ? subagentAdmission : null };
+const nativeSubagents = createSubagentExtension(subagentOptions);
+let subagents = nativeSubagents;
 const textOf = content => typeof content === "string" ? content : (content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
 const thinkingOf = content => Array.isArray(content) ? content.filter(c => c.type === "thinking").map(c => c.thinking || "").join("\n") : "";
 const isThinkingSummary = block => block?.type === "thinking" && block.thinkingSignature === "google.thought";
@@ -1697,13 +1701,45 @@ function isolatePluginContext(input) {
   input.widgetPrompts = [];
 }
 
+// Bump with changes to bundled TS, desktop patches, settings or the loader contract.
+const SUBAGENT_BUNDLE_COMPAT = "25.0.5-1";
+
+async function compatibleSubagents(url) {
+  try {
+    // Check the esbuild footer before import: even module initialization can have side effects.
+    const footer = Buffer.from('export const subagentCompat = "' + SUBAGENT_BUNDLE_COMPAT + '";\n');
+    const file = await openFile(url, "r");
+    try {
+      const offset = (await file.stat()).size - footer.length;
+      const tail = Buffer.alloc(footer.length);
+      if (offset < 0 || (await file.read(tail, 0, tail.length, offset)).bytesRead !== tail.length ||
+          !tail.equals(footer)) return null;
+    } finally {
+      await file.close();
+    }
+    const pkg = await import(url);
+    return pkg.subagentCompat === SUBAGENT_BUNDLE_COMPAT ? pkg : null;
+  } catch {
+    return null;
+  }
+}
+
 async function init(input, testExtensions = []) {
   const initStart = performance.now();
   let servicesMs = 0;
   const isolatedPlugin = Boolean(input.pluginSessionPolicy?.isolatedContext);
   if (isolatedPlugin) isolatePluginContext(input);
   config = input;
+  // Switches can arrive while the optional bundle is loading.
   pendingDatabaseSwitch = undefined;
+  // Cowork has its own module aliases and worktrees load a second factory.
+  // Keep their native loader, as well as the fallback for updated kernels.
+  const optionalSubagentBundle = new URL("./subagents-bundled.mjs", import.meta.url);
+  const pkg = !input.cowork && !input.agent?.automaticWorktrees && existsSync(optionalSubagentBundle)
+    ? await compatibleSubagents(optionalSubagentBundle) : null;
+  subagents = pkg
+    ? createSubagentExtension({ ...subagentOptions, loadPackage: () => pkg })
+    : nativeSubagents;
   const isRemoteWorkspace = !!(input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath);
   const databaseSupported = !isRemoteWorkspace && !input.externalPi;
   input.databaseSkill = !databaseSupported ? { enabled: false } : input.databaseSkill && typeof input.databaseSkill === "object"
