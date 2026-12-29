@@ -35,3 +35,15 @@
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
 }
+
+/* Keep the complete API address and its copy control visible on touch screens. */
+.vp-doc .provider-url .language-text { margin-inline: 0; border-radius: 8px; }
+.vp-doc .provider-url .language-text code {
+  width: 100%;
+  padding: 0 60px 0 16px;
+  white-space: pre-wrap;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.vp-doc .provider-url .language-text button.copy { opacity: 1; }
+.vp-doc .provider-url .language-text .lang { display: none; }

@@ -35,28 +35,31 @@ assert.ok(demo.includes('ANIM') && demo.includes('ANMF'), 'Expected an animated 
 const still = await readFile(join(dist, 'examples/yanami-still.png'))
 assert.deepEqual([still.readUInt32BE(16), still.readUInt32BE(20)], [320, 320])
 
-const captures = []
-let captureRevision
-for (const language of ['zh', 'en']) {
-  const metadata = JSON.parse(await readFile(join(root, `public/images/capture-${language}.json`), 'utf8'))
-  assert.equal(metadata.language, language)
-  assert.equal(metadata.theme, 'docs-white', 'Documentation screenshots use the pure-white app theme')
-  assert.match(metadata.sourceCommit, /^[a-f0-9]{40}$/)
-  captureRevision ??= metadata.sourceCommit
-  assert.equal(metadata.sourceCommit, captureRevision, 'Use the same checkout for both capture sets')
-  const names = []
-  for (const entry of metadata.captures) {
-    assert.ok(entry.file.endsWith(`-${language}.png`))
-    const bytes = await readFile(join(root, 'public/images', entry.file))
-    assert.equal(createHash('sha256').update(bytes).digest('hex'), entry.sha256, `Screenshot provenance mismatch: ${entry.file}`)
-    assert.ok(!sceneFiles.has(entry.file), 'Duplicate capture: ' + entry.file)
-    sceneFiles.add(entry.file)
-    assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], metadata.viewport, entry.file)
-    names.push(entry.file.replace(`-${language}.png`, ''))
+// First-run forms use a fresh profile and can be captured independently of the full desktop.
+for (const prefix of ['capture', 'capture-setup']) {
+  const captures = []
+  let captureRevision
+  for (const language of ['zh', 'en']) {
+    const metadata = JSON.parse(await readFile(join(root, `public/images/${prefix}-${language}.json`), 'utf8'))
+    assert.equal(metadata.language, language)
+    assert.equal(metadata.theme, 'docs-white', 'Documentation screenshots use the pure-white app theme')
+    assert.match(metadata.sourceCommit, /^[a-f0-9]{40}$/)
+    captureRevision ??= metadata.sourceCommit
+    assert.equal(metadata.sourceCommit, captureRevision, 'Use the same checkout for both capture sets')
+    const names = []
+    for (const entry of metadata.captures) {
+      assert.ok(entry.file.endsWith(`-${language}.png`))
+      const bytes = await readFile(join(root, 'public/images', entry.file))
+      assert.equal(createHash('sha256').update(bytes).digest('hex'), entry.sha256, `Screenshot provenance mismatch: ${entry.file}`)
+      assert.ok(!sceneFiles.has(entry.file), 'Duplicate capture: ' + entry.file)
+      sceneFiles.add(entry.file)
+      assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], entry.viewport ?? metadata.viewport, entry.file)
+      names.push(entry.file.replace(`-${language}.png`, ''))
+    }
+    captures.push(names.sort())
   }
-  captures.push(names.sort())
+  assert.deepEqual(captures[0], captures[1], 'Every captured scene needs separate Chinese and English UI')
 }
-assert.deepEqual(captures[0], captures[1], 'Every captured scene needs separate Chinese and English UI')
 for (const path of sources) {
   const otherLanguage = route(root, path).startsWith('en/') ? 'zh' : 'en'
   const markdown = await readFile(path, 'utf8')

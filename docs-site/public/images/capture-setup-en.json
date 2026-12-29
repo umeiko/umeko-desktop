@@ -1,0 +1,50 @@
+{
+  "sourceCommit": "8797273cee336191e5bc577779316d387e7b08ac",
+  "applicationVersion": "0.10.2",
+  "edition": "Python / Qt",
+  "language": "en",
+  "theme": "docs-white",
+  "capturedAt": "2026-12-29T18:45:10.342399+00:00",
+  "captures": [
+    {
+      "file": "setup-welcome-en.png",
+      "viewport": [
+        1240,
+        726
+      ],
+      "sha256": "652c65bdccf3cd430a62286e14af0214d15f1a540bceb7f65fed7713cd59001d"
+    },
+    {
+      "file": "setup-presets-en.png",
+      "viewport": [
+        1240,
+        1320
+      ],
+      "sha256": "6bd63dbb105cbd54e7e9b6fbd8353190d8cad9b518075416f04e43e949a2465f"
+    },
+    {
+      "file": "setup-deepseek-en.png",
+      "viewport": [
+        1240,
+        822
+      ],
+      "sha256": "ed11b62dc533f7acd71134a1ddb5f1dd12eeed54d2753ccd9a03b2eb211f19b7"
+    },
+    {
+      "file": "setup-api-en.png",
+      "viewport": [
+        1240,
+        1182
+      ],
+      "sha256": "2c68786a32d1b7e53d9f14daa63c737a1a3ae749acc75c33a249069ffea187f8"
+    },
+    {
+      "file": "setup-test-en.png",
+      "viewport": [
+        1700,
+        320
+      ],
+      "sha256": "3ba052ccca167c90937086c55a04fb18b1da5658f933e5b93a21752200752480"
+    }
+  ]
+}

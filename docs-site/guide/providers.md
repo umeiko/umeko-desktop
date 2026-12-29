@@ -1,5 +1,7 @@
 # 账号与模型供应商 {#accounts-models}
 
+第一次添加供应商？跟着快速开始里的[DeepSeek 官方 API](../start/quick-start#deepseek) 或 [URL、Key 和模型 ID](../start/quick-start#custom-api) 图文示例配置，再[发一条消息验证](../start/quick-start#test-provider)。
+
 ## 三种入口 {#three-entry-points}
 
 在 **设置 → 模型与供应商** 中选择：
