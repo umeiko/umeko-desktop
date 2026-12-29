@@ -102,7 +102,6 @@ function Set-UmekoAppendEncoding($parameters, [switch]$outFile) {
 '@
             if ($PSVersionTable.PSVersion.Major -eq 5) {
                 # 5.1 uses BindForExpression for "$values > file" and skips End there.
-                # Command pipelines use Bind and the normal Out-File proxy below.
                 # For expressions, open/truncate once, then use
                 # one streaming formatter for the entire pipeline. Each completed line
                 # is written without retaining a file handle that can block the next >>.
@@ -124,7 +123,12 @@ function Set-UmekoAppendEncoding($parameters, [switch]$outFile) {
                         # PowerShell defaults to a list above four properties.
                         if ($names.Count -in 1..4) {
                             $width = [Math]::Max(1, [int][Math]::Floor($Host.UI.RawUI.BufferSize.Width / $names.Count) - 1)
-                            $columns = foreach ($key in $names) { @{Expression=$key; Width=$width} }
+                            # A string Expression is a wildcard pattern, even for names like Key[1].
+                            # Capture only the property name, not the proxy's validated parameters.
+                            $columns = foreach ($key in $names) {
+                                $value = & { param($name) { $_.PSObject.Properties[$name].Value }.GetNewClosure() } $key
+                                @{ Label=$key; Width=$width; Expression=$value }
+                            }
                             $view = { Format-Table -Property $columns -Wrap }.GetSteppablePipeline()
                             $view.Begin($true)
                         }
@@ -135,6 +139,24 @@ function Set-UmekoAppendEncoding($parameters, [switch]$outFile) {
                         Microsoft.PowerShell.Management\Add-Content -LiteralPath $destination -Encoding $fileEncoding -Value $_
                     }
             }
+        } elseif ($MyInvocation.ExpectingInput -and !$WhatIfPreference) {
+            # An upstream throw skips End in 5.1. Keep only the formatter alive
+            # between records, never a steppable Out-File holding the file open.
+            $target = if ($LiteralPath) { $LiteralPath } else { $FilePath }
+            if ($PSCmdlet.ShouldProcess($target)) {
+                $write = @{} + $PSBoundParameters
+                $write['Confirm'] = $false
+                @() | & $wrappedCmd @write
+                $write['Append'] = $true
+                $null = $write.Remove('NoClobber')
+                $format = @{}
+                if ($Width) { $format['Width'] = $Width }
+                $scriptCmd = {
+                    Microsoft.PowerShell.Utility\Out-String -Stream @format | ForEach-Object {
+                        & $wrappedCmd @write -InputObject $_
+                    }
+                }
+            } else { $scriptCmd = { Out-Null } }
         } else {
             $scriptCmd = {& $wrappedCmd @PSBoundParameters }
         }

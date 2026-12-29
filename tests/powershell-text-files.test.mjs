@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-const directory = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0");
+const directory = join(process.env.SystemRoot || process.env.windir || "", "System32", "WindowsPowerShell", "v1.0");
 const powershell = join(directory, "powershell.exe");
 const prefix = readFileSync(new URL("../runtime/powershell-text-files.ps1", import.meta.url), "utf8");
 
@@ -98,6 +98,31 @@ test("Windows PowerShell writes UTF-8 and appends using the existing file encodi
   skip: process.platform !== "win32",
 }, async t => {
   await t.test("Windows PowerShell 5.1", t => checkTextFiles(t, powershell, true));
+  await t.test("an upstream throw releases Out-File before the next append", t => {
+    const cwd = mkdtempSync(join(tmpdir(), "powershell-unlock-"));
+    t.after(() => {
+      for (const name of readdirSync(cwd)) unlinkSync(join(cwd, name));
+      rmdirSync(cwd);
+    });
+    const script = prefix + `
+try {
+    1..3 | ForEach-Object {
+        if ($_ -eq 2) { throw 'stop' }
+        $_
+    } | Out-File result.txt
+} catch {
+    if ($_.Exception.Message -ne 'stop') { throw }
+}
+'after' >> result.txt
+`;
+    writeFileSync(join(cwd, "unlock.ps1"), "\uFEFF" + script);
+    const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+      "-File", "unlock.ps1"], {cwd, encoding: "utf8", windowsHide: true, timeout: 15_000});
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    assert.deepEqual(readFileSync(join(cwd, "result.txt")), Buffer.from("\uFEFF1\r\nafter\r\n"));
+  });
   await t.test("formatted output, literal targets and append bytes", checkRedirects);
   await t.test("Windows PowerShell 5.1 with ConstrainedLanguage", t => {
     const cwd = mkdtempSync(join(tmpdir(), "powershell-restricted-text-files-test-"));
@@ -159,6 +184,8 @@ $rows | Format-List >> table.txt
 $rows | Microsoft.PowerShell.Utility\\Out-File -Encoding UTF8 implicit.ref
 $rows | Write-Output > implicit.txt
 $rows > array.txt
+$v = @([pscustomobject]@{'Key[1]'='left';Key1='right'})
+$v > brackets.txt
 '甲' > 'foo[1].txt'
 if ([IO.File]::ReadAllText((Join-Path $PWD 'foo[1].txt')) -cne ('甲' + [Environment]::NewLine)) {
     throw 'Redirection did not release the literal file'
@@ -191,6 +218,8 @@ try {
   assert.equal(array.match(/Name\s+Value/g)?.length, 1);
   assert.deepEqual(array.match(/item\d/g), ["item1", "item2", "item3"]);
   assert.match(array, /item1\s+1\s+item2\s+2\s+item3\s+3/);
+  assert.deepEqual(read("brackets.txt").toString().trim().split(/\s+/),
+    ["Key[1]", "Key1", "------", "----", "left", "right"]);
   assert.deepEqual(read("foo[1].txt"), encodings.utf8("甲\r\n乙\r\n丙\r\n"));
   assert.equal(read("foo1.txt").toString(), "untouched");
   for (const {name, expected} of matrix) assert.deepEqual(read(name), expected, name);
