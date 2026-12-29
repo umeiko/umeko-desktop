@@ -26,6 +26,10 @@ from app.project_info import VERSION, git_output
 from scripts.ci_process import run_logged
 
 
+SUBAGENT_BUNDLE = Path('subagents-bundled.mjs')
+RELEASE_BUNDLE = Path('releases') / RELEASE_NAME / SUBAGENT_BUNDLE
+
+
 def runtime_bridge_resources(source):
     """Find bundled resources needed by the bridge and runtime verification."""
     runtime = (source / 'runtime').resolve()
@@ -76,6 +80,9 @@ def runtime_bridge_resources(source):
             raise RuntimeError(f'No runtime resources found by the {pattern} pattern in app/pi_runtime.py')
 
     required = {Path('bridge.mjs'), Path('package.json')}.union(*patterns.values())
+    # project_runtime generates this only in the prepared release.
+    if (runtime / RELEASE_BUNDLE).is_file():
+        required.add(RELEASE_BUNDLE)
     pending = deque(sorted(path for path in required if path.suffix == '.mjs'))
     relative_module = r'''(["'])(\.\.?/[^"'\r\n]+\.mjs)\1'''
     imports = re.compile(r'(?:\bfrom\s+|\bimport\s*(?:\(\s*)?)' + relative_module)
@@ -83,7 +90,11 @@ def runtime_bridge_resources(source):
     while pending:
         module = pending.popleft()
         code = (runtime / module).read_text(encoding='utf-8')
-        for _, name in imports.findall(code) + urls.findall(code):
+        references = urls.findall(code)
+        if module == Path('bridge.mjs') and not (runtime / SUBAGENT_BUNDLE).exists():
+            # Only this URL is guarded by existsSync. Imports remain mandatory.
+            references = [ref for ref in references if ref[1] != f'./{SUBAGENT_BUNDLE}']
+        for _, name in imports.findall(code) + references:
             dependency = (runtime / module.parent / name).resolve()
             # Other parts of the package have their own checks.
             if not dependency.is_relative_to(runtime):
@@ -98,6 +109,8 @@ def runtime_bridge_resources(source):
 def verify_runtime_bridge_resources(bundled, source=ROOT):
     runtime = source / 'runtime'
     required = set(runtime_bridge_resources(source))
+    if not (bundled / RELEASE_BUNDLE).is_file():
+        raise RuntimeError(f'Bundled runtime resources are missing: {RELEASE_BUNDLE.as_posix()}')
     for name in sorted(required):
         if (runtime / name).is_dir():
             required.update(path.relative_to(runtime) for path in (runtime / name).rglob('*'))

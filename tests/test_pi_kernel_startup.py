@@ -1,10 +1,12 @@
 """Prepared bridge startup with a real blank worker and an external TS extension."""
 import json
 import unittest
+from pathlib import Path
 
 from PySide6.QtCore import QProcess
 
 import test_pi_standby as standby
+from app.pi_runtime import project_runtime, verify_runtime
 from app.pi_sessions import SessionState
 
 
@@ -33,6 +35,19 @@ class KernelStartupTests(unittest.TestCase):
         worker.pool.close()
         self.assertEqual(blank.process.state(), QProcess.NotRunning)
         self.assertFalse(blank.output.path.exists())
+
+    def test_source_bridge_loads_subagents_without_bundle(self):
+        worker = self.worker
+        # Apply the required provider policy without the build toolchain.
+        source = Path(__file__).resolve().parents[1] / "runtime"
+        release = worker.root / "release"
+        project_runtime(source, release)
+        verify_runtime(release, source / "bridge.mjs")
+        bridge = release / "bridge.mjs"
+        self.assertFalse(bridge.with_name("subagents-bundled.mjs").exists())
+        worker.start(worker.draft, bridge=bridge)
+        worker.ready(worker.draft)
+        self.assertTrue((worker.root / "agent/cache/umeko-subagents").is_dir())
 
     def test_prepared_subagents_and_typescript_extension_on_first_activation(self):
         worker = self.worker
