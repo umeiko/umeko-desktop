@@ -416,7 +416,7 @@ class PiSessionPool(QObject):
 
     def write(self, record, payload):
         if record.process:
-            if record.process in self._spools:
+            if isinstance(record.process, QProcess) and record.process in self._spools:
                 if not self.closing and self._spool_timer.interval() > 25:
                     self._spool_timer.start(25)
             if record.key in self._idle_timers:
@@ -630,8 +630,7 @@ class PiSessionPool(QObject):
         # stdout is only a doorbell. Never parse it as a second event stream.
         data = bytes(process.readAllStandardOutput())
         output = self._spools.get(process)
-        if output is not None and b"\0" in data:
-            output.notifies = True
+        if output is not None and output.wake_received(data):
             self._wake_spools()
 
     def _wake_spools(self):

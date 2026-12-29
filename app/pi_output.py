@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 READ_BYTES = 512 * 1024
 EVENTS_PER_TICK = 96
 OUTPUT_FAILURE = 74
+WAKE_HEADER = b"\0umeko-wake-v1\0"
 
 
 class PiOutput:
@@ -21,6 +22,16 @@ class PiOutput:
         self.exit_code = None
         self.read_failed = False
         self.notifies = False
+        self._wake_tail = b""
+
+    def wake_received(self, data):
+        if self.notifies:
+            return b"\0" in data
+        # stdout may also contain diagnostics, and Qt can split the header.
+        data = self._wake_tail + data
+        self.notifies = WAKE_HEADER in data
+        self._wake_tail = b"" if self.notifies else data[1 - len(WAKE_HEADER):]
+        return self.notifies
 
     def _read(self):
         # Observe the successor before reading. Otherwise the writer could

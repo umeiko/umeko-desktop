@@ -42,7 +42,7 @@ function run(t, body, { stdout = false, status = 0, wake = false } = {}) {
     { env, encoding: "utf8", windowsHide: true, timeout: 10000 });
   assert.equal(result.status, status, result.stderr);
   assert.equal(result.stderr, "");
-  if (wake) assert.equal(result.stdout, "\0\0");
+  if (wake) assert.equal(result.stdout, "\0umeko-wake-v1\0\0");
   else if (!stdout) assert.equal(result.stdout, "");
   if (status !== 74) return lines(stdout ? result.stdout : readFileSync(join(dir, "0"), "utf8"));
 }

@@ -58,15 +58,17 @@ export function desktopEventWriter() {
   }
 
   const spool = createDesktopOutput(directory);
-  // A single outstanding byte keeps the wakeup queue bounded even if Qt is
-  // stalled. Repeat once for writes that raced consumption of the first byte.
+  // Only the first wake advertises support. Keep one write outstanding and
+  // repeat once for events that raced consumption of that write.
+  const header = Buffer.from("\0umeko-wake-v1\0");
   const signal = Buffer.from([0]);
-  let writing = false, dirty = false;
+  let writing = false, dirty = false, announced = false;
   function wake() {
     if (writing) { dirty = true; return; }
     writing = true;
-    write(1, signal, error => {
+    write(1, announced ? signal : header, (error, count) => {
       writing = false;
+      if (!error && count === header.length) announced = true;
       if (!error && dirty) {
         dirty = false;
         wake();

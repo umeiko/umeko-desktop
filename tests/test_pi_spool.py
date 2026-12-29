@@ -142,6 +142,22 @@ createInterface({input:process.stdin}).on('line', line => {
         self.assertEqual([e['text'] for e in self.received if e['type'] == 'delta'], ['a', 'b'])
         self.assertTrue(self.received[-2]['cancelled'])
 
+    def test_binary_diagnostics_do_not_advertise_wake_support(self):
+        output = self.setup_output()
+        self.record.process.readAllStandardOutput.return_value = b"A\x00B"
+        self.pool._spool_signal(self.record.process)
+        self.pool._pump_spools()
+        self.assertFalse(output.notifies)
+        self.assertEqual(self.pool._spool_timer.interval(), 25)
+
+    def test_split_wake_header_is_recognized_only_when_complete(self):
+        output = self.setup_output()
+        self.record.process.readAllStandardOutput.side_effect = [b"\0umeko-", b"wake-v1\0"]
+        self.pool._spool_signal(self.record.process)
+        self.assertFalse(output.notifies)
+        self.pool._spool_signal(self.record.process)
+        self.assertTrue(output.notifies)
+
     def test_legacy_spool_keeps_fast_polling_and_ignores_stdout(self):
         self.start_node('''
 const emit = createDesktopOutput(process.env.UMEKO_PI_OUTPUT_DIR);
