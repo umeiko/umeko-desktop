@@ -2103,6 +2103,7 @@ class DesktopPlugins(QObject):
     def close(self):
         if self.closed:return
         self.closed=True;self.refresh.stop()
+        self.bridge.discard_call_replies()
         self._hot_watcher.close()
         if self._web_server is not None:
             self._web_server.close()
