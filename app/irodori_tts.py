@@ -1965,11 +1965,11 @@ class IrodoriTtsService(QObject):
                     speech_patch['toolEnabled'] = validated_speech['toolEnabled']
                 else:
                     speech_patch['toolEnabled'] = True
-            elif 'toolEnabled' in validated_speech:
-                speech_patch['toolEnabled'] = validated_speech['toolEnabled']
-            elif not was_ready:
+            elif was_selected_provider and not was_ready and activate is not True:
                 # A stale selection must not enable speech when a draft becomes usable.
                 speech_patch['toolEnabled'] = False
+            elif 'toolEnabled' in validated_speech:
+                speech_patch['toolEnabled'] = validated_speech['toolEnabled']
 
             for key in ('model', 'language', 'steps', 'decoder', 'expressivePromptEnabled',
                         'expressivePromptExtra', 'voice', 'format', 'speed'):

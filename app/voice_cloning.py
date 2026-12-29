@@ -582,6 +582,7 @@ class VoiceCloning(QObject):
             self._job = None
             self._error = str(exc)[:400] or '无法启动克隆任务'
             self.changed.emit()
+            self._workerExited.emit(token)
 
     @Slot(object, object, str)
     def _complete(self, token, draft, error):

@@ -19,6 +19,7 @@ import urllib.parse
 import wave
 
 from PySide6.QtCore import QCoreApplication, QUrl
+from PySide6.QtTest import QSignalSpy
 
 from app.briefing_video import narrators
 from app.controller import Controller
@@ -633,17 +634,25 @@ class IrodoriTtsTests(unittest.TestCase):
             self.assertIsNone(generation_config(c.store.data)['speech'])
 
     def test_legacy_draft_requires_explicit_enable(self):
-        for draft, enable in [({}, {'activate': True}), ({'activate': False}, {'toolEnabled': True})]:
+        url = {'deployMode': 'url', 'serverUrl': 'http://127.0.0.1:9012'}
+        for draft in ({}, {'activate': False}, {'toolEnabled': True},
+                      {'activate': False, 'toolEnabled': True}, {'activate': True}):
             with self.subTest(draft=draft), self._legacy_controller() as c:
                 iro = c.irodoriTts
                 self.assertTrue(c.store.data['multimodal']['speech']['toolEnabled'])
                 self.assertFalse(iro.is_ready())
-                iro.configure_dict({'serverUrl': 'http://127.0.0.1:9012', **draft})
+                iro.configure_dict({**url, **draft})
                 self.assertTrue(iro.is_ready())
-                self.assertFalse(c.store.data['multimodal']['speech']['toolEnabled'])
-                self.assertFalse(iro.state['active'])
-                self.assertIsNone(generation_config(c.store.data)['speech'])
-                iro.configure_dict(enable)
+                activated = draft.get('activate') is True
+                self.assertIs(c.store.data['multimodal']['speech']['toolEnabled'], activated)
+                self.assertIs(iro.state['active'], activated)
+                result = c._umeko_control.execute({'operation': 'generation.get', 'arguments': {}})
+                selection = result['toolSelections']['speech']
+                if activated:
+                    self.assertEqual(selection['provider'], 'Irodori-TTS')
+                else:
+                    self.assertIsNone(selection)
+                    iro.configure_dict({'toolEnabled': True} if draft else {'activate': True})
                 iro.configure_dict({'speed': 1.1})
                 self.assertTrue(iro.state['active'])
                 self.assertIsNotNone(generation_config(c.store.data)['speech'])
@@ -961,6 +970,8 @@ class IrodoriTtsTests(unittest.TestCase):
             c = Controller(ROOT)
             self.addCleanup(c.close)
             vc = c.voiceCloning
+            exited = QSignalSpy(vc._workerExited)
+            previous_count = 0
 
             def generate():
                 vc.begin(IRODORI_CAPABILITY)
@@ -968,12 +979,15 @@ class IrodoriTtsTests(unittest.TestCase):
                 vc.generate('测试音色', 'zh', '', True)
 
             def wait_exit():
+                nonlocal previous_count
                 end = time.monotonic() + 3
                 while vc.state['busy'] and time.monotonic() < end:
                     APP.processEvents()
                     time.sleep(0.01)
                 self.assertFalse(vc.state['busy'], vc.state)
                 self.assertFalse(vc.occupies(IRODORI_CAPABILITY))
+                self.assertEqual(exited.count() - previous_count, 1)
+                previous_count = exited.count()
 
             generate()
             wait_exit()
