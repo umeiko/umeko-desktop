@@ -48,6 +48,46 @@ for(const target of ['projection','source'])test('warm replay rejects a replaced
   assert.equal(events.find(e=>e.type==='source_error').sessionId,'one');
 });
 
+for(const target of ['source','projection'])test('chunked replay stops after replacing '+target,async t=>{
+  const {file,run,last}=await fixture(t);
+  await fs.writeFile(file,line('a',null,'hit '.repeat(101)));
+  assert.equal((await run('hit')).length,101);
+  const [projection]=last.rows.keys();
+  const events=[];
+  const hits=await run('hit',{},event=>{
+    events.push(event);
+    if(event.type==='matches' && event.items[0].offset===0) {
+      assert.equal(event.items.length,50);
+      writeFileSync(target==='source' ? file : projection,'changed');
+    }
+  });
+  assert.equal(hits.length,50);
+  assert.deepEqual(events.filter(e=>e.type==='source_error').map(e=>e.sessionId),['one']);
+  assert.deepEqual(events.at(-1),{type:'done',count:50,skipped:1,limitHit:false});
+});
+
+test('capped replay preserves rg diagnostics while a later file is streaming',async t=>{
+  const {file,run,last,sessions}=await fixture(t);
+  await fs.writeFile(file,line('a',null,'hit'));
+  sessions.push({...sessions[0],id:'two'});
+  assert.equal((await run('hit')).length,2);
+  const [first]=last.rows.keys();
+  sessions[0].title='uncached';
+  // Keep the real rg stdout pipe busy until the cached second row hits the cap.
+  sessions.push({id:'three',file:file+'.tail',title:'tail'});
+  await fs.writeFile(file+'.tail',line('b',null,'hit\n'.repeat(20000)));
+  await assert.rejects(run('hit',{maxResults:1},event=>{
+    if(event.type==='searching')unlinkSync(first);
+  }),/os error 2/);
+});
+
+test('long multiline literal fits the Windows command line',async t=>{
+  const {file,run}=await fixture(t);
+  const query='x'.repeat(24500)+'\ny';
+  await fs.writeFile(file,line('a',null,query));
+  assert.equal((await run(query,{options:{caseSensitive:true}})).length,1);
+});
+
 test('a failed rg scan cannot be hidden by a later capped cached hit',async t=>{
   const {file,run,last,sessions}=await fixture(t);
   await fs.writeFile(file,line('a',null,'hit'));

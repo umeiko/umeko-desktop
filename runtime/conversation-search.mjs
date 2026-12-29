@@ -561,7 +561,13 @@ async function searchBatch(job,query,options,cache,projections,state,signal,emit
       for(const [index,{value,position}] of group.entries()) {
         check(signal);
         if(!valid[index]){changed(value);next=position;break;}
-        for(const hit of value.hits) {
+        for(const [offset,hit] of value.hits.entries()) {
+          // A matches callback can replace either file even within one session.
+          if(offset && !batch.length) {
+            const stillCurrent=await currentFiles(value);
+            check(signal);
+            if(!stillCurrent){changed(value);break;}
+          }
           add(hit,true);
           if(state.limitHit)break;
         }
@@ -622,14 +628,17 @@ function* commands(rg,query,options,files) {
   if(query.includes('\n'))args.push('--multiline');
   // Explicit paths exclude stale sessions and avoid a directory walk.
   args.push('--no-mmap','--threads','1');
-  const budget=process.platform==='win32' ? 24000 : Infinity;
+  // CreateProcessW includes the final NUL in its 32,767 UTF-16 unit limit.
+  const budget=process.platform==='win32' ? 32767 : Infinity;
   const base=[rg,...args].reduce((sum,arg)=>sum+argumentSize(arg),0);
   const sizes=files.map(argumentSize);
-  const stdin=base+argumentSize('--')+argumentSize(query)+Math.max(...sizes)>budget;
+  const inline=['-e',query,'--'];
+  const inlineSize=inline.reduce((sum,arg)=>sum+argumentSize(arg),base);
+  const stdin=inlineSize+Math.max(...sizes)>budget;
   // -f reads one pattern per line. Never silently turn multiline into OR.
   if(stdin && /[\r\n]/.test(query))throw new Error('Multiline search pattern is too long');
-  const pattern=stdin ? ['-f','-','--'] : ['--',query];
-  const fixed=pattern.reduce((sum,arg)=>sum+argumentSize(arg),base);
+  const pattern=stdin ? ['-f','-','--'] : inline;
+  const fixed=stdin ? pattern.reduce((sum,arg)=>sum+argumentSize(arg),base) : inlineSize;
   for(let start=0;start<files.length;) {
     let end=start,size=fixed;
     while(end<files.length && size+sizes[end]<=budget)size+=sizes[end++];
@@ -662,7 +671,9 @@ async function runRg(rg,{args,input},cache,signal,onMatch) {
     const code=await completed;
     check(signal);
     if(failure)throw failure;
-    if(code!==0 && code!==1 && !(stopped && child.signalCode==='SIGTERM'))
+    // close drains stderr even when a cached hit stopped a still-running scan.
+    const capped=stopped && child.signalCode==='SIGTERM' && !stderr.trim();
+    if(code!==0 && code!==1 && !capped)
       throw new Error(stderr.trim() || 'ripgrep could not search');
   } finally {
     signal.removeEventListener('abort',abort);
