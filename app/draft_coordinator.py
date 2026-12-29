@@ -1,0 +1,241 @@
+"""Bounded, coalesced persistence for composer drafts.
+
+The coordinator owns the short debounce window.  The repository remains the
+single writer for the profile-local SQLite state file, so settings and chat
+history are never rewritten for ordinary editor input.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import time
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from .chat_state import ScopeKey, DraftSnapshot
+from .draft_attachments import persistable_attachment
+
+
+_MAX_TEXT_BYTES = 512 * 1024
+_MAX_ATTACHMENTS = 20
+_MAX_ATTACHMENT_BYTES = 64 * 1024
+
+
+def _now_ms():
+    return time.time_ns() // 1_000_000
+
+
+def _clean_attachments(value):
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)):
+        return None
+    if len(value) > _MAX_ATTACHMENTS:
+        return None
+    result = []
+    for item in value:
+        item = persistable_attachment(item)
+        if item is None or len(json.dumps(item, ensure_ascii=False).encode()) > _MAX_ATTACHMENT_BYTES:
+            return None
+        result.append(item)
+    return result
+
+
+class DraftCoordinator(QObject):
+    """Debounce editor snapshots and provide scope-safe lifecycle methods."""
+
+    failed = Signal(str)
+
+    def __init__(self, repository, parent=None):
+        super().__init__(parent)
+        self.repository = repository
+        if hasattr(repository, 'failed'):
+            repository.failed.connect(self._write_failed)
+        self._memory = {}
+        self._dirty = {}
+        self._closed = False
+        self._idle = QTimer(self)
+        self._idle.setSingleShot(True)
+        self._idle.setInterval(500)
+        self._idle.timeout.connect(self.flush)
+        self._maximum = QTimer(self)
+        self._maximum.setSingleShot(True)
+        self._maximum.setInterval(3000)
+        self._maximum.timeout.connect(self.flush)
+
+    def _write_failed(self, reason):
+        if not self._closed:
+            self.failed.emit(reason)
+            if reason == 'write' and not self._maximum.isActive():
+                self._maximum.start()
+
+    @staticmethod
+    def _key(scope):
+        return scope.encode() if isinstance(scope, ScopeKey) else str(scope)
+
+    @staticmethod
+    def _empty():
+        return DraftSnapshot().as_dict()
+
+    def get(self, scope):
+        if not scope or self._closed:
+            return {}
+        key = self._key(scope)
+        if key not in self._memory:
+            value = self.repository.get_draft(scope)
+            value = copy.deepcopy(value) if value else self._empty()
+        else:
+            value = copy.deepcopy(self._memory[key])
+        # Short aliases are kept for existing QML adapters. Canonical names
+        # remain in the persisted payload.
+        value['cursor'] = value.get('cursorPosition', 0)
+        value['anchor'] = value.get('selectionStart', 0)
+        value['scrollY'] = value.get('composerScrollY', 0.0)
+        return value
+
+    def update(self, scope, **fields):
+        if not scope or self._closed:
+            return 0
+        state = self.get(scope)
+        state.pop('cursor', None)
+        state.pop('anchor', None)
+        state.pop('scrollY', None)
+        previous = state.copy()
+        aliases = {
+            'cursor': 'cursorPosition', 'anchor': 'selectionStart',
+            'scrollY': 'composerScrollY', 'scroll': 'composerScrollY',
+        }
+        for key, value in fields.items():
+            key = aliases.get(key, key)
+            if key == 'attachments':
+                value = _clean_attachments(value)
+                if value is None:
+                    self.failed.emit('attachments')
+                    continue
+            if key == 'text':
+                if not isinstance(value, str):
+                    self.failed.emit('text')
+                    continue
+            if key in ('cursorPosition', 'selectionStart', 'selectionEnd'):
+                if type(value) is not int or value < 0:
+                    continue
+            if key == 'composerScrollY':
+                try:
+                    value = float(value)
+                except (TypeError, ValueError):
+                    continue
+            if key in ('text', 'attachments', 'cursorPosition', 'selectionStart',
+                       'selectionEnd', 'composerScrollY'):
+                state[key] = value
+        if 'anchor' in fields and 'selectionEnd' not in fields:
+            state['selectionEnd'] = state['cursorPosition']
+        if 'text' in fields and fields['text'] != previous['text'] and not any(
+                key in fields for key in ('cursor', 'cursorPosition', 'anchor', 'selectionStart')):
+            end = len(state['text'].encode('utf-16-le')) // 2
+            state.update(cursorPosition=end, selectionStart=end, selectionEnd=end, composerScrollY=0.0)
+        # Do not manufacture revisions for duplicate QML notifications.
+        comparable = ('text', 'attachments', 'cursorPosition', 'selectionStart',
+                      'selectionEnd', 'composerScrollY')
+        if all(state.get(key) == previous.get(key) for key in comparable):
+            return int(previous.get('revision', 0))
+        state['version'] = 1
+        state['updatedAt'] = _now_ms()
+        state['revision'] = int(state.get('revision', 0)) + 1
+        if len(state['text'].encode('utf-8')) > _MAX_TEXT_BYTES:
+            self.failed.emit('text')
+        self._memory[self._key(scope)] = state
+        self._dirty[self._key(scope)] = (scope, state)
+        self._idle.start()
+        if not self._maximum.isActive():
+            self._maximum.start()
+        return state['revision']
+
+    def flush(self, wait=False):
+        self._idle.stop()
+        self._maximum.stop()
+        if self._closed:
+            return
+        dirty = self._dirty
+        self._dirty = {}
+        failed = []
+        for key, (scope, state) in dirty.items():
+            if not self.repository.put_draft(scope, state):
+                failed.append(key)
+                self._dirty[key] = (scope, state)
+            else:
+                self._memory.pop(key, None)
+        if failed:
+            self.failed.emit('write')
+        self.repository.submit()
+        if wait:
+            self.repository.flush()
+
+    def migrate(self, source, target):
+        if not source or not target or self._closed:
+            return False
+        self.flush()
+        if source.encode() in self._dirty or target.encode() in self._dirty:
+            return False
+        return self.repository.migrate_drafts(source, target)
+
+    def pending(self, scope):
+        return scope.encode() in self._dirty or scope.encode() in self.repository.draft_pending
+
+    def delete_scope(self, scope):
+        if not scope or self._closed:
+            return
+        key = self._key(scope)
+        self._memory.pop(key, None)
+        self._dirty.pop(key, None)
+        self.repository.delete_draft(scope)
+
+    def delete_owner(self, owner: str):
+        if self._closed:
+            return
+        self._memory = {
+            key: value for key, value in self._memory.items()
+            if not self._owned_by(key, owner)
+        }
+        self._dirty = {
+            key: value for key, value in self._dirty.items()
+            if not self._owned_by(key, owner)
+        }
+        self.repository.delete_owner(owner)
+
+    @staticmethod
+    def _owned_by(key, owner):
+        try:
+            value = json.loads(key)
+            return value[1] == owner and value[0] in ('session', 'side', 'subagent')
+        except (TypeError, ValueError, json.JSONDecodeError, IndexError):
+            return False
+
+    def list_workspace(self, owner, runtime=None):
+        values = {}
+        for scope, state, updated in self.repository.list_drafts(owner, runtime):
+            if state.get('text') or state.get('attachments'):
+                values[scope.encode()] = (scope, state, updated)
+        for key, (_, state) in self._dirty.items():
+            try:
+                value = json.loads(key)
+                scope = ScopeKey(*value)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if scope.kind != 'workspace_draft' or scope.owner != owner:
+                continue
+            if runtime is not None and scope.runtime != runtime:
+                continue
+            if state.get('text') or state.get('attachments'):
+                values[key] = (scope, state, state.get('updatedAt', 0))
+            else:
+                values.pop(key, None)
+        return [item[0] for item in sorted(values.values(), key=lambda item: item[2], reverse=True)]
+
+    def close(self):
+        if self._closed:
+            return
+        self.flush(wait=True)
+        self._closed = True
+        self._idle.stop()
+        self._maximum.stop()

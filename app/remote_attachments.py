@@ -76,6 +76,19 @@ class RemoteAttachments(QObject):
         folder = self.b._workspace_executor.attachments_dir(remote, session_id)
         return remote_paths.join(remote_paths.join(folder, uuid.uuid4().hex[:12], platform), name, platform)
 
+    def _draft_revision(self, record):
+        """Capture the current source revision for a remote upload job."""
+        cache = getattr(self.b, '_draft_cache', None)
+        scope_fn = getattr(self.b, '_draft_scope', None)
+        if cache is None or not callable(scope_fn):
+            return 0
+        try:
+            state = cache.get(scope_fn(record)) or {}
+            value = state.get('revision', 0)
+            return value if type(value) is int and value >= 0 else 0
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            return 0
+
     # ----- local files -------------------------------------------------------
     def stage(self, record, holder, notify) -> None:
         """Upload the local file entries just added to ``holder()`` (a remote record's list).
@@ -89,6 +102,7 @@ class RemoteAttachments(QObject):
             return
         items = holder()
         changed = False
+        source_revision = self._draft_revision(record)
         for item in list(items):
             if not item.get('localFile') or item.get('source'):
                 continue  # web links, server files and restored entries stay as they are
@@ -121,21 +135,48 @@ class RemoteAttachments(QObject):
                 return {**result, 'serverPath': target} if result.get('ok') else result
 
             request = self._requests.submit('attachment-upload:' + item['id'], record.key, upload)
-            self._uploads[request] = (record, holder, notify, item['id'], remote)
+            self._uploads[request] = (record, holder, notify, item['id'], remote,
+                                      source_revision, local)
         if changed:
             notify()
+
+    def restore(self, record, holder, notify) -> bool:
+        """Re-stage local references restored into a remote composer.
+
+        Draft state stores the original local path so an offline restart can
+        keep the user's text.  Once the remote service is reachable, sending
+        the draft calls this method and uploads those references again.  The
+        normal ``stage`` limits, duplicate checks, and missing-file handling
+        remain the single source of truth.
+        """
+        remote = self.remote_for(getattr(record, 'workspace', ''))
+        if not remote:
+            return False
+        items = holder() if callable(holder) else getattr(record, 'attachments', ())
+        if not any(isinstance(item, dict) and item.get('localFile') for item in items):
+            return False
+        self.stage(record, holder if callable(holder) else lambda: record.attachments, notify)
+        return True
 
     def _finished(self, kind, request_id, session_key, result):
         job = self._uploads.pop(request_id, None)
         if job is None:
             return
-        record, holder, notify, item_id, remote = job
+        record, holder, notify, item_id, remote, source_revision, local_path = job
         if session_key != record.key:
             return
         items = holder()
         item = next((row for row in items if row.get('id') == item_id), None)
         if item is None:
             return  # removed by the user, or the session moved on
+        # A delayed result may belong to an older source revision.  Keep the
+        # current attachment only when its local reference is unchanged.  Text
+        # edits alone do not invalidate an upload of the same attachment.
+        if str(item.get('path') or item.get('localPath') or '') != str(local_path):
+            return
+        current_revision = self._draft_revision(record)
+        if source_revision and current_revision and current_revision < source_revision:
+            return
         if result.get('ok'):
             server = result['serverPath']
             item.pop('uploading', None)

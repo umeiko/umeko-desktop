@@ -28,6 +28,7 @@ Item {
             coworkTypeMenu.openAt(point)
             return
         }
+        if (item.kind === "project") projectMenu.drafts = backend.workspaceDrafts(item.path)
         const menu = item.kind === "project" ? projectMenu : sessionMenu
         // The first implicit size still contains unpolished, wrapped labels.
         // Keep the actual click as Popup's requested position; Qt and
@@ -215,6 +216,22 @@ Item {
     }
     RowMenu {
         id: projectMenu; objectName: "projectContextMenu"
+        property var drafts: []
+        Instantiator {
+            model: projectMenu.drafts
+            delegate: ContextAction {
+                required property var modelData
+                glyph: "edit"
+                text: I18n.t("未发送草稿") + (modelData.runtime === "external_pi" ? " · Pi" : "")
+                      + " · " + modelData.title
+                onTriggered: {
+                    if (backend.openDraft(root.target.path, modelData.id, modelData.runtime))
+                        root.projectRebuilt(false)
+                }
+            }
+            onObjectAdded: (index, object) => projectMenu.insertItem(index, object)
+            onObjectRemoved: (index, object) => projectMenu.removeItem(object)
+        }
         ContextAction { objectName: "contextPinProject"; text: root.target.pinned ? I18n.t("取消置顶") : I18n.t("置顶"); glyph: "pin"; onTriggered: backend.togglePinned("project", root.target.id) }
         ContextAction { objectName: "contextRenameProject"; text: I18n.t("重命名"); glyph: "edit"; onTriggered: root.rename() }
         MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }

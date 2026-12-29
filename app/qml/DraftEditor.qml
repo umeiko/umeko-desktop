@@ -1,0 +1,188 @@
+import QtQuick
+import QtQuick.Controls
+
+// Shared editor state protocol for all composer surfaces.  The controller owns
+// persistence.  This component only captures the small, JSON-safe snapshot and
+// keeps late signals from writing into a newly selected scope.
+TextArea {
+    id: editor
+
+    property string boundScopeKey: ""
+    property int bindingGeneration: 0
+    property int selectionAnchor: 0
+    property bool restoringDraft: false
+    property bool navigationPending: false
+    property bool canClaimFocus: false
+    property bool bindControllerSignals: false
+    property var scrollView: null
+    property var pendingSnapshot: null
+    property int scrollRestoreToken: 0
+    property bool applyingScroll: false
+    signal draftEdited()
+    signal navigationDeferred()
+
+    function _scrollY() {
+        const view = scrollView
+        if (!view) return 0
+        const item = view.contentItem
+        if (item && item.contentY !== undefined) return Number(item.contentY) || 0
+        return Number(view.contentY) || 0
+    }
+
+    function _setScrollY(value) {
+        const view = scrollView
+        if (!view || value === undefined || value === null) return
+        const item = view.contentItem
+        const target = item && item.contentY !== undefined ? item : view
+        if (target.contentY === undefined) return
+        const maximum = target.contentHeight !== undefined && target.height !== undefined
+            ? Math.max(0, target.contentHeight - target.height) : Number(value)
+        applyingScroll = true
+        target.contentY = Math.max(0, Math.min(Number(value) || 0, maximum))
+        applyingScroll = false
+    }
+
+    function snapshot() {
+        if (selectionStart !== selectionEnd && selectionStart !== cursorPosition)
+            selectionAnchor = selectionStart
+        else if (selectionStart !== selectionEnd && selectionEnd !== cursorPosition)
+            selectionAnchor = selectionEnd
+        return {
+            text: String(text || ""),
+            cursor: Number(cursorPosition) || 0,
+            anchor: selectionStart === selectionEnd ? cursorPosition : selectionAnchor,
+            scrollY: _scrollY(),
+            scopeKey: boundScopeKey,
+            generation: bindingGeneration
+        }
+    }
+
+    function backendSnapshot() {
+        if (typeof backend === "undefined" || !backend || typeof backend.composerSnapshot !== "function")
+            return null
+        try { return backend.composerSnapshot() || null } catch (error) { return null }
+    }
+
+    function publishDraft() {
+        if (!bindControllerSignals || restoringDraft || navigationPending) return
+        const value = snapshot()
+        if (typeof backend !== "undefined" && backend && typeof backend.updateComposer === "function") {
+            backend.updateComposer(value.scopeKey, value.generation, value.text,
+                                   value.cursor, value.anchor, value.scrollY)
+        } else if (typeof backend !== "undefined" && backend && typeof backend.setDraft === "function") {
+            // Compatibility with older controllers and lightweight QML tests.
+            backend.setDraft(value.text)
+        }
+    }
+
+    function applySnapshot(value) {
+        if (!value) return
+        restoringDraft = true
+        const nextText = value.text === undefined || value.text === null ? "" : String(value.text)
+        boundScopeKey = value.scopeKey === undefined || value.scopeKey === null ? "" : String(value.scopeKey)
+        bindingGeneration = Number(value.generation || 0)
+        text = nextText
+        const limit = nextText.length
+        const cursor = Math.max(0, Math.min(limit, Number(value.cursor) || 0))
+        const anchor = Math.max(0, Math.min(limit,
+            value.anchor === undefined ? cursor : Number(value.anchor) || 0))
+        selectionAnchor = anchor
+        if (anchor === cursor) {
+            cursorPosition = cursor
+            deselect()
+        } else {
+            // QQuickTextControl preserves the active end when the original
+            // order is passed directly.  Sorting first loses reversed ranges.
+            select(anchor, cursor)
+        }
+        restoringDraft = false
+        const token = ++scrollRestoreToken
+        Qt.callLater(function() {
+            if (token !== scrollRestoreToken || restoringDraft) return
+            _setScrollY(value.scrollY)
+        })
+    }
+
+    function restoreFromBackend() {
+        const value = backendSnapshot()
+        if (value && !inputMethodComposing && !preeditText.length) applySnapshot(value)
+    }
+
+    function claimFocus(reason) {
+        if (!canClaimFocus || !editor.Window.window || !editor.Window.window.active || !visible || !enabled || readOnly || inputMethodComposing || preeditText.length)
+            return false
+        canClaimFocus = false
+        forceActiveFocus(reason || Qt.OtherFocusReason)
+        return activeFocus
+    }
+
+    function prepareForNavigation() {
+        navigationPending = true
+        // A commit is requested only while this editor still owns focus.  On
+        // Windows it may be asynchronous, so we capture formal text only after
+        // composition ends and never reset a different target editor.
+        if (activeFocus && inputMethodComposing) {
+            try { Qt.inputMethod.commit() } catch (error) {}
+            navigationDeferred()
+        }
+        const value = snapshot()
+        if (typeof backend !== "undefined" && backend && typeof backend.updateComposer === "function")
+            backend.updateComposer(value.scopeKey, value.generation, value.text, value.cursor, value.anchor, value.scrollY)
+        navigationPending = false
+    }
+
+    function commitComposition() {
+        if (!activeFocus || !inputMethodComposing) return false
+        try { Qt.inputMethod.commit() } catch (error) { return false }
+        return true
+    }
+
+    function notifyComposition() {
+        if (!bindControllerSignals || typeof backend === "undefined" || !backend
+                || typeof backend.setComposerComposing !== "function") return
+        backend.setComposerComposing(boundScopeKey, bindingGeneration,
+                                     !!inputMethodComposing || preeditText.length > 0)
+    }
+
+    onCursorPositionChanged: if (!restoringDraft) {
+        if (selectionStart === selectionEnd) selectionAnchor = cursorPosition
+        else if (selectionStart === cursorPosition) selectionAnchor = selectionEnd
+        else if (selectionEnd === cursorPosition) selectionAnchor = selectionStart
+        draftEdited()
+    }
+    onSelectionStartChanged: if (!restoringDraft) {
+        if (selectionStart === selectionEnd) selectionAnchor = cursorPosition
+        else if (selectionStart === cursorPosition) selectionAnchor = selectionEnd
+        else if (selectionEnd === cursorPosition) selectionAnchor = selectionStart
+    }
+    onSelectionEndChanged: if (!restoringDraft) {
+        if (selectionStart === selectionEnd) selectionAnchor = cursorPosition
+        else if (selectionStart === cursorPosition) selectionAnchor = selectionEnd
+        else if (selectionEnd === cursorPosition) selectionAnchor = selectionStart
+    }
+    onTextChanged: if (!restoringDraft) {
+        selectionAnchor = selectionStart === selectionEnd ? cursorPosition : selectionAnchor
+        ++scrollRestoreToken
+        draftEdited()
+    }
+    onInputMethodComposingChanged: notifyComposition()
+    onPreeditTextChanged: notifyComposition()
+    onVisibleChanged: if (!visible) notifyComposition()
+
+    Connections {
+        target: (typeof backend !== "undefined" && backend) ? backend : null
+        function onComposerChanged() { if (editor.bindControllerSignals) editor.restoreFromBackend() }
+        function onViewAboutToChange() { if (editor.bindControllerSignals) editor.prepareForNavigation() }
+        function onCommitComposerRequested() {
+            if (editor.bindControllerSignals) editor.commitComposition()
+        }
+    }
+    Connections {
+        target: editor.scrollView && editor.scrollView.contentItem ? editor.scrollView.contentItem : null
+        function onContentYChanged() {
+            if (editor.restoringDraft || editor.applyingScroll) return
+            if (target.moving || target.dragging) ++editor.scrollRestoreToken
+            if (editor.bindControllerSignals) editor.publishDraft()
+        }
+    }
+}

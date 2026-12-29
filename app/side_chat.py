@@ -57,6 +57,10 @@ class SideState:
         self.model = {}
         self.usage = {}
         self.approval = {}
+        self.cursorPosition = -1
+        self.selectionStart = -1
+        self.selectionEnd = -1
+        self.composerScrollY = 0.0
 
 
 class SideChat(QObject):
@@ -79,11 +83,58 @@ class SideChat(QObject):
         self._stream.timeout.connect(self._publish)
         controller.viewChanged.connect(self._view_changed)
 
+    def _scope(self, record):
+        factory = getattr(self.controller, "_draft_scope", None)
+        if factory is None or record is None:
+            return None
+        try:
+            return factory(record, kind="side")
+        except (TypeError, ValueError):
+            return None
+
+    def _hydrate_draft(self, record, state):
+        scope = self._scope(record)
+        cache = getattr(self.controller, "_draft_cache", {})
+        if scope is None:
+            value = {}
+        else:
+            getter = getattr(cache, "get", None)
+            try:
+                value = getter(scope) if getter is not None else cache.get(scope, {})
+            except (TypeError, ValueError, OSError):
+                value = {}
+        if not isinstance(value, dict):
+            return
+        if isinstance(value.get("text"), str):
+            state.draft = value["text"]
+        if isinstance(value.get("attachments"), list):
+            from .draft_attachments import restore_attachments
+            valid, missing = restore_attachments(value["attachments"])
+            state.attachments = list(valid + [dict(item, unavailable=True) for item in missing])
+            if missing:
+                self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
+        for name in ("cursorPosition", "selectionStart", "selectionEnd", "composerScrollY"):
+            if name in value:
+                setattr(state, name, value[name])
+
+    def _persist_draft(self, record, **fields):
+        scope = self._scope(record)
+        updater = getattr(self.controller, "_draft_update", None)
+        if updater is None:
+            updater = getattr(getattr(self.controller, "_draft_cache", None), "update", None)
+        if scope is None or updater is None:
+            return
+        try:
+            updater(scope, **fields)
+        except (TypeError, ValueError, OSError):
+            return
+
     # ----- state -----------------------------------------------------------------
     def _state(self, record):
         state = self.states.get(record.key)
         if state is None:
             state = self.states[record.key] = SideState()
+            self._hydrate_draft(record, state)
         target = side_chat_file(record.file)
         if not state.loaded and target is not None:
             state.loaded, state.file = True, target
@@ -143,6 +194,9 @@ class SideChat(QObject):
                 "running": running is not None, "queued": sum(item.get("state") == "queued" for item in state.items),
                 "unread": state.unread, "count": len(state.items), "draft": state.draft,
                 "attachments": list(state.attachments),
+                "cursorPosition": state.cursorPosition, "selectionStart": state.selectionStart,
+                "selectionEnd": state.selectionEnd, "composerScrollY": state.composerScrollY,
+                "scopeKey": self._scope(record).encode() if self._scope(record) else "",
                 "retry": dict(state.retry), "totals": dict(state.totals),
                 "last": state.items[-1].get("state", "") if state.items else "",
                 "model": self._model(record, state),
@@ -228,6 +282,7 @@ class SideChat(QObject):
                 if attachment["path"] not in paths:
                     state.attachments.append(attachment)
                     paths.add(attachment["path"])
+        self._persist_draft(self.controller._view, text=state.draft, attachments=list(state.attachments))
         self.focusRequested.emit()
 
     @Slot(str)
@@ -323,6 +378,8 @@ class SideChat(QObject):
         """Hiding the pane does not cancel a running question (opencode)."""
         if self.viewing is None:
             return
+        if cache := getattr(self.controller, "_draft_cache", None):
+            cache.flush()
         voice_input = getattr(self.controller, "voiceInput", None)
         if voice_input is not None:
             voice_input.cancelDestination("side")
@@ -337,7 +394,32 @@ class SideChat(QObject):
 
     @Slot(str)
     def setDraft(self, text):
-        self._state(self.controller._view).draft = text
+        record = self.controller._view
+        state = self._state(record)
+        state.draft = text
+        self._persist_draft(record, text=text)
+
+    @Slot('QVariantMap')
+    def setDraftSnapshot(self, snapshot):
+        if not isinstance(snapshot, dict):
+            return
+        record = self.controller._view
+        state = self._state(record)
+        scope_key = snapshot.get("scopeKey")
+        expected_scope = self._scope(record)
+        if scope_key and (expected_scope is None or scope_key != expected_scope.encode()):
+            return
+        if isinstance(snapshot.get("text"), str):
+            state.draft = snapshot["text"]
+        if isinstance(snapshot.get("attachments"), list):
+            state.attachments = list(snapshot["attachments"])
+        for name in ("cursorPosition", "selectionStart", "selectionEnd", "composerScrollY"):
+            if name in snapshot:
+                setattr(state, name, snapshot[name])
+        self._persist_draft(record, **{name: snapshot[name] for name in
+                                      ("text", "attachments", "cursorPosition", "selectionStart",
+                                       "selectionEnd", "composerScrollY") if name in snapshot})
+        self.changed.emit()
 
     @Slot(str, result=bool)
     def addAttachments(self, raw):
@@ -372,14 +454,22 @@ class SideChat(QObject):
             accepted = True
         if accepted:
             from .remote_attachments import service as remote_attachments
-            remote_attachments(self.controller).stage(record, lambda: self._state(record).attachments, self.changed.emit)
+            def uploaded():
+                if not getattr(record, "draft_deleted", False):
+                    self._persist_draft(record, attachments=self._state(record).attachments)
+                    self.changed.emit()
+
+            remote_attachments(self.controller).stage(record, lambda: self._state(record).attachments, uploaded)
+            self._persist_draft(record, attachments=list(items))
             self.changed.emit()
         return accepted
 
     @Slot(str)
     def removeAttachment(self, identifier):
-        state = self._state(self.controller._view)
+        record = self.controller._view
+        state = self._state(record)
         state.attachments = [item for item in state.attachments if item["id"] != identifier]
+        self._persist_draft(record, attachments=list(state.attachments))
         self.changed.emit()
 
     def stage_selection(self, item):
@@ -441,6 +531,10 @@ class SideChat(QObject):
         attachments = state.attachments if send_attachments else []
         if not question and not attachments:
             return False
+        from .draft_attachments import restored_reference_unavailable
+        if any(restored_reference_unavailable(self.controller, record, item) for item in attachments):
+            self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
+            return False
         if any(item.get("uploading") for item in attachments):
             self.controller.toast.emit("附件正在上传到服务器，上传完成后再发送")
             return False
@@ -454,7 +548,11 @@ class SideChat(QObject):
             item["model"] = selection["alias"]
             item["reasoningEffort"] = selection["effort"]
         state.items.append(item)
-        state.draft = ""
+        if send_attachments:
+            state.draft = ""
+            self._persist_draft(record, text="", attachments=list(state.attachments))
+            if cache := getattr(self.controller, "_draft_cache", None):
+                cache.flush()
         if priority:
             return self._promote(record, item["id"])
         self._save(state)

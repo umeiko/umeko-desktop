@@ -10,12 +10,17 @@ Rectangle {
     color: Theme.surface
     clip: true
     readonly property var side: backend.sideChat.state
+    property bool restoringDraft: false
     readonly property bool inputFocused: composer.inputFocused
     readonly property var attachments: side.attachments || []
     signal closed()
     signal configureProvider()
     signal configureVoiceInput()
-    function focusInput() { composer.focusInput(true) }
+    function focusInput() { composer.focusInput(false, true) }
+    function restoreComposer() {
+        if (composer && typeof composer.applyDraft === "function") composer.applyDraft(backend.sideChat.state)
+    }
+    Component.onCompleted: Qt.callLater(root.restoreComposer)
     function acceptChatFiles(urls) {
         if (!backend.sideChat.addAttachments(JSON.stringify(urls))) return false
         backend.activateChatWindow()
@@ -86,9 +91,9 @@ Rectangle {
         usageObjectName: "sideContextUsage"
         modelObjectName: "sideModelSelector"
         voiceDestination: "side"
+        imeToken: "side"
         placeholder: I18n.t("问一个问题，不打断主任务…")
-        text: root.side.draft || ""
-        onTextChanged: backend.sideChat.setDraft(text)
+        onDraftSnapshotEdited: snapshot => { if (!root.restoringDraft) backend.sideChat.setDraftSnapshot(snapshot) }
         canSend: root.side.available
         canPrioritizeQueued: canSend && root.side.queued > 0
         running: root.side.running
@@ -123,6 +128,6 @@ Rectangle {
         enabled: root.side.available
     }
     Connections { target: backend.sideChat
-        function onFocusRequested() { composer.text = backend.sideChat.state.draft || ""; root.focusInput() }
+        function onFocusRequested() { root.restoreComposer(); root.focusInput() }
     }
 }

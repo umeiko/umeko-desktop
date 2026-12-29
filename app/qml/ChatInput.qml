@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 
-TextArea {
+DraftEditor {
     id: input
     property bool pasteClipboardAttachments: false
     property var pasteFiles: pasteClipboardAttachments ? () => backend.pasteAttachments() : null
@@ -10,7 +10,8 @@ TextArea {
     // A native WebView2 child can keep keyboard focus even after the editor
     // gets QML focus. Return it on press, before selection or typing begins.
     function focusFromPress() {
-        forceActiveFocus(Qt.MouseFocusReason)
+        canClaimFocus = true
+        claimFocus(Qt.MouseFocusReason)
         if (Qt.platform.os === "windows" && !activeFocus)
             Window.window?.requestActivate()
     }
@@ -67,14 +68,15 @@ TextArea {
             text: I18n.t("全选")
             enabled: input.length > 0
             onTriggered: {
-                input.forceActiveFocus()
+                input.canClaimFocus = true
+                input.claimFocus(Qt.OtherFocusReason)
                 input.selectAll()
             }
         }
     }
 
     function handleReturn(event) {
-        if (inputMethodComposing) {
+        if (inputMethodComposing || preeditText.length) {
             event.accepted = false
             return
         }

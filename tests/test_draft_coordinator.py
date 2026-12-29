@@ -1,0 +1,167 @@
+"""Composer state survives a process boundary without entering preferences."""
+import json
+import sqlite3
+from contextlib import closing
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app.chat_state import ScopeKey
+from app.chat_state_store import ChatStateRepository
+from app.draft_coordinator import DraftCoordinator
+from PySide6.QtCore import QCoreApplication
+
+
+class DraftCoordinatorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QCoreApplication.instance() or QCoreApplication([])
+
+    def setUp(self):
+        self.root = tempfile.TemporaryDirectory()
+        self.directory = Path(self.root.name)
+        self.repository = ChatStateRepository(self.directory)
+        self.coordinator = DraftCoordinator(self.repository)
+
+    def tearDown(self):
+        self.coordinator.close()
+        self.repository.close()
+        self.root.cleanup()
+
+    def reopen(self):
+        self.coordinator.close()
+        self.repository.close()
+        self.repository = ChatStateRepository(self.directory)
+        self.coordinator = DraftCoordinator(self.repository)
+
+    def test_round_trip_keeps_editor_metadata_and_does_not_touch_preferences(self):
+        scope = ScopeKey('workspace_draft', 'workspace', 'draft', 'builtin')
+        self.coordinator.update(scope, text='甲🙂乙', attachments=[{
+            'kind': 'file', 'path': str(self.directory / 'note.txt'), 'name': 'note.txt',
+        }], cursor=2, anchor=4, selectionEnd=1, scrollY=18.5)
+        self.coordinator.flush(wait=True)
+        self.reopen()
+        state = self.coordinator.get(scope)
+        self.assertEqual(state['text'], '甲🙂乙')
+        self.assertEqual(state['cursorPosition'], 2)
+        self.assertEqual(state['selectionStart'], 4)
+        self.assertEqual(state['selectionEnd'], 1)
+        self.assertEqual(state['composerScrollY'], 18.5)
+        self.assertEqual(state['attachments'][0]['path'], str(self.directory / 'note.txt'))
+        self.assertFalse((self.directory / 'settings.json').exists())
+
+    def test_migration_moves_children_and_does_not_leave_source(self):
+        source = ScopeKey('session', 'source')
+        child = ScopeKey('subagent', source.owner, 'worker')
+        target = ScopeKey('session', 'target')
+        self.coordinator.update(source, text='main')
+        self.coordinator.update(child, text='child')
+        self.coordinator.flush(wait=True)
+        self.assertTrue(self.coordinator.migrate(source, target))
+        self.coordinator.flush(wait=True)
+        self.assertIsNone(self.repository.get_draft(source))
+        self.assertEqual(self.repository.get_draft(target)['text'], 'main')
+        migrated_child = ScopeKey('subagent', target.owner, 'worker')
+        self.assertEqual(self.repository.get_draft(migrated_child)['text'], 'child')
+
+    def test_binary_attachment_is_rejected_without_losing_text(self):
+        scope = ScopeKey('session', 'safe')
+        self.coordinator.update(scope, text='keep')
+        revision = self.coordinator.update(scope, attachments=[{'data': 'bytes'}])
+        self.coordinator.flush(wait=True)
+        self.assertEqual(revision, 1)
+        self.assertEqual(self.coordinator.get(scope)['text'], 'keep')
+        self.assertEqual(self.coordinator.get(scope)['attachments'], [])
+
+    def test_corrupt_row_is_a_miss(self):
+        scope = ScopeKey('session', 'broken')
+        self.coordinator.update(scope, text='value')
+        self.coordinator.flush(wait=True)
+        with closing(sqlite3.connect(self.repository.path)) as db, db:
+            db.execute('UPDATE drafts SET payload_json=? WHERE scope_key=?',
+                       (json.dumps({'version': 1, 'text': ['bad']}), scope.encode()))
+        self.reopen()
+        self.assertIsNone(self.repository.get_draft(scope))
+
+    def test_failed_write_keeps_latest_memory(self):
+        scope = ScopeKey('session', 'retry')
+        self.coordinator.update(scope, text='retained')
+        with patch('app.chat_state_store.sqlite3.connect', side_effect=sqlite3.OperationalError('locked')):
+            self.coordinator.flush()
+        self.assertEqual(self.coordinator.get(scope)['text'], 'retained')
+
+    def test_promotion_does_not_move_sibling_workspace_drafts(self):
+        source = ScopeKey.workspace("project", "first")
+        sibling = ScopeKey.workspace("project", "second")
+        external = ScopeKey.workspace("project", "third", "external_pi")
+        target = ScopeKey("session", "saved")
+        for scope in (source, sibling, external):
+            self.coordinator.update(scope, text=scope.child)
+            self.coordinator.update(ScopeKey("side", scope.encode(), runtime=scope.runtime),
+                                    text="child " + scope.child)
+        self.assertTrue(self.coordinator.migrate(source, target))
+        self.reopen()
+        self.assertEqual(self.coordinator.get(target)["text"], "first")
+        self.assertEqual(self.coordinator.get(ScopeKey("side", "saved"))["text"], "child first")
+        for scope in (sibling, external):
+            self.assertEqual(self.coordinator.get(scope)["text"], scope.child)
+            self.assertEqual(self.coordinator.get(ScopeKey("side", scope.encode(), runtime=scope.runtime))["text"],
+                             "child " + scope.child)
+
+    def test_debounce_and_delete_before_timer_fires(self):
+        scope = ScopeKey("session", "discard")
+        self.coordinator.update(scope, text="draft")
+        self.assertEqual(self.coordinator._idle.interval(), 500)
+        self.assertEqual(self.coordinator._maximum.interval(), 3000)
+        self.assertTrue(self.coordinator._maximum.isActive())
+        self.coordinator._maximum.timeout.emit()
+        self.repository.flush()
+        self.assertEqual(self.repository.get_draft(scope)["text"], "draft")
+        self.coordinator.update(scope, text="newer")
+        self.coordinator.update(ScopeKey("side", scope.owner), text="question")
+        self.coordinator.delete_owner(scope.owner)
+        self.coordinator._idle.timeout.emit()
+        self.reopen()
+        self.assertIsNone(self.repository.get_draft(scope))
+        self.assertIsNone(self.repository.get_draft(ScopeKey("side", scope.owner)))
+
+    def test_migration_conflict_keeps_source(self):
+        source = ScopeKey('session', 'source')
+        target = ScopeKey('session', 'target')
+        self.coordinator.update(source, text='source')
+        self.coordinator.update(target, text='existing')
+        self.coordinator.flush(wait=True)
+        self.assertFalse(self.coordinator.migrate(source, target))
+        self.assertEqual(self.repository.get_draft(source)['text'], 'source')
+        self.assertEqual(self.repository.get_draft(target)['text'], 'existing')
+
+    def test_workspace_limit_rejects_new_nonempty_entry_without_eviction(self):
+        self.repository.draft_limit = 256
+        owner = 'workspace'
+        scopes = [ScopeKey('workspace_draft', owner, str(i)) for i in range(20)]
+        for scope in scopes:
+            self.coordinator.update(scope, text='value')
+        self.coordinator.flush(wait=True)
+        extra = ScopeKey('workspace_draft', owner, 'extra')
+        self.assertEqual(self.coordinator.update(extra, text='keep'), 1)
+        self.coordinator.flush(wait=True)
+        self.assertIsNone(self.repository.get_draft(extra))
+        self.assertEqual(self.repository.get_draft(scopes[0])['text'], 'value')
+
+    def test_disk_migration_moves_children_owned_by_source_key(self):
+        source = ScopeKey('session', 'source')
+        child = ScopeKey('subagent', source.encode(), 'worker')
+        target = ScopeKey('session', 'target')
+        self.coordinator.update(source, text='source')
+        self.coordinator.update(child, text='child')
+        self.coordinator.flush(wait=True)
+        self.coordinator.close()
+        self.repository.close()
+        self.repository = ChatStateRepository(self.directory)
+        self.coordinator = DraftCoordinator(self.repository)
+        self.assertTrue(self.coordinator.migrate(source, target))
+        self.coordinator.flush(wait=True)
+        self.assertEqual(self.repository.get_draft(target)['text'], 'source')
+        migrated = ScopeKey('subagent', target.owner, 'worker')
+        self.assertEqual(self.repository.get_draft(migrated)['text'], 'child')

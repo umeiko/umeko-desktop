@@ -36,6 +36,8 @@ Rectangle {
 
     QtObject {
         id: draft
+        property string scope: ""
+        property int generation: 0
         property string original: ""
         property string prefix: ""
         property string suffix: ""
@@ -47,12 +49,16 @@ Rectangle {
         property bool writing: false
 
         function replace(text, cursor) {
-            if (!control.editor || control.editor.text !== applied) return
+            if (!control.editor || control.editor.text !== applied
+                    || (control.editor.boundScopeKey || "") !== scope
+                    || (control.editor.bindingGeneration || 0) !== generation
+                    || control.editor.inputMethodComposing || control.editor.preeditText) return
             applied = text
             writing = true
             control.editor.text = text
             control.editor.cursorPosition = cursor
             writing = false
+            if (control.editor.publishDraft) control.editor.publishDraft()
         }
 
         function apply(text) { replace(prefix + text + suffix, prefix.length + text.length) }
@@ -66,6 +72,9 @@ Rectangle {
         function onSessionStarted() {
             if (control.voice.destination !== control.destination || !control.editorAvailable) return
             const editor = control.editor
+            if (editor.inputMethodComposing || editor.preeditText) return
+            draft.scope = editor.boundScopeKey || ""
+            draft.generation = editor.bindingGeneration || 0
             draft.selectionStart = Math.min(editor.selectionStart, editor.selectionEnd)
             draft.selectionEnd = Math.max(editor.selectionStart, editor.selectionEnd)
             draft.original = editor.text
@@ -74,7 +83,8 @@ Rectangle {
             draft.suffix = editor.text.slice(draft.selectionEnd)
             draft.utteranceId = ""
             draft.capturing = true
-            editor.forceActiveFocus()
+            if (editor.canClaimFocus !== undefined) editor.canClaimFocus = true
+            if (editor.claimFocus) editor.claimFocus(Qt.OtherFocusReason)
         }
         function onLiveTextUpdated(text) {
             if (draft.capturing) draft.apply(text)

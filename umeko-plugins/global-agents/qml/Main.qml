@@ -32,6 +32,10 @@ Rectangle {
     property var drafts: ({})
     property var pendingSends: ({})
     property var stagedAttachments: ({})
+    property bool restoringDraft: false
+    property string pendingAgent: ""
+    property string pendingAgentSection: "agents"
+    property bool pendingAgentRequested: false
     readonly property var currentAttachments: stagedAttachments[selected] || []
     property string clearHistoryId: ""
     property string clearHistoryError: ""
@@ -40,6 +44,26 @@ Rectangle {
         if (items.length) next[id] = items
         else delete next[id]
         stagedAttachments = next
+        if (id && id === selected && !restoringDraft) captureDraft(id)
+    }
+    function captureDraft(id) {
+        if (!id || restoringDraft) return false
+        const snapshot = {text: String(input.text || ""), attachments: (stagedAttachments[id] || [])}
+        Object.assign(snapshot, input.captureDraft())
+        const saved = sdk.saveGlobalAgentDraft(id, snapshot)
+        const next = Object.assign({}, drafts, {[id]: snapshot.text})
+        drafts = next
+        return saved
+    }
+    function restoreDraft(id) {
+        if (!id) return
+        const saved = sdk.globalAgentDraft(id) || ({})
+        restoringDraft = true
+        const text = typeof saved.text === "string" ? saved.text : ""
+        drafts = Object.assign({}, drafts, {[id]: text})
+        input.applyDraft(Object.assign({}, saved, {scopeKey: id}))
+        setAttachments(id, Array.isArray(saved.attachments) ? saved.attachments : [])
+        restoringDraft = false
     }
     function acceptChatFiles(urls) {
         if (!selected) return false
@@ -48,7 +72,7 @@ Rectangle {
         const paths = new Map(currentAttachments.map(item => [item.path, item]))
         for (const item of added) if (!paths.has(item.path) && paths.size < 20) paths.set(item.path, item)
         setAttachments(selected, Array.from(paths.values()))
-        input.focusInput(true)
+        input.focusInput(true, true)
         return true
     }
     property string section: "agents"
@@ -129,15 +153,42 @@ Rectangle {
         polling = !!call("snapshot", args)
     }
     property string returnSection: "agents"
-    function openAgent(id, fromSection) {
+    function openAgentNow(id, fromSection) {
+        captureDraft(selected)
+        sdk.flushGlobalAgentDrafts()
         if (!sdk.openConversation(id)) return
         chatModelPopup.close()
-        if (selected) drafts[selected] = input.text
         if (id) returnSection = fromSection || "agents"
         selected = id
-        input.text = drafts[id] || ""
+        restoreDraft(id)
         section = id ? "agents" : returnSection
         refresh()
+    }
+    function notifyGlobalComposition() {
+        sdk.setPaneComposing("global_agent", !!input.editor.inputMethodComposing
+                             || String(input.editor.preeditText || "").length > 0)
+    }
+    function openAgent(id, fromSection) {
+        if (input.editor.inputMethodComposing || String(input.editor.preeditText || "").length > 0) {
+            pendingAgent = id
+            pendingAgentSection = fromSection || "agents"
+            pendingAgentRequested = true
+            if (typeof input.prepareForNavigation === "function") input.prepareForNavigation()
+            notifyGlobalComposition()
+            return
+        }
+        openAgentNow(id, fromSection)
+    }
+    function finishPendingAgent() {
+        if (!pendingAgentRequested) return
+        if (input.editor.inputMethodComposing || String(input.editor.preeditText || "").length > 0) return
+        const id = pendingAgent
+        const fromSection = pendingAgentSection
+        pendingAgent = ""
+        pendingAgentSection = "agents"
+        pendingAgentRequested = false
+        if (typeof input.prepareForNavigation === "function") input.navigationPending = false
+        openAgentNow(id, fromSection)
     }
     function showPetAssistantSettings() {
         const id = sdk.petAssistantSettingsTarget
@@ -180,10 +231,26 @@ Rectangle {
     function send(value, priority) {
         if (!selected || Object.values(pendingSends).some(send => send.agent === selected)) return
         const files = currentAttachments
+        captureDraft(selected)
         const request = call("send", {id:selected, text:value, priority:priority, attachments:files.map(item => item.url)})
         if (request) pendingSends = Object.assign({}, pendingSends, {[request]: {agent:selected, value:value, files:files.map(item => item.id)}})
     }
+    function persistDraft() {
+        if (!sdk || typeof sdk.saveGlobalAgentDraft !== "function") return
+        captureDraft(selected)
+        sdk.flushGlobalAgentDrafts()
+    }
     Component.onCompleted: refresh()
+    Component.onDestruction: persistDraft()
+    Connections {
+        target: input.editor
+        function onInputMethodComposingChanged() { root.notifyGlobalComposition(); if (!input.editor.inputMethodComposing) Qt.callLater(root.finishPendingAgent) }
+        function onPreeditTextChanged() { root.notifyGlobalComposition(); if (!String(input.editor.preeditText || "").length) Qt.callLater(root.finishPendingAgent) }
+    }
+    Connections {
+        target: root.sdk
+        function onActiveChanged() { if (!root.sdk.active) root.persistDraft() }
+    }
     Timer {interval:650;repeat:true;running:root.sdk.active;onTriggered:root.refresh()}
     Connections {
         target:root.sdk
@@ -245,6 +312,7 @@ Rectangle {
                     if (root.selected === sent.agent && input.text === sent.value) input.text = ""
                     if (root.drafts[sent.agent] === sent.value) delete root.drafts[sent.agent]
                     root.setAttachments(sent.agent, (root.stagedAttachments[sent.agent] || []).filter(item => !sent.files.includes(item.id)))
+                    if (root.selected === sent.agent) root.captureDraft(sent.agent)
                 }
                 if (method === "clearHistory") clearHistoryDialog.close()
                 if(method==="delete"){root.openAgent("");deleteDialog.close()}
@@ -403,6 +471,11 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredHeight: implicitHeight
                         inputObjectName: "globalAgentInput"
+                        imeToken: "global_agent"
+                        onDraftSnapshotEdited: snapshot => {
+                            if (!root.restoringDraft && snapshot.scopeKey === root.selected)
+                                root.captureDraft(root.selected)
+                        }
                         attachObjectName: "attachGlobalAgentFilesButton"
                         sendObjectName: "sendGlobalAgentButton"
                         usageObjectName: "globalAgentContextUsage"

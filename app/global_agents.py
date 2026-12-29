@@ -48,6 +48,10 @@ class GlobalAgents(QObject):
         self.weixin = WeixinTimeline(self)
         self.presentation.project_messages = self.weixin.merge
         self.creation_requests = {}
+        # The editor is owned by the plugin page, while its state belongs to
+        # the agent scope.  Keep a small fallback for older hosts that do not
+        # expose the shared draft repository yet.
+        self._draft_memory = {}
         self.skill_jobs = {}
         self.busy_since = {}
         self.pending_models = {}
@@ -155,6 +159,7 @@ class GlobalAgents(QObject):
             if row['status'] not in TERMINAL and row['status'] != 'merging':
                 self.finish(row,'cancelled','全局智能体服务已停用。')
         self.outbox.clear(); self.save()
+        self.flush_drafts()
         pet = getattr(self.m, '_pet', None)
         if pet and getattr(pet, 'assistant', None): pet.assistant.reconcile()
     def close(self):
@@ -407,6 +412,127 @@ class GlobalAgents(QObject):
             else:
                 self.presentation.update(record.messages)
         return self.presentation
+
+    def _draft_scope(self, identifier):
+        return ScopeKey('global_agent', str(identifier)) if identifier else None
+
+    def _draft_host(self):
+        return getattr(self.b, 'b', self.b)
+
+    @staticmethod
+    def _draft_value(value):
+        if isinstance(value, dict):
+            return dict(value)
+        return {name: getattr(value, name, None) for name in (
+            'text', 'attachments', 'cursorPosition', 'selectionStart',
+            'selectionEnd', 'composerScrollY', 'revision', 'updatedAt')}
+
+    @staticmethod
+    def _draft_attachments(value):
+        result = []
+        if not isinstance(value, list):
+            return result
+        for item in value[:20]:
+            if not isinstance(item, dict):
+                continue
+            row = {}
+            for name in ('id', 'kind', 'source', 'path', 'url', 'name', 'mime', 'size', 'mtimeNs', 'remotePath'):
+                if name in item and isinstance(item[name], (str, int, float, bool)):
+                    row[name] = item[name]
+            # Image bytes are generated only for the active request.  They
+            # must never be carried into the persisted editor snapshot.
+            row.pop('data', None)
+            source = row.get('source', 'local')
+            path = row.get('path', '')
+            if source == 'local' and path:
+                try:
+                    if not Path(path).exists():
+                        continue
+                except (OSError, ValueError):
+                    continue
+            if row.get('url') is None and path:
+                from PySide6.QtCore import QUrl
+                row['url'] = QUrl.fromLocalFile(path).toString() if source == 'local' else path
+            result.append(row)
+        return result
+
+    def draft_snapshot(self, identifier):
+        scope = self._draft_scope(identifier)
+        if scope is None:
+            return {}
+        cache = getattr(self._draft_host(), '_draft_cache', None)
+        try:
+            value = cache.get(scope) if cache is not None else self._draft_memory.get(scope.encode(), {})
+        except (OSError, TypeError, ValueError):
+            value = {}
+        value = self._draft_value(value or {})
+        text = value.get('text', '')
+        if not isinstance(text, str):
+            text = ''
+        result = {
+            'text': text,
+            'attachments': self._draft_attachments(value.get('attachments', [])),
+        }
+        for name in ('cursorPosition', 'selectionStart', 'selectionEnd'):
+            number = value.get(name)
+            if type(number) is int and 0 <= number <= 1_000_000:
+                result[name] = number
+        scroll = value.get('composerScrollY')
+        if type(scroll) in (int, float) and scroll == scroll and abs(float(scroll)) < 10_000_000:
+            result['composerScrollY'] = float(scroll)
+        if type(value.get('revision')) is int:
+            result['revision'] = value['revision']
+        return result
+
+    def save_draft(self, identifier, payload):
+        scope = self._draft_scope(identifier)
+        if scope is None or not isinstance(payload, dict):
+            return False
+        text = payload.get('text', '')
+        if not isinstance(text, str):
+            return False
+        fields = {'text': text, 'attachments': self._draft_attachments(payload.get('attachments', []))}
+        for name in ('cursorPosition', 'selectionStart', 'selectionEnd'):
+            value = payload.get(name)
+            if type(value) is int and 0 <= value <= 1_000_000:
+                fields[name] = value
+        scroll = payload.get('composerScrollY')
+        if type(scroll) in (int, float) and scroll == scroll and abs(float(scroll)) < 10_000_000:
+            fields['composerScrollY'] = float(scroll)
+        cache = getattr(self._draft_host(), '_draft_cache', None)
+        try:
+            if cache is None:
+                previous = self._draft_memory.get(scope.encode(), {})
+                previous = dict(previous) if isinstance(previous, dict) else {}
+                previous.update(fields)
+                self._draft_memory[scope.encode()] = previous
+            else:
+                cache.update(scope, **fields)
+            return True
+        except (OSError, TypeError, ValueError):
+            return False
+
+    def flush_drafts(self):
+        cache = getattr(self._draft_host(), '_draft_cache', None)
+        if cache is None:
+            return True
+        try:
+            cache.flush()
+            return True
+        except (OSError, TypeError, ValueError):
+            return False
+
+    def delete_draft(self, identifier):
+        scope = self._draft_scope(identifier)
+        if scope is None:
+            return
+        self._draft_memory.pop(scope.encode(), None)
+        cache = getattr(self._draft_host(), '_draft_cache', None)
+        if cache is not None:
+            try:
+                cache.delete_scope(scope)
+            except (OSError, TypeError, ValueError):
+                pass
 
     def _compact(self, record):
         if not record.busy and record.file and record.model:
@@ -860,7 +986,20 @@ class GlobalAgents(QObject):
                 raise ValueError('模型额度不足，请切换模型后继续')
             urls = args.get('attachments', [])
             attachments = self.stage_attachments(urls, encode_image=True)
+            if len(attachments) != len(urls):
+                raise ValueError('草稿附件不可用，请移除或重新添加')
             text = self.text(args, 'text', 16000, required=not attachments)
+            submitted = self.draft_snapshot(identifier) if not input_from_pet else {}
+            submitted_revision = submitted.get('revision')
+
+            def consume():
+                if not submitted or submitted.get('text', '').strip() != text.strip():
+                    return
+                if submitted_revision != self.draft_snapshot(identifier).get('revision'):
+                    return
+                self.save_draft(identifier, {'text': '', 'attachments': []})
+                self.flush_drafts()
+
             record=self.record('agent:'+identifier)
             images = [
                 {'type': 'image', 'data': item['data'], 'mimeType': item['mime']}
@@ -887,8 +1026,11 @@ class GlobalAgents(QObject):
                     payload['fromPet'] = True
                 if images:
                     payload['images'] = images
-                self.b._pool.write(record, payload); return {'status':'queued'}
+                self.b._pool.write(record, payload)
+                consume()
+                return {'status':'queued'}
             self.start_direct_turn(record, text, images=images, from_pet=input_from_pet)
+            consume()
             return {'status':'accepted'}
         if method=='stop':
             self.halt(identifier)
@@ -910,6 +1052,7 @@ class GlobalAgents(QObject):
             record=self.records.pop(identifier,None)
             if record: self.b._pool.records.pop(record.key,None)
             self.outbox={k:v for k,v in self.outbox.items() if v['target']!='agent:'+identifier}
+            self.delete_draft(identifier)
             # Transcript files remain recoverable on disk; deleted agents cannot be addressed.
             self.changed(); self.save(); return {'status':'deleted'}
         raise ValueError('未知全局智能体操作')

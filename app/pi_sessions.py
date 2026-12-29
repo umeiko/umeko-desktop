@@ -110,6 +110,9 @@ class SessionState:
     attachments: list = field(default_factory=list)
     approval: dict = field(default_factory=dict)
     draft: str = ""
+    draft_scope: object = None
+    draft_loaded: bool = False
+    draft_deleted: bool = False
     greeting: str = ""
     phase: str = "idle"
     action: str = ""

@@ -592,6 +592,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._remote_network_settings_changed()
     proxyKeysChanged = Signal()
     editorText = Signal(str)
+    composerChanged = Signal()
+    commitComposerRequested = Signal()
+    _draftImagesReady = Signal(object, object, object)
     _startupKernelVerifyFinished = Signal(object)
 
     def __init__(self, root: Path, parent=None, *, data_location=None, owns_profile_lock=False):
@@ -729,7 +732,20 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._stream_projection = False
         self.chatChanged.connect(self._update_chat_model)
         self.chatChanged.connect(self._refresh_sidebar)
+        from .draft_coordinator import DraftCoordinator
+        self._draft_cache = DraftCoordinator(self._chat_state, self)
+        self._draft_cache.failed.connect(self._draft_save_failed)
+        self._draftImagesReady.connect(self._finish_image_submission)
+        self._composer_generation = 1
+        self._promoted_binding = None
+        self._composing = set()
+        self._pending_navigation = None
         self._project_drafts = {self._view.workspace: self._view}
+        self._load_workspace_draft(self._view)
+        self.attachmentsChanged.connect(self._draft_attachments_changed)
+        self.editorText.connect(self._draft_text_changed)
+        if QGuiApplication.instance():
+            QGuiApplication.instance().aboutToQuit.connect(self._finish_drafts)
         self._chat_visible = True
         self._management_jobs = set()
         self._mcp_jobs = {}
@@ -771,7 +787,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._view.resources = {"tools": [], "skills": [], "extensions": [], "diagnostics": []}
         self._view.file = ""
         self._view.tree = []
-        self._view.attachments = []
         self._collapsed_projects = set()
         self._show_archived = False
         for session in self._sessions:
@@ -1178,6 +1193,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.transcripts.cache.discard(database)
 
     def _activate(self, record, *, existing_project=False):
+        if record.draft_deleted or self._defer_composer_navigation(
+                lambda: self._activate(record, existing_project=existing_project)):
+            return
         trace = getattr(self, '_active_open_trace', None)
         self._active_open_trace = None
         if trace is not None and record.id and trace.session_id != sanitize_token(record.id):
@@ -1192,6 +1210,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if previous is not record and voice is not None and voice.destination != 'global':
             voice.cancel()
         self.viewAboutToChange.emit()
+        self._save_draft(previous)
+        self._draft_cache.flush()
+        if previous is not record and not previous.cowork:
+            for attachment in previous.attachments:
+                if attachment.get('localFile') and attachment.get('kind') == 'image':
+                    attachment.pop('data', None)
+        self._load_draft(record)
+        self._composer_generation += 1
+        self._promoted_binding = None
         self._chat_state.submit()
         previous_approval = self._dangerous_allowed(self._view)
         settings = self.store.data
@@ -1234,6 +1261,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.messageModelChanged.emit()
             self.messageCountChanged.emit()
         self._pool.touch(record, current=True, dirty=False)
+        if previous is not record and not previous.id and not previous.cowork:
+            self._trim_workspace_slots()
         # The Cowork landing page has no instance or folder. Visiting it
         # must not clear the active coding project (or persist an empty one).
         if not self._cowork.active:
@@ -1484,8 +1513,155 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.store.save()
             self.chatChanged.emit()
 
+    @Slot(str, int, bool)
+    def setComposerComposing(self, scope, generation, composing):
+        if generation == self._composer_generation and scope in (
+                self._draft_scope(self._view).encode(), self._promoted_binding):
+            self.setPaneComposing('main', composing)
+
+    @Slot(str, bool)
+    def setPaneComposing(self, token, composing):
+        if composing:
+            self._composing.add(token)
+        else:
+            self._composing.discard(token)
+            if not self._composing and self._pending_navigation:
+                # The final textChanged can follow composingChanged in the same event.
+                QTimer.singleShot(0, self, self._resume_navigation)
+
+    @Slot(result=bool)
+    def deferPaneDismiss(self):
+        if not self._composing.intersection({'side', 'subagent', 'global_agent'}):
+            return False
+        return self._defer_composer_navigation(self.paneDismissReady.emit)
+
+    paneDismissReady = Signal()
+
+    def _resume_navigation(self):
+        if not self._closing and not self._composing and self._pending_navigation:
+            navigate, self._pending_navigation = self._pending_navigation, None
+            navigate()
+
+    def _defer_composer_navigation(self, navigate):
+        if not self._composing:
+            self._pending_navigation = None
+            return False
+        self._pending_navigation = navigate
+        self.commitComposerRequested.emit()
+        return True
+
+    def _draft_save_failed(self, reason):
+        self.toast.emit('草稿保存失败，请检查存储空间或清理旧草稿')
+
+    def _finish_drafts(self):
+        self._draft_cache.close()
+
+    def _draft_scope(self, record, kind='session', child=''):
+        stable = ScopeKey.session(record, kind, child)
+        if stable:
+            return stable
+        if record.draft_scope is None:
+            record.draft_scope = ScopeKey.for_workspace(
+                self, record.workspace, uuid.uuid4().hex,
+                'external_pi' if record.external_pi else 'builtin')
+        scope = record.draft_scope
+        return scope if kind == 'session' else ScopeKey(kind, scope.encode(), child, scope.runtime)
+
+    def _migrate_draft(self, record, old_scope):
+        target = ScopeKey.session(record)
+        if not target or not old_scope or old_scope.kind != 'workspace_draft' or record.draft_deleted:
+            return
+        if not self._draft_cache.migrate(old_scope, target):
+            # A conflicting UUID already owns its input. Leave the unsent
+            # workspace draft accessible and bind the existing session snapshot.
+            self._draft_save_failed('migration')
+            record.draft_loaded = False
+            record.draft, record.attachments = '', []
+            self._load_draft(record)
+        record.draft_scope = None
+        for key, slot in list(self._project_drafts.items()):
+            if slot is record:
+                del self._project_drafts[key]
+        if record is self._view:
+            if 'main' in self._composing:
+                # Keep the editor's pre-promotion binding until the final IME event.
+                self._promoted_binding = old_scope.encode()
+            else:
+                self._composer_generation += 1
+                self.composerChanged.emit()
+
+    def _load_workspace_draft(self, record):
+        scope = self._draft_scope(record)
+        drafts = self._draft_cache.list_workspace(scope.owner, scope.runtime)
+        if drafts:
+            record.draft_scope = drafts[0]
+        self._load_draft(record)
+
+    def _load_draft(self, record):
+        if record.draft_loaded or record.cowork or record.draft_deleted:
+            return
+        record.draft_loaded = True
+        if record.draft or record.attachments:
+            return
+        state = self._draft_cache.get(self._draft_scope(record))
+        if state:
+            from .draft_attachments import restore_attachments
+            record.draft = state['text']
+            valid, missing = restore_attachments(state['attachments'])
+            record.attachments = valid + missing
+            for item in valid:
+                if item.get('source') == 'local' and item.get('localFile'):
+                    item.pop('source', None)
+            for item in valid:
+                if item.get('kind') == 'image' and item.get('localFile'):
+                    item['preview'] = QUrl.fromLocalFile(item['path']).toString()
+            if missing:
+                self.toast.emit('草稿附件不可用，请移除或重新添加')
+
+    def _save_draft(self, record, **positions):
+        if record.cowork or record.draft_deleted or not record.draft_loaded:
+            return 0
+        scope = self._draft_scope(record)
+        return self._draft_cache.update(scope, text=record.draft,
+                                        attachments=record.attachments, **positions)
+
+    def _attachment_upload_changed(self, record):
+        if record is self._view:
+            self.attachmentsChanged.emit()
+        else:
+            self._save_draft(record)
+
+    def _draft_attachments_changed(self):
+        self._save_draft(self._view)
+
+    def _draft_text_changed(self, text):
+        self._save_draft(self._view)
+        self.composerChanged.emit()
+
+    @Slot(result='QVariantMap')
+    def composerSnapshot(self):
+        record = self._view
+        scope = self._draft_scope(record)
+        state = self._draft_cache.get(scope)
+        end = len(record.draft.encode('utf-16-le')) // 2
+        return dict(scopeKey=scope.encode(), generation=self._composer_generation,
+                    text=record.draft, cursor=state.get('cursor', end),
+                    anchor=state.get('anchor', end), scrollY=state.get('scrollY', 0.0))
+
+    @Slot(str, int, str, int, int, float)
+    def updateComposer(self, scope, generation, text, cursor, anchor, scroll):
+        if (generation != self._composer_generation or self._view.draft_deleted
+                or scope not in (self._draft_scope(self._view).encode(), self._promoted_binding)):
+            return
+        self._edit_draft(text)
+        self._save_draft(self._view, cursor=cursor, anchor=anchor, scrollY=scroll)
+
     @Slot(str)
     def setDraft(self, text):
+        self._edit_draft(text)
+        self._save_draft(self._view)
+
+    def _edit_draft(self, text):
         self._view.draft = text
         target = getattr(self._view, 'staged_starter', None)
         if target:
@@ -2468,9 +2644,97 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if self._view.cowork:
             self._cowork.requestTask(self._view.cowork)
             return
-        record = self._new_view()
-        self._project_drafts[record.workspace] = record
-        self._activate(record)
+        self._open_workspace_slot(self.store.data['workspace'], fresh=True)
+
+    def _trim_workspace_slots(self):
+        # Closed, idle editors can be reconstructed from the lightweight store.
+        # Keep the most recent blank for each location and protect live resources.
+        blank = set()
+        count = size = 0
+        for slot in reversed(list(self._pool.records.values())):
+            scope = slot.draft_scope
+            if not scope or slot.id or slot.cowork or slot.messages or slot.draft_deleted:
+                continue
+            key = (scope.owner, scope.runtime)
+            if not slot.draft and not slot.attachments:
+                if key not in blank:
+                    blank.add(key)
+                    continue
+            else:
+                count += 1
+                size += len(slot.draft.encode('utf-8'))
+                if count <= 32 and size <= 2 * 1024 * 1024:
+                    continue
+                if self._draft_cache.pending(scope):
+                    continue
+            if (slot is self._view or self._pool.protected(slot) or slot.process or slot.queue
+                    or slot.pending_prompts or slot.subagents or slot.side_running or slot.approval
+                    or any(item.get('uploading') for item in slot.attachments)):
+                continue
+            self._pool.records.pop(slot.key, None)
+            self._conversation_views.discard(slot.key)
+            for location, active in list(self._project_drafts.items()):
+                if active is slot:
+                    del self._project_drafts[location]
+
+    def _open_workspace_slot(self, path, runtime='builtin', fresh=False, existing=False, selected=None):
+        if self._defer_composer_navigation(
+                lambda: self._open_workspace_slot(path, runtime, fresh, existing, selected)):
+            return True
+        external = runtime == 'external_pi'
+        key = (path, runtime) if external else path
+        scope = ScopeKey.for_workspace(self, path, '', runtime)
+        if not fresh and not selected:
+            rows = self._draft_cache.list_workspace(scope.owner, runtime)
+            selected = rows[0] if rows else None
+        candidates = [r for r in reversed(self._pool.records.values())
+                      if not r.id and not r.cowork and not r.messages and not r.draft_deleted
+                      and r.workspace == path and r.external_pi == external
+                      and r.draft_scope and r.draft_scope.owner == scope.owner]
+        if selected:
+            record = next((r for r in candidates if r.draft_scope == selected), None)
+        else:
+            record = next((r for r in candidates if not r.draft and not r.attachments
+                           and not self._pool.protected(r)), None)
+        if record is None:
+            record = self._new_view(path)
+            record.draft_scope = selected
+            if external:
+                record.external_pi = True
+                record.provider = record.model = ''
+                record.reasoning_effort = 'off'
+        elif fresh:
+            welcome = self._new_view(path)
+            record.greeting, record.portrait = welcome.greeting, welcome.portrait
+            record.staged_starter = None
+        self._project_drafts[key] = record
+        self._activate(record, existing_project=existing)
+        if external and not record.process and not record.busy:
+            self._command_pi('warm', record=record)
+        return True
+
+    @Slot(str, result='QVariantList')
+    def workspaceDrafts(self, path):
+        owner = ScopeKey.for_workspace(self, path, '').owner
+        rows = []
+        for runtime in ('builtin', 'external_pi'):
+            for scope in self._draft_cache.list_workspace(owner, runtime):
+                value = self._draft_cache.get(scope)
+                if not value or not (value.get('text') or value.get('attachments')):
+                    continue
+                title = value['text'].strip()[:40].splitlines()
+                rows.append(dict(id=scope.child, runtime=runtime,
+                                 title=title[0] if title else (value['attachments'] or [{}])[0].get('name', '…')))
+        return rows
+
+    @Slot(str, str, str, result=bool)
+    def openDraft(self, path, identifier, runtime):
+        if runtime == 'external_pi' and not self.desktopSettings['externalPiEnabled']:
+            return False
+        scope = ScopeKey.for_workspace(self, path, identifier, runtime)
+        if scope not in self._draft_cache.list_workspace(scope.owner, runtime):
+            return False
+        return self._open_workspace_slot(path, runtime, selected=scope)
 
     def _discard_inactive_conversation(self, record):
         # A running kernel can outlive its cached pane. Keep its session state
@@ -2808,7 +3072,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 return False
         except (OSError, ValueError, RuntimeError):
             return False
-        if not fresh and not self._view.id and self.store.data['activeProject'] == project_id and str(resolved) == self._view.workspace:
+        if (not fresh and not self._view.id and not self._view.external_pi
+                and (self._view.draft or self._view.attachments)
+                and self.store.data['activeProject'] == project_id and str(resolved) == self._view.workspace):
             if is_remote:
                 remote_projects.check_folder(self, project)
             return True
@@ -2899,7 +3165,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             from .remote_attachments import service as remote_attachments
             record = self._view
             remote_attachments(self).stage(record, lambda: record.attachments,
-                                           lambda: record is self._view and self.attachmentsChanged.emit())
+                                           lambda: self._attachment_upload_changed(record))
         self.attachmentsChanged.emit()
         return accepted
 
@@ -2930,7 +3196,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             item.update(kind="image", preview=QUrl.fromLocalFile(str(path)).toString())
             if encode_image:
                 item.update(data=self._image_data(image), mime="image/png")
-        return item
+        from .draft_attachments import capture_attachment_metadata
+        return capture_attachment_metadata(item)
 
     @staticmethod
     def _image_data(image):
@@ -3911,7 +4178,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return str(self.store.default_workspace)
 
     @Slot(str, bool, bool, result=str)
-    def selectLocalProjectDirectory(self, raw, create, recursive):
+    @Slot(str, bool, bool, str, result=str)
+    def selectLocalProjectDirectory(self, raw, create, recursive, runtime='builtin'):
         from stat import S_ISDIR
 
         if self._cowork.active or self._view.cowork:
@@ -3957,7 +4225,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 mode = path.stat().st_mode
             if not S_ISDIR(mode):
                 return 'not_directory'
-            return 'selected' if self.setWorkspace(str(path)) else 'changed'
+            return 'selected' if self.openWorkspaceConversation(str(path), runtime, recursive) else 'changed'
         except PermissionError:
             return 'permission'
         except NotADirectoryError:
@@ -3967,6 +4235,17 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str, result=bool)
     def setWorkspace(self, url):
+        return self.openWorkspaceConversation(url, 'builtin', False)
+
+    @Slot(str, str, bool, result=bool)
+    def openWorkspaceConversation(self, url, runtime, fresh):
+        if runtime not in ('external_pi', 'builtin'):
+            return False
+        if runtime == 'external_pi' and not self.store.data.get('desktop', {}).get('externalPiEnabled'):
+            self.toast.emit("请先在「设置 → 本地能力与环境」中开启外部 Pi 运行时（实验性）")
+            return False
+        if not url and runtime == 'external_pi':
+            return self._open_workspace_slot('', runtime, fresh)
         if self._cowork.active and not self._view.cowork:
             self._cowork.requestCreate('', url)
             return False
@@ -3978,10 +4257,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not path.is_absolute() or not path.is_dir():
             self.toast.emit('工作目录不存在')
             return False
-        self._use_project(str(path))
+        self._use_project(str(path), fresh=fresh, runtime=runtime)
         return True
 
-    def _use_project(self, path, *, fresh=False):
+    def _use_project(self, path, *, fresh=False, runtime='builtin'):
         # _ensure_project may register a new project or restore a removed one
         # before _activate can take its own snapshot.
         data = self.store.data
@@ -3989,11 +4268,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         project = self._ensure_project(path, reopen=True)
         existing = previous == (len(data['projects']), len(data['removedProjects']))
         self._collapsed_projects.discard(project["id"])
-        record = self._project_drafts.get(project["path"])
-        if fresh or record is None or record.messages or record.busy:
-            record = self._new_view(project["path"])
-            self._project_drafts[project["path"]] = record
-        self._activate(record, existing_project=existing)
+        self._open_workspace_slot(project["path"], runtime, fresh, existing)
         return project
 
     @staticmethod
@@ -4059,7 +4334,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return f"{base}-{uuid.uuid4().hex[:6]}"
 
     @Slot(str, str, result=bool)
-    def setRemoteWorkspace(self, environment, remote_path):
+    @Slot(str, str, bool, result=bool)
+    def setRemoteWorkspace(self, environment, remote_path, fresh=False):
         env = next((row for row in self._remote_environments.configured() if row['name'] == environment), None)
         if not env:
             self.toast.emit('远程环境不存在，请先添加')
@@ -4086,11 +4362,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.store.data['activeProject'] = project['id']
         self._collapsed_projects.discard(project['id'])
         self.store.save()
-        record = self._project_drafts.get(project['path'])
-        if record is None or record.messages or record.busy:
-            record = self._new_view(project['path'])
-            self._project_drafts[project['path']] = record
-        self._activate(record)
+        self._open_workspace_slot(project['path'], fresh=fresh)
         self.changed.emit()
         self._refresh_sidebar()
         return True
@@ -4633,22 +4905,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         elif not record.process and not record.busy:
             self._command_pi("warm", record=record)
 
-    @Slot()
+    @Slot(result=bool)
     def newExternalPiSession(self):
-        self.newExternalPiSessionIn(self._view.workspace or self.store.data.get("workspace", ""))
+        return self.newExternalPiSessionIn(self._view.workspace or self.store.data.get("workspace", ""))
 
-    @Slot(str)
+    @Slot(str, result=bool)
     def newExternalPiSessionIn(self, workspace):
-        if not self.store.data.get("desktop", {}).get("externalPiEnabled", False):
-            self.toast.emit("请先在「设置 → 本地能力与环境」中开启外部 Pi 运行时（实验性）")
-            return
-        record = self._new_view(workspace or None)
-        record.external_pi = True
-        record.provider = ""
-        record.model = ""
-        record.reasoning_effort = "off"
-        self._activate(record)
-        self._command_pi("warm", record=record)
+        return self.openWorkspaceConversation(workspace, 'external_pi', True)
 
     @Property("QVariantMap", notify=changed)
     def providerNames(self):
@@ -5080,6 +5343,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(str)
     def openSession(self, session_id):
+        if self._defer_composer_navigation(lambda: self.openSession(session_id)):
+            return
         pending_trace = getattr(self, '_active_open_trace', None)
         self._active_open_trace = None
         if session_id in self._session_files.pending or session_id in self._session_files.deleted:
@@ -5244,14 +5509,62 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def loadNativeIndex(self):
         self._session_files.load_native_index()
 
+    def _send_composer(self, text, **options):
+        from PySide6.QtCore import QThreadPool
+        from .chat_state import DraftSubmission
+        from .draft_attachments import prepare_attachments_for_send
+
+        record = self._view
+        if self._composing or getattr(record, '_image_submission', None):
+            return False
+        items = [dict(item) for item in record.attachments]
+        if not any(item.get('kind') == 'image' and item.get('localFile') and not item.get('data')
+                   for item in items) or self._remote_project_for_workspace(record.workspace):
+            return self._send(text, **options)
+        revision = self._save_draft(record)
+        self._draft_cache.flush()
+        request = DraftSubmission(self._draft_scope(record), revision, uuid.uuid4().hex,
+                                  tuple(item['id'] for item in items))
+        record._image_submission = request
+        context = (record, request, self._composer_generation, text, options)
+
+        def prepare():
+            _, pixels, error = prepare_attachments_for_send(items)
+            if not error:
+                images = iter(pixels)
+                for item in items:
+                    if item['kind'] == 'image' and (item.get('localFile') or item.get('data')):
+                        image = next(images)
+                        item.update(data=image['data'], mime=image['mimeType'])
+            if not self._closing:
+                self._draftImagesReady.emit(context, items, error)
+
+        QThreadPool.globalInstance().start(prepare)
+        return True
+
+    def _finish_image_submission(self, context, items, error):
+        record, request, generation, text, options = context
+        if record._image_submission != request:
+            return
+        record._image_submission = None
+        if (record is not self._view or self._closing or record.draft_deleted or self._composing
+                or self._composer_generation != generation or self._draft_scope(record) != request.scope
+                or self._draft_cache.get(request.scope).get('revision') != request.revision
+                or tuple(item['id'] for item in record.attachments) != request.attachment_ids):
+            return
+        if error:
+            self.toast.emit(error)
+            return
+        self._send(text, _attachments=items, **options)
+
     @Slot(str, result=bool)
     def send(self, text):
         delivery = self.runningInputDelivery
         if delivery == "sendNow":
-            return self._send(text, steering=True)
+            return self._send_composer(text, steering=True)
         if delivery == "afterTools":
-            return self._send(text, native_steer=True)
-        return self._send(text)
+            return self._send_composer(text, native_steer=True)
+        return self._send_composer(text)
 
     @Slot(str, result=bool)
     def steer(self, text):
@@ -5264,7 +5577,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.steerQueued(pending[0]["id"])
                 return True
             return False
-        return self._send(text, steering=True)
+        return self._send_composer(text, steering=True)
 
     @Slot(str)
     def editQueued(self, item_id):
@@ -6026,6 +6339,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._session_preview.cancel()
         self._recent_history.close()
         self.conversationViewsClosing.emit()
+        self._finish_drafts()
         self._chat_state.close()
         self._conversation_views.close()
         self._browser_control.finish()

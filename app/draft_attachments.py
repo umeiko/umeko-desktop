@@ -1,0 +1,237 @@
+"""Small, restart-safe attachment helpers used by composer drafts.
+
+The composer keeps only references in its draft store.  Image bytes are
+prepared immediately before a prompt is sent, so a restart never has to
+recreate a Qt object or read a large base64 value from the state database.
+"""
+
+from __future__ import annotations
+
+import base64
+import uuid
+from pathlib import Path
+
+
+MAX_ATTACHMENTS = 20
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_IMAGE_PIXELS = 40_000_000
+MAX_IMAGE_EDGE = 2560
+
+# These are the only fields that have a useful meaning after a restart.  In
+# particular, ``data`` and ``preview`` are deliberately excluded.
+PERSISTED_ATTACHMENT_FIELDS = frozenset({
+    "id", "kind", "path", "name", "url", "localFile", "localPath",
+    "source", "environment", "remotePath", "platform", "initialFolder", "host", "serverPath",
+    "databaseUsage", "databaseSource", "unavailable", "size", "mtimeNs",
+})
+
+
+def persistable_attachment(item):
+    """Return a bounded JSON-friendly attachment reference.
+
+    Invalid values are dropped instead of allowing a Qt object, bytes, or an
+    upload task to enter the draft database.
+    """
+    if not isinstance(item, dict):
+        return None
+    path = item.get("path") or item.get("url")
+    kind = item.get("kind")
+    if not isinstance(path, str) or not path or kind not in {"file", "folder", "image", "web", "terminal"}:
+        return None
+    if path.lower().startswith("data:") or not isinstance(item.get("id", ""), str):
+        return None
+    result = {}
+    for key in PERSISTED_ATTACHMENT_FIELDS:
+        value = item.get(key)
+        if value is None or isinstance(value, (dict, list, tuple, bytes, bytearray)):
+            continue
+        if isinstance(value, str) and not value.lower().startswith("data:"):
+            result[key] = value
+        elif key == "size" and type(value) is int and value >= 0:
+            result[key] = value
+        elif key in ("localFile", "databaseSource", "unavailable") and type(value) is bool:
+            result[key] = value
+    result.setdefault("path", path)
+    result.setdefault("kind", kind)
+    if "name" not in result:
+        result["name"] = Path(path).name or path
+    return result
+
+
+def persistable_attachments(items, *, limit=MAX_ATTACHMENTS):
+    """Serialize at most ``limit`` attachment references, preserving order."""
+    result = []
+    for item in items or ():
+        value = persistable_attachment(item)
+        if value is not None:
+            result.append(value)
+        if len(result) >= limit:
+            break
+    return result
+
+
+def capture_attachment_metadata(item):
+    """Attach a cheap size/mtime marker for a local reference.
+
+    The marker helps the sender detect a replaced file without reading it
+    during every editor update.  It is deliberately metadata only and never a
+    content digest.
+    """
+    result = dict(item) if isinstance(item, dict) else {}
+    path = result.get("path", "")
+    if result.get("localFile") and not _is_remote(result):
+        try:
+            stat = Path(path).stat()
+            result["size"] = int(stat.st_size)
+            result["mtimeNs"] = str(getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1_000_000_000)))
+        except (OSError, ValueError, TypeError):
+            result["unavailable"] = True
+    return result
+
+
+def _is_remote(item):
+    return item.get("source") == "remote" or bool(item.get("environment"))
+
+
+def restore_attachments(items, *, limit=MAX_ATTACHMENTS):
+    """Validate references loaded from disk.
+
+    Missing local files are pruned and reported to the caller.  Remote
+    references are retained while offline because their availability can only
+    be checked by the remote workspace service.
+    """
+    valid, missing = [], []
+    for raw in items or ():
+        item = persistable_attachment(raw)
+        if item is None:
+            continue
+        path = item.get("path", "")
+        if not item.get("id"):
+            item["id"] = uuid.uuid4().hex
+        if item.get("kind") == "terminal":
+            item.setdefault("initialFolder", "")
+        if item.get("kind") == "web":
+            valid.append(item)
+        elif _is_remote(item) or item.get("kind") == "terminal":
+            item["restoredReference"] = True
+            valid.append(item)
+        else:
+            try:
+                exists = Path(path).exists()
+            except (OSError, ValueError, TypeError):
+                exists = False
+            if exists:
+                if item.get("kind") == "image":
+                    item["localFile"] = True
+                valid.append(item)
+            else:
+                item["unavailable"] = True
+                missing.append(item)
+        if len(valid) >= limit:
+            break
+    return valid, missing
+
+
+def _local_image_bytes(path):
+    """Encode a local image using the same bounded PNG path as the composer."""
+    try:
+        if not path.is_file() or path.stat().st_size > MAX_IMAGE_BYTES:
+            return None
+        from PySide6.QtCore import QBuffer, QIODevice, Qt
+        from PySide6.QtGui import QImageReader
+
+        reader = QImageReader(str(path))
+        size = reader.size()
+        if size.isValid() and size.width() * size.height() > MAX_IMAGE_PIXELS:
+            return None
+        image = reader.read()
+        if image.isNull():
+            return None
+        if max(image.width(), image.height()) > MAX_IMAGE_EDGE:
+            image = image.scaled(MAX_IMAGE_EDGE, MAX_IMAGE_EDGE, Qt.KeepAspectRatio,
+                                 Qt.SmoothTransformation)
+        buffer = QBuffer()
+        if not buffer.open(QIODevice.WriteOnly) or not image.save(buffer, "PNG"):
+            return None
+        return base64.b64encode(bytes(buffer.data())).decode("ascii")
+    except (OSError, ValueError, RuntimeError, TypeError):
+        return None
+
+
+def prepare_attachments_for_send(items, *, image_paths_only=False):
+    """Prepare ephemeral prompt attachments and image payloads.
+
+    Returns ``(prepared_items, images, error)``.  ``prepared_items`` never
+    contains generated base64.  A local image that disappeared is an error so
+    sending cannot silently turn a user attachment into a different message.
+    Remote and path-only images are safely represented as file references.
+    """
+    prepared, images = [], []
+    for raw in items or ():
+        item = dict(raw) if isinstance(raw, dict) else None
+        if not item:
+            continue
+        if item.get("unavailable"):
+            return [], [], "附件已移动、删除或不可用，请重新选择后再发送。"
+        if item.get("localFile") and not _is_remote(item) and item.get("path"):
+            try:
+                stat = Path(item["path"]).stat()
+                expected_size = item.get("size")
+                expected_mtime = item.get("mtimeNs")
+                if (expected_size is not None and int(expected_size) != int(stat.st_size)) or (
+                        expected_mtime is not None and str(expected_mtime) != str(getattr(stat, "st_mtime_ns", 0))):
+                    return [], [], "附件文件已发生变化，请重新选择后再发送。"
+            except (OSError, ValueError, TypeError):
+                return [], [], "附件已移动、删除或不可用，请重新选择后再发送。"
+        if item.get("kind") != "image" or image_paths_only:
+            if item.get("kind") == "image" and image_paths_only:
+                item["kind"] = "file"
+            prepared.append(item)
+            continue
+        encoded = item.get("data")
+        mime = item.get("mime") or "image/png"
+        if not encoded:
+            path_text = item.get("path", "")
+            if _is_remote(item) or not bool(item.get("localFile", False)):
+                # The remote path is readable by the remote runtime.  It does
+                # not belong in the local image payload list.
+                item["kind"] = "file"
+                prepared.append(item)
+                continue
+            encoded = _local_image_bytes(Path(path_text))
+            if not encoded:
+                return [], [], "附件图片已移动、删除或无法读取，请重新选择。"
+            mime = "image/png"
+        images.append({"type": "image", "data": encoded, "mimeType": mime})
+        # The prompt still carries a path reference.  Keep the transient data
+        # out of the attachment object that may be persisted by the caller.
+        item.pop("data", None)
+        item.pop("mime", None)
+        prepared.append(item)
+    return prepared, images, ""
+
+
+def restored_reference_unavailable(controller, record, item):
+    if item.get("unavailable"):
+        return True
+    if not item.get("restoredReference"):
+        return False
+    if item.get("kind") == "terminal":
+        # Only a live terminal can grant a new reference after restart.
+        return True
+    remote = controller._remote_project_for_workspace(record.workspace)
+    return not (remote and remote["environment"] == item.get("environment")
+                and any(row["name"] == remote["environment"] and row["state"] == "connected"
+                        for row in controller.remoteEnvironments))
+
+
+def attachment_is_available(item):
+    """Cheap on-demand availability check used before a queued send."""
+    if not isinstance(item, dict):
+        return False
+    if item.get("kind") in {"web", "terminal"} or _is_remote(item):
+        return True
+    try:
+        return Path(item.get("path", "")).exists()
+    except (OSError, ValueError, TypeError):
+        return False

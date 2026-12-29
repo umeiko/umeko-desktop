@@ -1,0 +1,103 @@
+"""Exercise the real composer, including a late IME commit and cancellation."""
+import os
+from pathlib import Path
+import sys
+import tempfile
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
+                  UMEKO_PET_TEST_MUTE="1", PI_OFFLINE="1")
+
+import shiboken6
+from PySide6.QtCore import QCoreApplication, QObject
+from PySide6.QtGui import QInputMethodEvent
+from PySide6.QtQml import QQmlExpression, QQmlEngine
+from PySide6.QtTest import QSignalSpy, QTest
+from main import create_application
+
+
+def evaluate(item, source):
+    expression = QQmlExpression(QQmlEngine.contextForObject(item), item, source)
+    expression.evaluate()
+    assert not expression.hasError(), expression.error().toString()
+
+
+def exercise(window, controller):
+    window.setProperty("page", "chat")
+    QTest.qWait(100)
+    editor = window.findChild(QObject, "promptInput")
+    assert editor and editor.property("boundScopeKey")
+    editor.forceActiveFocus()
+    editor.setProperty("text", "甲🙂乙𠮷")
+    evaluate(editor, "cursorPosition = length")
+    source = controller._view
+    QCoreApplication.sendEvent(editor, QInputMethodEvent("zhong", []))
+    assert editor.property("inputMethodComposing")
+    controller.newSession()
+    assert controller._view is source and source.draft == "甲🙂乙𠮷"
+    commit = QInputMethodEvent()
+    commit.setCommitString("中")
+    QCoreApplication.sendEvent(editor, commit)
+    QTest.qWait(50)
+    target = controller._view
+    assert source.draft == "甲🙂乙𠮷中", repr(source.draft)
+    assert target is not source and editor.property("text") == ""
+    editor.setProperty("text", "B")
+    evaluate(editor, "cursorPosition = length")
+    QCoreApplication.sendEvent(editor, QInputMethodEvent("guo", []))
+    scope = source.draft_scope
+    assert controller.openDraft(source.workspace, scope.child, scope.runtime)
+    assert controller._view is target
+    QCoreApplication.sendEvent(editor, QInputMethodEvent())
+    QTest.qWait(50)
+    assert target.draft == "B" and controller._view is source
+    assert editor.property("text") == "甲🙂乙𠮷中"
+    evaluate(editor, "select(6, 1)")
+    controller.newSession()
+    assert controller.openDraft(source.workspace, scope.child, scope.runtime)
+    QTest.qWait(50)
+    assert (editor.property("cursorPosition"), editor.property("selectionStart"),
+            editor.property("selectionEnd")) == (1, 1, 6), controller.composerSnapshot()
+    editor.setProperty("text", "\n".join("line %d" % n for n in range(60)))
+    QTest.qWait(100)
+    evaluate(editor, "select(30, 0); scrollView.contentItem.contentY = 120")
+    QTest.qWait(50)
+    expected = controller.composerSnapshot()
+    assert expected["scrollY"] > 0, expected["scrollY"]
+    controller.newSession()
+    assert controller.openDraft(source.workspace, scope.child, scope.runtime)
+    QTest.qWait(100)
+    assert editor.property("selectionEnd") == 30
+    assert abs(controller.composerSnapshot()["scrollY"] - expected["scrollY"]) < 1
+    picker = window.findChild(QObject, "workspacePicker")
+    controller.store.data["desktop"]["externalPiEnabled"] = True
+    controller._external_pi_status.update(healthy=True)
+    controller.externalPiChanged.emit()
+    folder = controller.store.directory.parent / "project"
+    folder.mkdir()
+    with patch.object(controller, "_command_pi"):
+        changes = QSignalSpy(controller.viewChanged)
+        evaluate(picker, "newConversation = true; useExternalPi = true")
+        evaluate(picker, "chooseLocalUrl('" + folder.as_uri() + "')")
+        assert controller.activeExternalPi and changes.count() == 1
+        editor.setProperty("text", "external")
+        picker.findChild(QObject, "localPathInput").setProperty("text", str(folder))
+        evaluate(picker, "chooseTypedLocal(false)")
+        assert controller.activeExternalPi and changes.count() == 2
+        assert editor.property("text") == ""
+        assert controller.workspaceDrafts(str(folder))[0]["title"] == "external"
+    print("DRAFT_IME_SWITCH_OK")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+        "UMEKO_DATA_DIR": str(Path(folder) / "profile"),
+        "PI_CODING_AGENT_DIR": str(Path(folder) / "agent"),
+    }), patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
+        app, engine, controller = create_application()
+        try:
+            exercise(engine.rootObjects()[0], controller)
+        finally:
+            controller.close()
+            shiboken6.delete(engine)

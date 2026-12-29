@@ -640,6 +640,34 @@ class DesktopPlugins(QObject):
             self.b.toast.emit(str(error))
             return []
 
+    @Slot(str, result='QVariantMap')
+    def globalAgentDraft(self, identifier):
+        if (not self.enabled('global-agents') or not isinstance(identifier, str)
+                or not identifier or identifier not in self.global_agents.agents):
+            return {}
+        try:
+            return self.global_agents.draft_snapshot(identifier)
+        except (TypeError, ValueError, OSError):
+            return {}
+
+    @Slot(str, str, result=bool)
+    def saveGlobalAgentDraft(self, identifier, raw):
+        if (not self.enabled('global-agents') or not isinstance(identifier, str)
+                or not identifier or identifier not in self.global_agents.agents):
+            return False
+        try:
+            payload = json.loads(raw) if isinstance(raw, str) else {}
+            return bool(self.global_agents.save_draft(identifier, payload))
+        except (TypeError, ValueError, OSError):
+            return False
+
+    @Slot(result=bool)
+    def flushGlobalAgentDrafts(self):
+        try:
+            return bool(self.global_agents.flush_drafts())
+        except (TypeError, ValueError, OSError):
+            return False
+
     def _task_records_changed(self):
         if self._page == 'task-records':
             self.event.emit('tasks.changed', {})

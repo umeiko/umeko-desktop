@@ -2743,6 +2743,13 @@ ApplicationWindow {
                 id: composer; objectName: "composer"
                 visible: !backend.historyOnly
                 enabled: visible && !chatCover.visible
+                focusAllowed: window.active && window.page === "chat" && !window.searchVisible
+                    && !sidebarMenus.modalOpen && !workspacePicker.visible && !modelPopup.visible
+                    && !attachmentDialog.visible && !window.mediaOverlayActive
+                    && !window.localCapabilitiesVisible && !window.wallpaperDialogVisible
+                    && !webPane.sideInputFocused && !webPane.subagentInputFocused && !webPane.pluginInputFocused
+                    && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined
+                    && backend.desktopPlugins.hostServices.pendingApproval.id === undefined
                 onConfigureProvider: window.settings(0)
                 onSetupVoiceInput: window.openLocalCapabilities("speech-input")
                 x: chatWidth.composerLeft; anchors.bottom: parent.bottom
@@ -2769,7 +2776,8 @@ ApplicationWindow {
             ChatLoadingOverlay {
                 id: chatCover; anchors.fill: parent; z: 50; view: conversation
                 contentHeld: conversationHost.revealPending
-                onRevealed: if (window.page === "chat") composer.focusInput()
+                // The reveal is a lifecycle callback.  It must not steal focus
+                // from a popup, side pane, or another editor.
             }
             DesktopPluginMenu {
                 id: desktopPluginMenu

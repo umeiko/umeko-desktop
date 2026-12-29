@@ -22,6 +22,15 @@ FocusScope {
         ? (root.webLoadError || (webContent.status === Loader.Error ? I18n.t("网页组件加载失败，请检查内置网页视图设置。") : ""))
         : (root.uiLoadError || (content.status === Loader.Error ? I18n.t("插件页面加载失败，请检查 QML 文件") : "")))
 
+    function persistDrafts() {
+        if (!root.manager) return
+        if (root.page.id === "global-agents" && content.item
+                && typeof content.item.persistDraft === "function")
+            content.item.persistDraft()
+        else if (root.page.id === "global-agents")
+            root.manager.flushGlobalAgentDrafts()
+    }
+
     QtObject {
         id: themeTokens
         readonly property string base: Theme.base
@@ -85,6 +94,23 @@ FocusScope {
         }
         function globalAgentAttachments(urls) {
             return root.live ? root.manager.globalAgentAttachments(JSON.stringify(urls)) : []
+        }
+        function globalAgentDraft(identifier) {
+            if (!root.manager || !root.page.builtin || root.page.id !== "global-agents") return ({})
+            return root.manager.globalAgentDraft(String(identifier || ""))
+        }
+        function saveGlobalAgentDraft(identifier, value) {
+            if (!root.manager || !root.page.builtin || root.page.id !== "global-agents") return false
+            return root.manager.saveGlobalAgentDraft(String(identifier || ""), JSON.stringify(value || ({})))
+        }
+        function flushGlobalAgentDrafts() {
+            if (!root.manager || !root.page.builtin || root.page.id !== "global-agents") return false
+            return root.manager.flushGlobalAgentDrafts()
+        }
+        function setPaneComposing(token, composing) {
+            if (root.page.builtin && root.page.id === "global-agents" && token === "global_agent"
+                    && backend && typeof backend.setPaneComposing === "function")
+                backend.setPaneComposing(String(token || ""), !!composing)
         }
         function openSuperAgents() {
             return root.live && root.page.builtin && root.page.id === "im-bot" && root.manager.openPage("global-agents")

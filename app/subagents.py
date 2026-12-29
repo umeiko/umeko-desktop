@@ -317,11 +317,84 @@ class Subagents(QObject):
     @Property("QVariantMap", notify=contextChanged)
     def context(self):
         key = (self.owner.key, self.selected_id) if self.owner else None
+        snapshot = self._draft_snapshot(key)
         return {"loading": self.loading, "error": self.error, "truncated": self.truncated,
                 "pending": any(item["key"] == key for item in self._pending.values()),
                 "retry": self._retry,
-                "draft": self._drafts.get(key, ""),
-                "attachments": copy.deepcopy(self._attachments.get(key, []))}
+                "draft": snapshot.get("text", self._drafts.get(key, "")),
+                "attachments": copy.deepcopy(snapshot.get("attachments", self._attachments.get(key, []))),
+                "cursorPosition": snapshot.get("cursorPosition", -1),
+                "selectionStart": snapshot.get("selectionStart", -1),
+                "selectionEnd": snapshot.get("selectionEnd", -1),
+                "composerScrollY": snapshot.get("composerScrollY", 0.0),
+                "scopeKey": self._scope(key).encode() if self._scope(key) else ""}
+
+    def _scope(self, key=None):
+        """Return the persistent child-composer scope for a roster entry."""
+        if not key or not key[1]:
+            return None
+        owner = self.owner
+        if owner is None or owner.key != key[0]:
+            owner = getattr(getattr(self.controller, "_pool", None), "records", {}).get(key[0])
+        if owner is None or getattr(owner, "draft_deleted", False):
+            return None
+        factory = getattr(self.controller, "_draft_scope", None)
+        if factory is None:
+            return None
+        try:
+            return factory(owner, kind="subagent", child=key[1])
+        except (TypeError, ValueError):
+            return None
+
+    def _draft_snapshot(self, key=None):
+        scope = self._scope(key)
+        cache = getattr(self.controller, "_draft_cache", {})
+        if scope is None:
+            value = {}
+        else:
+            getter = getattr(cache, "get", None)
+            try:
+                value = getter(scope) if getter is not None else cache.get(scope, {})
+            except (TypeError, ValueError, OSError):
+                value = {}
+        if not isinstance(value, dict):
+            value = {}
+        if key is not None:
+            if self._drafts.get(key) is not None:
+                value = {**value, "text": self._drafts.get(key, "")}
+            if key in self._attachments:
+                value = {**value, "attachments": copy.deepcopy(self._attachments[key])}
+        return value
+
+    def _hydrate_draft(self, key):
+        if key in self._drafts and key in self._attachments:
+            return
+        value = self._draft_snapshot(key)
+        if not value:
+            return
+        if isinstance(value.get("text"), str):
+            self._drafts[key] = value["text"]
+        if isinstance(value.get("attachments"), list):
+            from .draft_attachments import restore_attachments
+            valid, missing = restore_attachments(value["attachments"])
+            self._attachments[key] = copy.deepcopy(valid + [dict(item, unavailable=True) for item in missing])
+            if missing:
+                self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
+
+    def _persist_draft(self, key, **fields):
+        scope = self._scope(key)
+        if scope is None:
+            return
+        updater = getattr(self.controller, "_draft_update", None)
+        if updater is None:
+            coordinator = getattr(self.controller, "_draft_cache", None)
+            updater = getattr(coordinator, "update", None)
+        if updater is None:
+            return
+        try:
+            updater(scope, **fields)
+        except (TypeError, ValueError, OSError):
+            return
 
     @Property("QVariantList", notify=queueChanged)
     def queuedMessages(self):
@@ -421,6 +494,9 @@ class Subagents(QObject):
 
     @Slot(str)
     def open(self, agent_id):
+        defer = getattr(self.controller, "_defer_composer_navigation", None)
+        if defer and defer(lambda: self.open(agent_id)):
+            return
         record = self.controller._view
         if self._closed or record.key == self._forgotten_view:
             return
@@ -430,6 +506,7 @@ class Subagents(QObject):
             return
         self.closeView()
         self.owner, self.selected_id = record, agent_id
+        self._hydrate_draft((record.key, agent_id))
         self.presentation.switch_to(record.key + "/" + agent_id, ScopeKey.session(record, "subagent", agent_id))
         self.model = self.presentation.model
         self.error, self.loading, self.truncated = "", True, False
@@ -452,6 +529,8 @@ class Subagents(QObject):
 
     @Slot()
     def closeView(self):
+        if self.owner and (cache := getattr(self.controller, "_draft_cache", None)):
+            cache.flush()
         if self.owner:
             voice = getattr(self.controller, "voiceInput", None)
             if voice is not None:
@@ -539,7 +618,29 @@ class Subagents(QObject):
     @Slot(str)
     def setDraft(self, text):
         if self.owner:
-            self._drafts[(self.owner.key, self.selected_id)] = text
+            key = (self.owner.key, self.selected_id)
+            self._drafts[key] = text
+            self._persist_draft(key, text=text)
+
+    @Slot('QVariantMap')
+    def setDraftSnapshot(self, snapshot):
+        if not self.owner or not self.selected_id or not isinstance(snapshot, dict):
+            return
+        key = (self.owner.key, self.selected_id)
+        scope_key = snapshot.get("scopeKey")
+        expected_scope = self._scope(key)
+        if scope_key and (expected_scope is None or scope_key != expected_scope.encode()):
+            return
+        text = snapshot.get("text", self._drafts.get(key, ""))
+        attachments = snapshot.get("attachments", self._attachments.get(key, []))
+        if isinstance(text, str):
+            self._drafts[key] = text
+        if isinstance(attachments, list):
+            self._attachments[key] = copy.deepcopy(attachments)
+        self._persist_draft(key, **{name: snapshot[name] for name in
+                                    ("text", "attachments", "cursorPosition", "selectionStart",
+                                     "selectionEnd", "composerScrollY") if name in snapshot})
+        self.contextChanged.emit()
 
     @Slot(str, result=bool)
     def addAttachments(self, raw):
@@ -565,7 +666,12 @@ class Subagents(QObject):
             self.controller.toast.emit("无法读取附件")
         if accepted:
             from .remote_attachments import service as remote_attachments
-            remote_attachments(self.controller).stage(self.owner, lambda: self._attachments.get(key, []), self.contextChanged.emit)
+            def uploaded():
+                self._persist_draft(key, attachments=self._attachments.get(key, []))
+                self.contextChanged.emit()
+
+            remote_attachments(self.controller).stage(self.owner, lambda: self._attachments.get(key, []), uploaded)
+            self._persist_draft(key, attachments=copy.deepcopy(items))
         self.contextChanged.emit()
         return accepted
 
@@ -574,6 +680,7 @@ class Subagents(QObject):
         if not self.owner: return
         key = (self.owner.key, self.selected_id)
         self._attachments[key] = [item for item in self._attachments.get(key, []) if item["id"] != identifier]
+        self._persist_draft(key, attachments=copy.deepcopy(self._attachments[key]))
         self.contextChanged.emit()
 
     @Slot(str, result=bool)
@@ -599,6 +706,10 @@ class Subagents(QObject):
         attachments = self._attachments.get(key, [])
         if not self.owner or self.loading or (not text and not attachments) or self.context["pending"]:
             return False
+        from .draft_attachments import restored_reference_unavailable
+        if any(restored_reference_unavailable(self.controller, self.owner, item) for item in attachments):
+            self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
+            return False
         if any(item.get("uploading") for item in attachments):
             self.controller.toast.emit("附件正在上传到服务器，上传完成后再发送")
             return False
@@ -612,6 +723,10 @@ class Subagents(QObject):
         request = uuid.uuid4().hex
         self._pending[request] = {"key": key, "text": text, "attachmentIds": {item["id"] for item in attachments}, "time": time.monotonic()}
         self._drafts[(self.owner.key, self.selected_id)] = text
+        self._persist_draft(key, text=text)
+        self._pending[request]["revision"] = self._draft_snapshot(key).get("revision")
+        if cache := getattr(self.controller, "_draft_cache", None):
+            cache.flush()
         if not self._command(self.owner, {"action": "send", "id": self.selected_id, "text": prompt,
                 "mode": "interrupt" if interrupt else "steering" if steering else "followUp", "messageId": request, "requestId": request}):
             self._pending.pop(request)
@@ -644,9 +759,15 @@ class Subagents(QObject):
                 if event.get("action") == "watch" and record is self.owner:
                     self.loading, self.error = False, event.get("message") or "无法加载子代理"
             elif pending and not pending.get("returned"):
-                if self._drafts.get(pending["key"], "") == pending["text"]:
+                current = self._draft_snapshot(pending["key"])
+                if (self._drafts.get(pending["key"], "") == pending["text"]
+                        and current.get("revision") == pending.get("revision")):
                     self._drafts[pending["key"]] = ""
                 self._attachments[pending["key"]] = [item for item in self._attachments.get(pending["key"], []) if item["id"] not in pending["attachmentIds"]]
+                self._persist_draft(pending["key"], text=self._drafts.get(pending["key"], ""),
+                                    attachments=copy.deepcopy(self._attachments.get(pending["key"], [])))
+                if cache := getattr(self.controller, "_draft_cache", None):
+                    cache.flush()
                 if self.owner and pending["key"] == (self.owner.key, self.selected_id):
                     self.messageSent.emit(self.selected_id)
             self.contextChanged.emit()
@@ -695,6 +816,7 @@ class Subagents(QObject):
                 if not any(existing["path"] == file["path"] for existing in attachments):
                     attachments.append({**file, "id": uuid.uuid4().hex})
         self._drafts[key] = "\n\n".join(part for part in [self._drafts.get(key, ""), *texts] if part)
+        self._persist_draft(key, text=self._drafts[key], attachments=attachments)
         self.contextChanged.emit()
         if self.owner is record and self.selected_id == identifier: self.draftRestored.emit(identifier)
 
