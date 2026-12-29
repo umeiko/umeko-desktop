@@ -22,6 +22,7 @@ class PiOutput:
         self.exit_code = None
         self.read_failed = False
         self.notifies = False
+        self.may_have_more = False
         self._wake_tail = b""
 
     def wake_received(self, data):
@@ -34,17 +35,22 @@ class PiOutput:
         return self.notifies
 
     def _read(self):
+        self.may_have_more = False
         # Observe the successor before reading. Otherwise the writer could
         # append to this segment between our EOF and the successor check.
         while True:
             current = self.path / str(self.segment)
             sealed = (self.path / str(self.segment + 1)).is_file()
             try:
-                if current.stat().st_size > self.offset:
+                size = current.stat().st_size
+                if size > self.offset:
                     with current.open("rb") as source:
                         source.seek(self.offset)
                         data = source.read(READ_BYTES)
                     self.offset += len(data)
+                    # A full read can end exactly at a newline, with no
+                    # partial line or queued event to signal the backlog.
+                    self.may_have_more = sealed or len(data) == READ_BYTES or self.offset < size
                     return data
             except FileNotFoundError:
                 return b""

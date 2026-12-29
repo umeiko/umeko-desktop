@@ -63,6 +63,22 @@ class PiSpoolTests(unittest.TestCase):
         self.assertEqual(self.received[-1]['type'], 'exit')
         self.assertFalse(output.path.exists())
 
+    def test_full_read_ending_on_newline_keeps_fast_timer_for_next_event(self):
+        output = self.setup_output()
+        output.notifies = True
+        template = b'{"type":"delta","text":"%s"}\n'
+        first = template % (b'x' * (524288 - len(template % b'')))
+        second = b'{"type":"next","text":"pending!"}\n'
+        self.assertEqual((len(first), len(second)), (524288, 34))
+        (output.path/'0').write_bytes(first + second)
+        self.pool._spool_timer.start(0)
+        self.pool._pump_spools()
+        self.assertEqual(len(self.received), 1)
+        self.assertLessEqual(self.pool._spool_timer.interval(), 25)
+        self.wait_for_event('next')
+        self.assertEqual(self.received[1]['text'], 'pending!')
+        self.assertEqual(self.pool._spool_timer.interval(), 250)
+
     def test_retiring_worker_does_not_remove_replacement_spool(self):
         old_output = self.setup_output()
         old_process = self.record.process

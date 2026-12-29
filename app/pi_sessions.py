@@ -654,7 +654,8 @@ class PiSessionPool(QObject):
             # Old runtimes never signal. Preserve their polling cadence and
             # always drain backlog, partial lines and exit tails promptly.
             active = time.monotonic() >= deadline or any(
-                not out.notifies or out.pending or out.partial or out.exit_code is not None or out.record.busy
+                not out.notifies or out.pending or out.partial or out.may_have_more
+                or out.exit_code is not None or out.record.busy
                 for out in self._spools.values())
             interval = 25 if active else 250
             if self._spool_timer.interval() != interval:
