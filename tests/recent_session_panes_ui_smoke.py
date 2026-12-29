@@ -178,6 +178,10 @@ def check_lifecycle():
 
 
 def exercise():
+    assert c.blankConversation()
+    assert not host.property("revealPending")
+    assert not window.findChild(QObject, "chatLoadingOverlay").isVisible()
+    assert window.findChild(QObject, "composer").isEnabled()
     c._sessions = [seed(name) for name in "abcd"]
     c.chatChanged.emit()
     panes = {}

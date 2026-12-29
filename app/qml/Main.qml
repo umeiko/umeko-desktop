@@ -2513,7 +2513,8 @@ ApplicationWindow {
                     // The initial editor needs live layout and selection before
                     // its first message. Later drafts wait for content so they
                     // never displace a retained conversation.
-                    if (!startup && backend.blankConversation()) {
+                    const blank = backend.blankConversation()
+                    if (!startup && blank) {
                         release()
                         if (currentPane) park(currentPane)
                         currentPane = null
@@ -2561,9 +2562,10 @@ ApplicationWindow {
                     pane.concealed = true
                     pane.current = true
                     pane.view.restoring = true
-                    // A cached pane already has its controls and viewport; activate
-                    // immediately to avoid multi-frame FrameAnimation stalls in basic loop.
-                    if (wasCached) {
+                    // A cached pane already has its viewport. The initial blank
+                    // pane has no rows to position, so waiting a frame would
+                    // unnecessarily block the welcome screen and first input.
+                    if (wasCached || blank) {
                         pendingKey = ""
                         pendingGeneration = -1
                         activate(key, pane.renderGeneration)
