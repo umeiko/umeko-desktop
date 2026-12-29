@@ -592,6 +592,8 @@ class Subagents(QObject):
         for cache in (self._drafts, self._attachments, self._queues):
             for key in list(cache):
                 if key[0] in keys: cache.pop(key)
+        from .remote_attachments import cancel_removed
+        cancel_removed(self.controller)
         for key in keys:
             self._projection_cache.pop(key, None)
             self._deferred.pop(key, None)
@@ -650,11 +652,13 @@ class Subagents(QObject):
         if scope_key and (expected_scope is None or scope_key != expected_scope.encode()):
             return
         text = snapshot.get("text", self._drafts.get(key, ""))
-        attachments = snapshot.get("attachments", self._attachments.get(key, []))
+        attachments = snapshot.get("attachments")
         if isinstance(text, str):
             self._drafts[key] = text
         if isinstance(attachments, list):
             self._attachments[key] = copy.deepcopy(attachments)
+            from .remote_attachments import cancel_removed
+            cancel_removed(self.controller)
         self._persist_draft(key, **{name: snapshot[name] for name in
                                     ("text", "attachments", "cursorPosition", "selectionStart",
                                      "selectionEnd", "composerScrollY") if name in snapshot})
@@ -695,6 +699,8 @@ class Subagents(QObject):
         if not self.owner: return
         key = (self.owner.key, self.selected_id)
         self._attachments[key] = [item for item in self._attachments.get(key, []) if item["id"] != identifier]
+        from .remote_attachments import cancel_removed
+        cancel_removed(self.controller)
         self._persist_draft(key, attachments=copy.deepcopy(self._attachments[key]))
         self.contextChanged.emit()
 
@@ -724,7 +730,10 @@ class Subagents(QObject):
             return False
         from .draft_attachments import remote_dispatch_ready, restored_reference_unavailable, unavailable_attachment_message
         from .remote_attachments import fingerprints_ready
-        if not fingerprints_ready(self.controller, attachments) or not self.owner or (self.owner.key, self.selected_id) != key:
+        owner = self.owner
+        if (not fingerprints_ready(self.controller, attachments, current=lambda: self._attachments.get(key, []),
+                                   scope=lambda: self._scope(key))
+                or self.owner is not owner or (owner.key, self.selected_id) != key):
             return False
         if any(restored_reference_unavailable(self.controller, self.owner, item) for item in attachments):
             self.controller.toast.emit(unavailable_attachment_message(attachments))

@@ -218,6 +218,7 @@ def restore_attachments(items, *, limit=MAX_ATTACHMENTS):
                 exists = False
             if exists:
                 item["localFile"] = True
+                item["restoredLocal"] = True
                 valid.append(item)
             else:
                 item["unavailable"] = True
@@ -253,12 +254,15 @@ def _local_image_bytes(path):
         return None
 
 
+UNVERIFIED_TEXT = "无法验证原附件，请重新选择文件后再发送。"
 FILE_CHANGED_TEXT = "附件文件已发生变化，请重新选择后再发送。"
 
 
 def unavailable_attachment_message(items):
     if any(isinstance(item, dict) and item.get("uploadError") == FILE_CHANGED_TEXT for item in items):
         return FILE_CHANGED_TEXT
+    if any(isinstance(item, dict) and item.get("uploadError") == UNVERIFIED_TEXT for item in items):
+        return UNVERIFIED_TEXT
     return "草稿附件不可用，请移除或重新添加"
 
 

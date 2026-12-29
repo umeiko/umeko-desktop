@@ -212,6 +212,118 @@ class DraftRuntimeControllerTests(unittest.TestCase):
         message = "a" * 524287 + "甲"
         self.assertEqual(self._recover_queue(message, 0, 1), {("1",): message[:-1], (): "甲"})
 
+    def test_main_send_checks_live_draft_after_wait(self):
+        import json
+        from PySide6.QtCore import QTimer, QUrl
+
+        c = self._workspace()
+        path = Path(self.directory) / "large.bin"
+        with path.open("wb") as handle:
+            handle.truncate(20 * 1024 * 1024)
+        urls = json.dumps([QUrl.fromLocalFile(str(path)).toString()])
+        with patch.object(c, "_send", return_value=True) as send:
+            self.assertTrue(c.addAttachments(urls))
+            identifier = c._view.attachments[0]["id"]
+            QTimer.singleShot(0, lambda: c.removeAttachment(identifier))
+            self.assertFalse(c._send_composer("keep"))
+            send.assert_not_called()
+            self.assertTrue(c.addAttachments(urls))
+            QTimer.singleShot(0, lambda: c._draft_cache.update(c._draft_scope(c._view), text="edited"))
+            self.assertFalse(c._send_composer("keep"))
+            send.assert_not_called()
+            c.removeAttachment(c._view.attachments[0]["id"])
+            self.assertTrue(c.addAttachments(urls))
+            self.assertTrue(c._send_composer("keep"))
+            send.assert_called_once()
+
+    def test_remove_large_batches_before_close(self):
+        import json
+        import threading
+        import time
+        from PySide6.QtCore import QUrl
+
+        c = self._workspace()
+        urls = []
+        for i in range(20):
+            path = Path(self.directory) / f"{i}.bin"
+            with path.open("wb") as handle:
+                handle.truncate(20 * 1024 * 1024)
+            urls.append(QUrl.fromLocalFile(str(path)).toString())
+        before = set(threading.enumerate())
+        for _ in range(3):
+            self.assertTrue(c.addAttachments(json.dumps(urls)))
+            self.assertEqual(len(c._view.attachments), 20)
+            for item in list(c._view.attachments):
+                c.removeAttachment(item["id"])
+            self.assertFalse(c._remote_attachment_service._local)
+        start = time.perf_counter()
+        c.close()
+        elapsed = time.perf_counter() - start
+        print(f"Attachment batch shutdown: {elapsed * 1000:.2f} ms")
+        self.assertLess(elapsed, 0.1)
+        self.assertFalse([t for t in set(threading.enumerate()) - before if t.name.startswith("attachment")])
+
+    def test_restart_during_remote_upload(self):
+        from app.remote_attachments import service
+        from PySide6.QtCore import QUrl
+        import json
+
+        for finished, changed in ((False, True), (True, True), (True, False)):
+            with self.subTest(finished=finished, changed=changed):
+                c = self._workspace()
+                path = Path(self.directory) / "file.bin"
+                path.write_bytes(b"original")
+                stamp = path.stat().st_mtime_ns
+                remote = dict(environment="server", platform="linux", remotePath="/srv")
+                from contextlib import nullcontext
+                def interrupted(path, version, size, cancel_event):
+                    cancel_event.wait(2)
+
+                pending = nullcontext() if finished else patch("app.remote_attachments._fingerprint", interrupted)
+                with pending, patch.object(c, "_remote_project_for_workspace", return_value=remote), patch.object(
+                        service(c)._requests, "submit", return_value="pending"):
+                    self.assertTrue(c.addAttachments(json.dumps([QUrl.fromLocalFile(str(path)).toString()])))
+                    item, = c._view.attachments
+                    if finished:
+                        from PySide6.QtCore import QEventLoop, QTimer
+                        loop = QEventLoop()
+                        c.attachmentsChanged.connect(loop.quit)
+                        QTimer.singleShot(2000, loop, loop.quit)
+                        loop.exec()
+                        self.assertTrue(item.get("sha256"))
+                    self.assertTrue(item["uploading"])
+                    saved, = c._draft_cache.get(c._draft_scope(c._view))["attachments"]
+                    self.assertEqual(bool(saved.get("sha256")), finished)
+                    c.close()
+                if changed:
+                    path.write_bytes(b"modified")
+                    os.utime(path, ns=(stamp, stamp))
+                reopened = self._controller(self.directory)
+                self.addCleanup(lambda c=reopened: None if c._closing else c.close())
+                self.assertTrue(reopened.openWorkspaceConversation(self.directory, "builtin", False))
+                record = reopened._view
+                restored, = record.attachments
+                self.assertEqual(restored.get("sha256"), saved.get("sha256"))
+                uploads = service(reopened)
+                with patch.object(reopened, "_remote_project_for_workspace", return_value=remote), patch.object(
+                        uploads._requests, "submit", return_value="retry") as submit, patch.object(
+                        uploads, "_target", return_value="/srv/file"), patch.object(
+                        uploads, "_service_call", return_value={"ok": True}) as transfer:
+                    uploads.restore(record, lambda: record.attachments, lambda: None)
+                    if finished:
+                        kind, key, worker = submit.call_args.args
+                        uploads._finished(kind, "retry", key, worker())
+                    else:
+                        submit.assert_not_called()
+                    if changed:
+                        transfer.assert_not_called()
+                        self.assertTrue(restored["unavailable"])
+                        self.assertIn("重新选择", restored["uploadError"])
+                    else:
+                        self.assertEqual(transfer.call_args.kwargs["verifiedData"], b"original")
+                        self.assertEqual(restored["source"], "remote")
+                reopened.close()
+
     def test_same_size_replacement_blocks_main_dispatch(self):
         from app.remote_attachments import service, FILE_CHANGED_TEXT
         c = self._workspace()

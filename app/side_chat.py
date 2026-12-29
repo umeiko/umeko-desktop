@@ -428,6 +428,8 @@ class SideChat(QObject):
             state.draft = snapshot["text"]
         if isinstance(snapshot.get("attachments"), list):
             state.attachments = list(snapshot["attachments"])
+            from .remote_attachments import cancel_removed
+            cancel_removed(self.controller)
         for name in ("cursorPosition", "selectionStart", "selectionEnd", "composerScrollY"):
             if name in snapshot:
                 setattr(state, name, snapshot[name])
@@ -478,6 +480,8 @@ class SideChat(QObject):
         record = self.controller._view
         state = self._state(record)
         state.attachments = [item for item in state.attachments if item["id"] != identifier]
+        from .remote_attachments import cancel_removed
+        cancel_removed(self.controller)
         self._persist_draft(record, attachments=list(state.attachments))
         self.changed.emit()
 
@@ -545,7 +549,8 @@ class SideChat(QObject):
         # draft opened before the remote workspace connection was available.
         from .draft_attachments import remote_dispatch_ready, restored_reference_unavailable, unavailable_attachment_message
         from .remote_attachments import fingerprints_ready
-        if not fingerprints_ready(self.controller, attachments) or self.controller._view is not record:
+        if not fingerprints_ready(self.controller, attachments, current=lambda: self._state(record).attachments,
+                                  scope=lambda: self._scope(record)) or self.controller._view is not record:
             return False
         if any(restored_reference_unavailable(self.controller, record, item) for item in attachments):
             self.controller.toast.emit(unavailable_attachment_message(attachments))
@@ -688,6 +693,10 @@ class SideChat(QObject):
         """Session deletion: cancel running questions and delete their files."""
         for record in records:
             state = self.states.pop(record.key, None)
+            if state:
+                state.attachments = []
+                from .remote_attachments import cancel_removed
+                cancel_removed(self.controller)
             if state and record.process:
                 ids = [item["id"] for item in state.items if item.get("state") in ACTIVE]
                 if ids:

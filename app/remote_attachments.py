@@ -18,13 +18,15 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
+import threading
+import time
 import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QEventLoop, Signal, Qt
 
 from . import remote_paths
-from .draft_attachments import FILE_CHANGED_TEXT, capture_attachment_metadata, local_file_changed
+from .draft_attachments import FILE_CHANGED_TEXT, UNVERIFIED_TEXT, capture_attachment_metadata, local_file_changed
 from .remote_requests import RemoteRequests
 
 # The model's remote ``read`` tool fetches a whole file with one fs/readFile
@@ -73,14 +75,16 @@ def _file_version(handle):
     return stat.st_dev, stat.st_ino, info[3]
 
 
-def _fingerprint(path, version, size):
+def _fingerprint(path, version, size, cancel_event):
     with open(path, 'rb') as handle:
         if _file_version(handle) != version:
             return None
         digest = hashlib.sha256()
         remaining = size
         while remaining:
-            block = handle.read(min(256 * 1024, remaining))
+            if cancel_event.is_set():
+                return None
+            block = handle.read(min(64 * 1024, remaining))
             if not block:
                 return None
             digest.update(block)
@@ -90,9 +94,30 @@ def _fingerprint(path, version, size):
     return None
 
 
-def fingerprints_ready(controller, items):
+def cancel_removed(controller):
     service = getattr(controller, '_remote_attachment_service', None)
-    return service is None or service.wait_for_local(items)
+    if service is not None:
+        service.cancel_removed()
+
+
+def fingerprints_ready(controller, items, *, current=None, scope=None):
+    service = getattr(controller, '_remote_attachment_service', None)
+    if service is None:
+        return True
+    pending = [item for item in items if id(item) in service._local and not item.get('uploading')]
+    if not pending or current is None:
+        return service.wait_for_local(items)
+    owner = scope()
+    cache = getattr(controller, '_draft_cache', None)
+    revision = (cache.get(owner) or {}).get('revision') if cache and owner else None
+    identity = [(id(item), item.get('id')) for item in items]
+    if not service.wait_for_local(items) or scope() != owner:
+        return False
+    live = current()
+    if identity != [(id(item), item.get('id')) for item in live]:
+        return False
+    # Each completed fingerprint publishes one metadata-only draft revision.
+    return revision is None or (cache.get(owner) or {}).get('revision') == revision + len(pending)
 
 
 class RemoteAttachments(QObject):
@@ -105,15 +130,30 @@ class RemoteAttachments(QObject):
         self._requests = RemoteRequests(self)
         self._requests.finished.connect(self._finished)
         self._uploads: dict[str, tuple] = {}
-        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='attachment')
+        workers = self._workers = set()
+        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='attachment',
+                                        initializer=lambda: workers.add(threading.current_thread()))
         self._local = {}
         self.fingerprinted.connect(self._finish_local, Qt.QueuedConnection)
 
-    def _start_fingerprint(self, item):
+    def _start_fingerprint(self, item, holder, notify):
         path = item['path']
         with open(path, 'rb', buffering=0) as handle:
             version = _file_version(handle)
-        return self._pool.submit(_fingerprint, path, version, item['size'])
+        cancel = threading.Event()
+        future = self._pool.submit(_fingerprint, path, version, item['size'], cancel)
+        self._local[id(item)] = item, holder, notify, future, cancel
+        future.add_done_callback(lambda done: self.fingerprinted.emit((id(item), done))
+                                 if not cancel.is_set() else None)
+        return future
+
+    def cancel_removed(self):
+        for key, (item, holder, _, future, cancel) in list(self._local.items()):
+            if not any(entry is item for entry in holder()):
+                del self._local[key]
+                cancel.set()
+                future.cancel()
+                self.localFinished.emit()
 
     def stage_local(self, items, holder, notify):
         for item in items:
@@ -126,25 +166,27 @@ class RemoteAttachments(QObject):
             if item.get('size', UPLOAD_LIMIT_BYTES + 1) > UPLOAD_LIMIT_BYTES:
                 continue
             try:
-                future = self._start_fingerprint(item)
+                self._start_fingerprint(item, holder, notify)
             except OSError:
                 item['unavailable'] = True
                 continue
-            self._local[id(item)] = item, holder, notify, future
-            future.add_done_callback(lambda _, key=id(item): self.fingerprinted.emit(key))
 
-    def _finish_local(self, key):
-        job = self._local.pop(key, None)
-        if job is None:
+    def _finish_local(self, result):
+        key, future = result
+        job = self._local.get(key)
+        if job is None or job[3] is not future:
             return
+        del self._local[key]
         self.localFinished.emit()
-        item, holder, notify, future = job
+        item, holder, notify, _, _ = job
         if not any(entry is item for entry in holder()):
             return
         try:
             digest = future.result()
         except OSError:
             digest = None
+        if not digest and item.get('uploading'):
+            return  # The upload callback reports the failure.
         if digest:
             item['sha256'] = digest
         else:
@@ -154,7 +196,7 @@ class RemoteAttachments(QObject):
     def wait_for_local(self, items):
         # Preserve synchronous send results for all composers while still
         # servicing paint and timer events during an early Send.
-        keys = [id(item) for item in items]
+        keys = [id(item) for item in items if not item.get('uploading')]
         if not any(key in self._local for key in keys):
             return True
         loop = QEventLoop()
@@ -167,7 +209,7 @@ class RemoteAttachments(QObject):
                     return False
         finally:
             self.localFinished.disconnect(loop.quit)
-        return keys == [id(item) for item in items] and not any(item.get('unavailable') for item in items)
+        return keys == [id(item) for item in items if not item.get('uploading')] and not any(item.get('unavailable') for item in items)
 
     # ----- helpers -----------------------------------------------------------
     def remote_for(self, workspace):
@@ -251,10 +293,15 @@ class RemoteAttachments(QObject):
                 changed = True
                 continue
             fingerprint = None
-            if 'sha256' not in item:
+            if (restoring or item.get('restoredLocal')) and not item.get('sha256'):
+                item.update(uploadError=UNVERIFIED_TEXT, retryable=False, unavailable=True)
+                self.b.toast.emit(UNVERIFIED_TEXT)
+                changed = True
+                continue
+            if not item.get('sha256'):
                 item.update(capture_attachment_metadata(item))
                 try:
-                    fingerprint = self._start_fingerprint(item)
+                    fingerprint = self._start_fingerprint(item, holder, notify)
                 except (OSError, KeyError):
                     reject(item, '无法读取附件')
                     changed = True
@@ -415,9 +462,18 @@ class RemoteAttachments(QObject):
 
     def close(self):
         self._requests.close()
-        self._pool.shutdown(wait=True)
-        for key in list(self._local):
-            self._finish_local(key)
+        for key, (_, _, _, future, cancel) in list(self._local.items()):
+            if future.done():
+                self._finish_local((key, future))
+            else:
+                cancel.set()
+                future.cancel()
+        self._local.clear()
+        self.localFinished.emit()
+        self._pool.shutdown(wait=False, cancel_futures=True)
+        deadline = time.monotonic() + 0.04
+        for worker in tuple(self._workers):
+            worker.join(max(0, deadline - time.monotonic()))
 
 
 def stage_pane_attachments(pane, record, key, holder, emit):

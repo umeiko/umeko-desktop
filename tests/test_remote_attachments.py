@@ -188,6 +188,13 @@ class _PaneController(FakeController):
         return None
 
 
+def verified_metadata(path):
+    import hashlib
+    stat = path.stat()
+    return dict(size=stat.st_size, mtimeNs=str(stat.st_mtime_ns),
+                sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+
+
 class LocalFileUploadTests(Base):
     def test_remote_dispatch_requires_matching_environment_and_path_type(self):
         from app.draft_attachments import remote_dispatch_ready
@@ -271,7 +278,7 @@ class LocalFileUploadTests(Base):
             with self.subTest(subagent=subagent):
                 scope = ScopeKey('subagent', 'key-1', 'child') if subagent else ScopeKey('side', 'key-1')
                 ref = dict(id='file', name=local.name, path=str(local), kind='file',
-                           localFile=True, source='local')
+                           localFile=True, source='local', **verified_metadata(local))
                 controller = _PaneController(self.folder, LINUX, {})
                 controller._draft_scope = lambda record, kind='session', child='': ScopeKey(kind, record.key, child or '')
                 repository = ChatStateRepository(self.folder)
@@ -331,7 +338,7 @@ class LocalFileUploadTests(Base):
         record.attachments.append({'id': 'restored', 'name': local.name,
                                    'path': str(local), 'localPath': str(local),
                                    'kind': 'file', 'localFile': True,
-                                   'source': 'local'})
+                                   'source': 'local', **verified_metadata(local)})
         controller._remote_service.gate.clear()
         service = remote_attachments.service(controller)
         self.assertTrue(service.restore(record, lambda: record.attachments, lambda: None))
@@ -348,7 +355,7 @@ class LocalFileUploadTests(Base):
         values = {scope: {'text': 'side draft', 'attachments': [
             {'id': 'side-file', 'name': local.name, 'path': str(local),
              'localPath': str(local), 'kind': 'file', 'localFile': True,
-             'source': 'local'}]}}
+             'source': 'local', **verified_metadata(local)}]}}
         controller = _PaneController(self.folder, LINUX, values)
         controller._remote_service.gate.clear()
         pane = SideChat(controller)
@@ -374,7 +381,7 @@ class LocalFileUploadTests(Base):
         values = {scope: {'text': 'child draft', 'attachments': [
             {'id': 'child-file', 'name': local.name, 'path': str(local),
              'localPath': str(local), 'kind': 'file', 'localFile': True,
-             'source': 'local'}]}}
+             'source': 'local', **verified_metadata(local)}]}}
         controller = _PaneController(self.folder, LINUX, values)
         controller._remote_service.gate.clear()
         pane = Subagents(controller)
@@ -395,6 +402,32 @@ class LocalFileUploadTests(Base):
         self.assertIn('/home/umeko-dev/.local/share/umeko/attachments/', sent['text'])
         self.assertNotIn(str(local), sent['text'])
 
+    def test_remove_during_local_send(self):
+        from PySide6.QtCore import QTimer
+        from app.side_chat import SideChat
+        from app.subagents import Subagents
+
+        for child in (False, True):
+            with self.subTest(child=child):
+                controller = _PaneController(self.folder, None, {})
+                record = controller._view
+                service = remote_attachments.service(controller)
+                self.addCleanup(service.close)
+                local = self.local_file('large.bin', b'x' * remote_attachments.UPLOAD_LIMIT_BYTES)
+                controller._file_attachment = Mock(return_value=dict(
+                    id='file', kind='file', path=str(local), name=local.name, localFile=True))
+                if child:
+                    pane = Subagents(controller)
+                    self.addCleanup(pane.close)
+                    pane.owner, pane.selected_id = record, 'child'
+                else:
+                    pane = SideChat(controller)
+                self.assertTrue(pane.addAttachments('["file"]'))
+                QTimer.singleShot(0, lambda: pane.removeAttachment('file'))
+                self.assertFalse(pane._send('keep') if child else pane._ask(record, 'keep', send_attachments=True))
+                self.assertFalse(pane._attachments[(record.key, 'child')] if child else pane._state(record).attachments)
+                controller._write_pi.assert_not_called()
+
     def test_same_size_replacement_blocks_pane_dispatch(self):
         from app.side_chat import SideChat
         from app.subagents import Subagents
@@ -404,7 +437,7 @@ class LocalFileUploadTests(Base):
                 stamp = local.stat().st_mtime_ns
                 scope = 'subagent:key-1:child' if child else 'side:key-1'
                 ref = dict(id='file', name=local.name, path=str(local), localFile=True,
-                           source='local', kind='file')
+                           source='local', kind='file', **verified_metadata(local))
                 controller = _PaneController(self.folder, LINUX, {scope: {'text': 'keep', 'attachments': [ref]}})
                 service = remote_attachments.service(controller)
                 self.addCleanup(service.close)

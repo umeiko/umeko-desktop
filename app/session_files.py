@@ -563,6 +563,8 @@ class SessionFiles(QObject):
                     b._pool._clear_body(record)
                     record.messages, record.history, record.tree = [], [], []
                     record.attachments, record.queue, record.subagents = [], [], {}
+                    from .remote_attachments import cancel_removed
+                    cancel_removed(b)
                     record.draft, record.transcript = '', None
                     record.loaded, record.body_bytes = False, 0
                     b._pool.records.pop(record.key, None)

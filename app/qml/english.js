@@ -1426,6 +1426,7 @@ var strings = {
   "未能保存工作区草稿，请在退出前复制未发送的内容": "Could not save the workspace draft. Copy the unsent content before exiting.",
   "上传失败，发送时重试": "Upload failed. Send to retry",
   "附件已移动、删除或不可用，请重新选择后再发送。": "Attachment unavailable. Select it again before sending.",
+  "无法验证原附件，请重新选择文件后再发送。": "The original attachment could not be verified. Select the file again before sending.",
   "附件文件已发生变化，请重新选择后再发送。": "Attachment changed. Select it again before sending.",
   "附件图片已移动、删除或无法读取，请重新选择。": "Image unavailable. Select it again.",
   "未发送草稿": "Unsent drafts",

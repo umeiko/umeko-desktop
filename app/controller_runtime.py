@@ -1417,6 +1417,8 @@ class PiControllerMixin:
             record.draft = ''
         record._queued_edit = None
         record.attachments = []
+        from .remote_attachments import cancel_removed
+        cancel_removed(self)
         if record is getattr(self, '_view', None):
             self.attachmentsChanged.emit()
             self.editorText.emit(record.draft)

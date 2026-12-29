@@ -1578,6 +1578,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._draft_save_failed('migration')
             record.draft_loaded = False
             record.draft, record.attachments = '', []
+            from .remote_attachments import cancel_removed
+            cancel_removed(self)
             self._load_draft(record)
         if pending := getattr(record, '_composer_submission', None):
             from dataclasses import replace
@@ -3322,6 +3324,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Slot(str)
     def removeAttachment(self, attachment_id):
         self._view.attachments = [item for item in self._view.attachments if item["id"] != attachment_id]
+        from .remote_attachments import cancel_removed
+        cancel_removed(self)
         self.attachmentsChanged.emit()
 
     @Slot(str, str, result=bool)
@@ -5554,7 +5558,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
         record = self._view
         from .remote_attachments import fingerprints_ready
-        if not fingerprints_ready(self, record.attachments) or self._view is not record:
+        if not fingerprints_ready(self, record.attachments, current=lambda: self._view.attachments,
+                                  scope=lambda: self._draft_scope(self._view)) or self._view is not record:
             return False
         if self._composing or getattr(record, '_image_submission', None):
             return False
