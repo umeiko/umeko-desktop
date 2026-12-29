@@ -163,7 +163,7 @@ Popup {
                 id: closeButton
                 objectName: "closeBackgroundJobDetails"
                 Layout.preferredWidth: Theme.control(28); Layout.preferredHeight: Theme.control(28)
-                text: "×"; quiet: true; Accessible.name: I18n.t("关闭")
+                glyph: "x"; quiet: true; Accessible.name: I18n.t("关闭")
                 onClicked: root.close()
             }
         }

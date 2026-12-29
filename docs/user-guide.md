@@ -35,7 +35,20 @@ On Linux, install your distribution's Qt/X11/Wayland runtime libraries and deskt
 
 Inline audio playback on Linux requires the PulseAudio client library (`libpulse0` on Debian and Ubuntu). If it is missing, you can still open the original audio attachment in a system player.
 
+## Desktop control
+
+Install **Umeko CUA** under **Settings → Agent → Umeko Desktop → Local capability manager → Development**, then start a new local chat. The desktop asks for consent on first use. The component installs from the application bundle. Resetting the tool or ending its session revokes access.
+
+On macOS allow Accessibility in System Settings. Window capture also needs macOS 14 or later and Screen Recording permission. On Linux, install system Python 3, PyGObject and AT-SPI 2 in a graphical D-Bus session. Wayland supports accessible controls. Screenshots and directed pointer and key events require native X11.
+
 ## Build
+
+The build includes the native CUA package. For a source checkout, run `python scripts/build-local-capabilities.py --with-cua` after setup to enable its installer. Use Xcode Command Line Tools with the macOS 14 SDK or later on macOS. On Debian or Ubuntu install the build dependencies with:
+
+```sh
+sudo apt-get install python3-gi gir1.2-atspi-2.0 at-spi2-core g++ pkg-config \
+    libx11-dev libxext-dev libxcomposite-dev libxfixes-dev libxres-dev libpng-dev
+```
 
 Build on the target OS and CPU architecture:
 
@@ -116,7 +129,7 @@ See the official [Fcitx setup guide](https://fcitx-im.org/wiki/Setup_Fcitx_5) an
 - Settings tabs share one moving highlight. A frame-driven PID controller follows both its position and width; rapid retargeting preserves velocity instead of restarting a transition. Bounded acceleration, damped overshoot and anti-windup keep the response controlled. The controller stops when settled and snaps to the selected tab when the settings page is hidden or reopened.
 - The welcome mascot responds to a click with a squash-and-bounce animation and a temporary greeting. Drag it to tilt and stretch, then release to spring back; a long press or three quick taps reveal a small cookie surprise. Keyboard focus supports Space/Enter. Interactions stay local, preserve drafts, and reset when switching conversations or leaving the welcome page. Animations run only in response to interaction and stop when hidden.
 
-Syntax coloring waits for a 180 ms pause in code changes and uses one background worker, at most eight distinct pending blocks, and a weighted 4 MiB / 64-entry cache. Theme changes reuse tokens, and unchanged code documents survive prose streaming. Limits are 48,000 UTF-16 positions, 1,000 lines, 2,000 characters per line and 12,000 colored ranges per block, with a best-effort 150 ms tokenization budget. Larger or unknown-language blocks are shown as plain text and copy in full.
+Chat syntax coloring waits for a 180 ms pause in code changes. The background worker handles up to eight distinct pending blocks and caches up to 64 results within an 8 MiB budget. Large source files are divided into pages. Only visible pages and a small scroll buffer need text controls and syntax colors. Long lines in chat or a Git diff can have a plain tail. Selecting and copying still includes the original text.
 
 ## Pi capabilities
 
@@ -251,7 +264,7 @@ See [preferences and upgrades](preferences-and-upgrades.md) for automatic profil
 | macOS | `~/.umeko/desktop` |
 | Linux | `~/.umeko/desktop` |
 
-`UMEKO_DATA_DIR` overrides the location. Account and supplier credentials use Windows DPAPI or the macOS/Linux system keyring; Unix settings contain opaque keyring references. Proxy keys use the one-way verifiers described above. Re-enter account and supplier credentials after migrating operating systems. Conversation JSONL and attachments are local, unencrypted files that stay on this computer. Interface JSON is an index; native Pi JSONL is the source of truth.
+`UMEKO_DATA_DIR` overrides the location. Windows protects credentials with DPAPI. Linux stores them in the system keyring. On macOS, Umeko encrypts credentials locally with a key kept in the login Keychain. See [upgrading on macOS](preferences-and-upgrades.md#macos-keychain). Proxy keys use the one-way verifiers described above. Re-enter account and supplier credentials after migrating operating systems. Conversation JSONL and attachments are local, unencrypted files that stay on this computer. Interface JSON is an index; native Pi JSONL is the source of truth.
 
 ## Validation
 

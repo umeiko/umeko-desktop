@@ -16,6 +16,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 os.environ.setdefault("UMEKO_LANGUAGE", "zh")
 
+# These fixtures load Main.qml directly, bypassing main.py's Qt setup.
+from app.platform_support import configure_qml_gc
+configure_qml_gc()
+
 from PySide6.QtCore import Qt, QUrl, QObject, QProcess, QMetaObject
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtQml import QQmlApplicationEngine
@@ -101,7 +105,10 @@ class ContextCompactionTests(unittest.TestCase):
         agent.mkdir(); workspace.mkdir()
         (agent / "settings.json").write_text(json.dumps({"compaction": {"keepRecentTokens": 50, "reserveTokens": 100}}), encoding="utf-8")
         self.backend = Controller(ROOT)
+        # Only the conversation under test should call the fixture provider.
+        self.backend.desktopPlugins.pet.configure({'soulHooksEnabled': False}, persist=False)
         self.backend.store.data['desktop']['composerSuggestions'] = False
+        self.backend.store.data['desktop']['autoTitleEnabled'] = False
         self.model_resets = []
         self.backend.messageModel.modelReset.connect(lambda: self.model_resets.append(self.backend._view.key))
         self.adapter = FixtureProvider()

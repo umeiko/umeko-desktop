@@ -83,8 +83,35 @@ def check_turn_lifecycle():
     record = live_turn("ui-finished", phase="loading")
     assert_turn("running", "运行中")
     record.phase = "running"
+    backend._handle_pi_event(record, {"type": "tool_args_preparing", "tools": [{"id": "t", "name": "read"}]})
+    settle()
+    receipt = find('composerTaskStatus')
+    QTest.mouseMove(window, receipt.mapToScene(receipt.boundingRect().center()).toPoint())
+    QTest.qWait(680)
+    tool_tip = receipt.findChild(QObject, 'taskStatusTip')
+    assert tool_tip.property('shown') and 'read' in tool_tip.property('text')
     backend._handle_pi_event(record, {"type": "done"})
     settle()
+    assert_turn("finished", "已完成", "check")
+
+    # Inspection is a session operation, not a new user turn. A previous
+    # completion receipt must not compete with its activity label.
+    record.action, record.phase = 'inspect', 'loading'
+    backend._handle_pi_event(record, {"type": "ready"})
+    settle()
+    activity = find('composerStatus')
+    assert activity.isVisible() and activity.property('text') == '正在检查工具'
+    assert not find('composerTaskStatus').isVisible()
+    QTest.mouseMove(window, activity.mapToScene(activity.boundingRect().center()).toPoint())
+    QTest.qWait(680)
+    tip = activity.findChild(QObject, 'composerActivityTip')
+    assert tip.property('shown') and 'MCP' in tip.property('text')
+    backend._handle_pi_event(record, {"type": "done"})
+    settle()
+    assert not activity.isVisible() and not tip.property('shown')
+    backend._handle_pi_event(record, {"type": "ready"})
+    settle()
+    assert not backend.loading and not activity.isVisible()
     assert_turn("finished", "已完成", "check")
 
     record = live_turn("ui-failed")
@@ -92,6 +119,11 @@ def check_turn_lifecycle():
     backend._handle_pi_event(record, {"type": "done"})
     settle()
     assert_turn("failed", "失败", "x")
+    failed_sidebar = find("sessionStatus_ui-failed")
+    assert failed_sidebar.isVisible()
+    assert find("taskStatusIcon", failed_sidebar).isVisible()
+    assert find("taskStatusIcon", failed_sidebar).property("name") == "x"
+    assert find("taskStatusIcon", failed_sidebar).property("sourceName") == "x-bold"
 
     record = live_turn("ui-stopped")
     backend.stop()
@@ -100,6 +132,11 @@ def check_turn_lifecycle():
     backend._handle_pi_event(record, {"type": "done"})
     settle()
     assert_turn("stopped", "已停止", "stop")
+    stopped_sidebar = find("sessionStatus_ui-stopped")
+    assert stopped_sidebar.isVisible()
+    assert find("taskStatusIcon", stopped_sidebar).isVisible()
+    assert find("taskStatusIcon", stopped_sidebar).property("name") == "stop"
+    assert find("taskStatusIcon", stopped_sidebar).property("sourceName") == "stop-bold"
 
     # A background completion keeps its terminal marker and unread distinction.
     background = live_turn("ui-background")
@@ -111,8 +148,30 @@ def check_turn_lifecycle():
     assert sidebar.property("state") == "finished"
     assert sidebar.property("unread") is True
     assert not find("taskStatusSpinner", sidebar).isVisible()
-    assert find("taskStatusIcon", sidebar).property("name") == "check"
+    assert not find("taskStatusIcon", sidebar).isVisible()
+    dot = find("taskStatusDot", sidebar)
+    assert dot.isVisible()
+    assert dot.property("color").name().lower() in ("#2563eb", "#60a5fa")
     assert not backend.running
+
+    # A clock is independent of the last outcome and of the unread marker.
+    def clocks(enabled):
+        backend.desktopPlugins.host_event('scheduled-tasks', {'event': 'widget.event', 'arguments': {
+            'topic': 'scheduledTasks.sessions', 'data': {'enabled': enabled,
+            'ids': ['ui-background', 'ui-stopped', 'ui-failed']}}})
+        settle()
+    clocks(True)
+    for name, marker in [('ui-background', 'taskStatusDot'), ('ui-stopped', 'taskStatusIcon'),
+                         ('ui-failed', 'taskStatusIcon')]:
+        status = find('sessionStatus_' + name)
+        clock, original = find('taskScheduledClock', status), find(marker, status)
+        assert clock.isVisible() and original.isVisible()
+        assert clock.property('name') == 'scheduled-clock'
+        assert clock.property('color').alpha() == 255  # The line icon is tinted with the theme colour.
+        assert clock.width() == clock.height() == find('taskStatusDotSlot', status).width()
+        assert clock.mapToScene(clock.boundingRect().topRight()).x() < original.mapToScene(original.boundingRect().topLeft()).x()
+    clocks(False)
+    assert not find('taskScheduledClock', sidebar).isVisible() and dot.isVisible()
 
     # Recreate the view from history and the real saved metadata, with no Pi launch.
     row = next(row for row in backend._sessions if row["id"] == background.id)
@@ -126,7 +185,12 @@ def check_turn_lifecycle():
     assert backend._view is not background
     assert not backend.running
     assert_turn("finished", "已完成", "check")
-    assert find("sessionStatus_ui-background").property("unread") is False
+    read_sidebar = find("sessionStatus_ui-background")
+    assert read_sidebar.property("unread") is False
+    assert not read_sidebar.isVisible() and read_sidebar.property("fullWidth") == 0
+    assert not find("taskStatusDot", read_sidebar).isVisible()
+    assert not find("taskStatusIcon", read_sidebar).isVisible()
+    assert not find("taskStatusText", read_sidebar).isVisible()
 
     # Normal historical text has no host completion receipt. Reading it, or
     # receiving a non-task ready event, must not add a sidebar Done badge.
@@ -191,6 +255,100 @@ def check_child_status_and_translations():
         backend.appearanceChanged.emit()
 
 
+def check_pre_first_token_stop():
+    # 1) Pre-first-token empty assistant bubble must switch immediately from 正在生成… to 正在停止… on Stop.
+    record = backend._view
+    record.id, record.title = "ui-pre-ttft-stop", "Pre-TTFT stop fixture"
+    record.action, record.phase, record.ready = "prompt", "running", True
+    record.tool_status = "正在生成"
+    record.failed, record.cancelled = False, False
+    record.stop_token, record.stop_state, record.stop_detail = "", "", ""
+    record.stop_requested_at = 0.0
+    record.prompt_started = time.monotonic() - 2
+    record.messages = [
+        {"role": "user", "text": "Pre-first-token prompt", "error": False},
+        {"role": "assistant", "text": "", "error": False},
+    ]
+    backend._pool.touch(record, current=True)
+    backend._index_record(record)
+    backend.changed.emit()
+    backend.chatChanged.emit()
+    backend.transcriptChanged.emit()
+    settle()
+
+    def assistant_bubble_text(row_index=1):
+        pending = [window.contentItem()]
+        while pending:
+            item = pending.pop()
+            if item.property("messageIndex") == row_index and item.property("blocks") is not None:
+                return item.property("text")
+            pending.extend(item.childItems())
+        raise AssertionError(f"Missing rendered assistant MessageBody at row {row_index}")
+
+    assert backend.toolStatus == "正在生成", backend.toolStatus
+    assert assistant_bubble_text() == "正在生成…", assistant_bubble_text()
+    assert_turn("running", "运行中")
+
+    with patch.object(backend._pool, "write") as write, patch.object(backend._pool, "retire") as retire:
+        backend.stop()
+        settle()
+        write.assert_called_once_with(record, {"type": "abort"})
+        assert backend.toolStatus == "正在停止", backend.toolStatus
+        assert assistant_bubble_text() == "正在停止…", assistant_bubble_text()
+        assert_turn("stopping", "正在停止（已请求）")
+
+        # Simulate cleaning progress, then timeout recovery via _force_stop.
+        backend._pool.event.emit(record, {"type": "stop_state", "state": "cleaning"})
+        settle()
+        assert backend.toolStatus == "正在清理进程", backend.toolStatus
+        assert assistant_bubble_text() == "正在清理进程…", assistant_bubble_text()
+        assert_turn("stopping", "正在清理进程")
+
+        backend._force_stop(record, record.stop_token)
+        settle()
+        retire.assert_called_once_with(record)
+    assert not backend.running and not backend.busy
+    assert record.messages[-1]["text"] == "" and not record.messages[-1]["error"]
+    assert_turn("stop_timed_out", "停止清理超时", "x")
+
+    # 2) During cold-start loading phase, Stop button stays enabled and stops cleanly.
+    record = live_turn("ui-loading-stop", phase="loading")
+    record.tool_status = "正在加载 Pi"
+    backend.chatChanged.emit()
+    settle()
+    send_button = find("sendButton")
+    assert backend.loading and backend.running
+    assert send_button.property("stopAction") is True
+    assert send_button.property("disabled") is False, "Stop button must stay enabled during loading phase"
+    backend.stop()
+    settle()
+    assert not backend.running and not backend.busy
+    assert_turn("stopped", "已停止", "stop")
+
+    # 3) TaskStatus maps terminal stopStage values explicitly and omits frozen 0s when no startedAt/elapsed exists.
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(ROOT / "app/qml/TaskStatus.qml")))
+    status_item = component.createWithInitialProperties({"status": {"state": "stopping", "stopStage": "stop_timed_out"}})
+    assert status_item is not None, "\n".join(error.toString() for error in component.errors())
+    try:
+        for stage, expected in (
+            ("stop_requested", "正在停止（已请求）"),
+            ("stopping", "正在清理进程"),
+            ("stopped", "已停止"),
+            ("stop_failed", "停止清理失败"),
+            ("stop_timed_out", "停止清理超时"),
+            ("", "正在停止"),
+        ):
+            status_item.setProperty("status", {"state": "stopping", "stopStage": stage})
+            QTest.qWait(10)
+            assert status_item.property("label") == expected, (stage, status_item.property("label"))
+            assert "0s" not in status_item.property("statusText"), (stage, status_item.property("statusText"))
+    finally:
+        status_item.deleteLater()
+        app.processEvents()
+    assert not warnings, "\n".join(warnings)
+    print("PRE_FIRST_TOKEN_STOP_UI_OK", flush=True)
+
+
 def check_legacy_unread():
     backend._sessions.append({"id": "legacy-unread", "title": "Older unread session", "file": "", "workspace": ""})
     backend.store.data['sessionMeta']['legacy-unread'] = {'unread': True}
@@ -207,6 +365,7 @@ def check_legacy_unread():
 try:
     if "--legacy-only" not in sys.argv and "--extra-only" not in sys.argv:
         check_turn_lifecycle()
+        check_pre_first_token_stop()
     if "--legacy-only" not in sys.argv:
         check_child_status_and_translations()
     if "--extra-only" not in sys.argv:

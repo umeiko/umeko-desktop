@@ -18,11 +18,12 @@ class Pool(QObject):
     def find(self,identifier):return next((row for row in self.records.values() if row.id==identifier),None)
 
 class Host(QObject):
+    attachmentsChanged=Signal()
     viewChanged=Signal();chatChanged=Signal();toast=Signal(str);documentRequested=Signal(str,str,str);widgetDocumentRequested=Signal(str,str,str,str);editorText=Signal(str)
     def __init__(self,directory):
         super().__init__();self.root=ROOT;self.store=SimpleNamespace(directory=directory/'profile', data={'selectedModel':'fixture-model'})
         self.characterStyle={'id':'yanami'}
-        self._view=SimpleNamespace(key='token-one',id='session-one',workspace=str(directory/'workspace'),title='Fixture',busy=False,global_agent='',failed=False,cancelled=False,messages=[{'role':'user','text':'fixture context'}])
+        self._view=SimpleNamespace(attachments=[],key='token-one',id='session-one',workspace=str(directory/'workspace'),title='Fixture',busy=False,global_agent='',failed=False,cancelled=False,messages=[{'role':'user','text':'fixture context'}])
         self._pool=Pool(self._view)
         Path(self._view.workspace).mkdir();self.sent=[];self.attached=[];self.revealed=[];self.skill_changes=[]
     def _skills_widget_changed(self,record=None):self.skill_changes.append(record)
@@ -31,6 +32,41 @@ class Host(QObject):
     def attachChatboxFile(self,path):self.attached.append(path)
     def setDraft(self,text):self._view.draft=text
     def openChatboxPath(self,path,reveal):self.revealed.append((path,reveal))
+
+class WidgetManifestTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name) / 'widget'
+        shutil.copytree(ROOT / 'umeko-plugins/file-tree', self.folder)
+        self.path = self.folder / 'manifest.json'
+        self.manifest = json.loads(self.path.read_text(encoding='utf-8'))
+
+    def test_many_widget_tools_can_share_one_method(self):
+        for count in (16, 17, 32, 65):
+            with self.subTest(count=count):
+                tools = {f'widget_{i}': {'method': 'list', 'scope': 'session'} for i in range(1, count + 1)}
+                self.manifest['agent']['tools'] = tools
+                self.path.write_text(json.dumps(self.manifest), encoding='utf-8')
+                self.assertEqual(validate(self.folder)[0]['agent']['tools'], tools)
+
+    def test_widget_tool_validation_and_manifest_limits(self):
+        agent = self.manifest['agent']
+        spec = agent['methods']['list']
+        for change, error in (
+            ({'methods': {f'rpc{i}': spec for i in range(65)}}, '公开方法清单无效'),
+            ({'tools': []}, '工具清单无效'),
+            ({'tools': {'widget_lookup': {'method': 'list', 'scope': 'unknown'}}}, '引用公开方法'),
+            ({'tools': {'send_to_user': {'method': 'list', 'scope': 'session'}}}, '引用公开方法'),
+        ):
+            with self.subTest(change=change):
+                self.path.write_text(json.dumps({**self.manifest, 'agent': {**agent, **change}}), encoding='utf-8')
+                with self.assertRaisesRegex(PluginError, error):
+                    validate(self.folder)
+        self.path.write_bytes(json.dumps(self.manifest).encode('utf-8').ljust(65537))
+        with self.assertRaisesRegex(PluginError, '插件清单过大'):
+            validate(self.folder)
+
 
 class DesktopPluginTests(unittest.TestCase):
     @classmethod
@@ -132,23 +168,16 @@ class DesktopPluginTests(unittest.TestCase):
             owner.global_agent='global-agent'
             self.assertEqual(manager.prompt_sources(owner),[])
 
-    def test_scheduled_task_guidance_follows_widget_enablement(self):
+    def test_scheduled_task_has_no_standalone_widget_prompt(self):
         manager = self.manager
         record = self.host._view
-        self.assertIn('scheduled-tasks', {row['id'] for row in manager.prompt_sources(record)})
+        self.assertNotIn('scheduled-tasks', {row['id'] for row in manager.prompt_sources(record)})
         self.assertEqual(manager.bridge.direct_tools(record)['scheduled-tasks'], ['scheduled_task'])
         record.pi_capabilities = {'preset':'minimal'}
         self.assertNotIn('scheduled-tasks', manager.bridge.direct_tools(record))
         record.pi_capabilities = {}
-        with patch.object(manager, 'start', side_effect=AssertionError('Prompt lookup must not start a worker')):
-            sources = manager.prompt_sources(record)
-            prompt = next(row['text'] for row in sources if row['id'] == 'scheduled-tasks')
-            self.assertIn('wake-up', prompt)
-            self.assertIn('scheduled_task', prompt)
-            record.global_agent = 'connected-agent'
-            self.assertEqual(manager.prompt_sources(record), sources)
-            manager.settings.setdefault('enabled', {})['scheduled-tasks'] = False
-            self.assertNotIn('scheduled-tasks', {row['id'] for row in manager.prompt_sources(record)})
+        manager.settings.setdefault('enabled', {})['scheduled-tasks'] = False
+        self.assertNotIn('scheduled-tasks', manager.bridge.direct_tools(record))
 
     def test_withheld_task_records_stay_hidden_with_saved_opt_in_and_preserve_data(self):
         self.manager.close()
@@ -251,7 +280,9 @@ def create_plugin(context):return Fixture(context)
             for p in folder.rglob('*'):
                 if p.is_file():stream.write(p,p.relative_to(folder).as_posix())
         return archive,marker
-    def test_loop_review_is_opt_in_captures_before_tools_and_opens_on_cancellation(self):
+    def test_loop_review_default_captures_before_tools_and_respects_disable(self):
+        self.assertTrue(self.manager.enabled('change-review'))
+        self.manager.setEnabled('change-review',False)
         self.assertFalse(self.manager.enabled('change-review'))
         self.assertNotIn('change-review',self.manager.workers)
         record=self.host._view
@@ -264,8 +295,13 @@ def create_plugin(context):return Fixture(context)
         self.host._pool.event.emit(record,{**begin,'id':'begin-2','loopId':'two'})
         self.wait(lambda:any(event['id']=='begin-2' for _,event in self.host._pool.writes))
         file.write_text('after\n')
+        record.messages.append({'role':'assistant','timestamp':123,'text':'done'})
         self.host._pool.event.emit(record,{'type':'loop_review','id':'end-2','phase':'finish','loopId':'two','reason':'cancelled'})
-        self.wait(lambda:self.manager.page.get('id')=='change-review')
+        self.wait(lambda:'123' in self.manager.reviewCards)
+        self.assertEqual(self.manager.page,{})
+        self.manager.openReview('two','proof.txt')
+        self.assertEqual(self.manager.page['id'],'change-review')
+        self.assertEqual(json.loads(self.manager.page['selection'])['loopId'],'two')
         value=self.call('status')['result'];self.assertEqual(value['reason'],'cancelled');self.assertEqual(value['total'],1)
         self.manager.closePage();self.assertIn('change-review',self.manager.workers)
         self.assertIn('-before',self.call_for_review('diff',{'path':'proof.txt'})['result']['text'])
@@ -290,7 +326,7 @@ def create_plugin(context):return Fixture(context)
         request=self.manager.call_for('change-review',method,json.dumps(args))
         self.wait(lambda:request in self.responses);return self.responses[request]
 
-    def test_review_auto_open_setting_is_persistent_and_preserves_active_baseline(self):
+    def test_review_ignores_legacy_auto_open_and_preserves_active_baseline(self):
         manager=self.manager;manager.setEnabled('change-review',True)
         managed={};manager.managed.connect(lambda key,value:managed.__setitem__(key,value))
         file=Path(self.host._view.workspace)/'proof.txt';file.write_text('before\n')
@@ -315,8 +351,9 @@ def create_plugin(context):return Fixture(context)
         manager.closePage()
         self.call_for_review('begin',{'loopId':'automatic'})
         file.write_text('automatic\n')
-        self.call_for_review('finish',{'loopId':'automatic'})
-        self.wait(lambda:manager.page.get('id')=='change-review')
+        finished=self.call_for_review('finish',{'loopId':'automatic'})
+        self.assertTrue(finished['result']['checkpointId'])
+        self.assertEqual(manager.page, {}, 'Legacy autoOpen must not take over the sidebar')
 
     def test_open_page_synchronizes_a_chat_switch_before_the_debounce_timer(self):
         self.assertTrue(self.manager.openPage('file-tree'))
@@ -339,7 +376,7 @@ def create_plugin(context):return Fixture(context)
 
     def test_official_tree_is_lazy_bounded_and_closes_worker(self):
         directory=Path(self.host._view.workspace);(directory/'a.py').write_text('print(1)');(directory/'nested').mkdir();(directory/'nested/x.txt').write_text('hello')
-        self.assertEqual({row['id'] for row in self.manager.sessionPlugins},{'file-tree','git-viewer','global-agents','pi-manager','scheduled-tasks','skill-manager','terminal'})
+        self.assertEqual({row['id'] for row in self.manager.sessionPlugins},{'file-tree','git-viewer','global-agents','pi-manager','scheduled-tasks','skill-manager','terminal','change-review','web-browser'})
         self.assertFalse(self.manager.openPage('widget-market'))
         self.assertNotIn('pi-manager',self.manager.workers)
         self.assertTrue(self.manager.openPage('file-tree'));result=self.call('list',{'path':'.'})
@@ -347,7 +384,7 @@ def create_plugin(context):return Fixture(context)
         self.assertNotIn('x.txt',str(entries))
         self.assertNotIn('messages',self.manager.session)
         self.assertFalse(self.call('list',{'path':'..'})['ok'])
-        self.manager.closePage();self.assertEqual(set(self.manager.workers),{'desktop-pet','global-agents','scheduled-tasks','terminal'});self.app.processEvents()
+        self.manager.closePage();self.assertEqual(set(self.manager.workers),{'desktop-pet','global-agents','scheduled-tasks','terminal','change-review'});self.app.processEvents()
 
     def test_widget_icons_have_a_shared_catalog_and_validate_custom_assets(self):
         rows={row['id']:row for row in self.manager.rows}
@@ -369,6 +406,16 @@ def create_plugin(context):return Fixture(context)
         manifest['icon']={'path':'../outside.svg'};(folder/'manifest.json').write_text(json.dumps(manifest))
         with self.assertRaises(PluginError):validate(folder)
 
+    def test_terminal_chip_is_bound_to_the_originating_worker_session_and_workspace(self):
+        view = self.host._view
+        event = {'event':'session.attach', 'arguments':{'kind':'terminal','terminalId':'terminal-ID-0123456789ab',
+                 'name':'Safe', 'session':{'token':view.key, 'workspace':view.workspace}}}
+        self.manager.host_event('file-tree', event)
+        self.assertFalse(view.attachments)
+        view.workspace += '-new'
+        self.manager.host_event('terminal', event)
+        self.assertFalse(view.attachments)
+
     def test_terminal_worker_grants_the_composer_chat_and_executes_in_the_visible_pty(self):
         pet_worker=self.manager.workers['desktop-pet']
         self.manager.pet.configure({'visible':True})
@@ -379,7 +426,16 @@ def create_plugin(context):return Fixture(context)
         terminal=listed['result']['terminals'][0];identifier=terminal['id'];pid=terminal['pid']
         self.host._view.draft='existing';updates=[];self.host.editorText.connect(updates.append)
         self.assertTrue(self.call('attach',{'terminalId':identifier})['ok'])
-        self.assertEqual(updates[-1],'existing\n用户附带了来自widget：'+identifier+'的终端')
+        self.assertEqual(updates, [])
+        self.assertEqual(self.host._view.draft, 'existing')
+        item, = self.host._view.attachments
+        self.assertEqual((item['kind'], item['path'], item['name'], item['initialFolder']),
+                         ('terminal', identifier, terminal['name'], 'workspace'))
+        self.assertTrue(self.call('rename', {'terminalId':identifier, 'name':'Build'})['ok'])
+        self.assertTrue(self.call('attach', {'terminalId':identifier})['ok'])
+        self.assertEqual(len(self.host._view.attachments), 1)
+        self.assertEqual(self.host._view.attachments[0]['name'], 'Build')
+        self.assertFalse(self.host.sent)
         command="Write-Output ('HOST_'+'SHARED_PTY')" if os.name=='nt' else "printf 'HOST_%s\\n' SHARED_PTY"
         request=self.manager.call_for('terminal','run',json.dumps({'terminalId':identifier,'command':command}),agent=True)
         self.wait(lambda:request in self.responses);self.assertTrue(self.responses[request]['ok'],self.responses[request])
@@ -617,7 +673,7 @@ def create_plugin(context):return Fixture(context)
         self.assertEqual(self.host.sent,[('session-one','from-plugin',True)])
         self.assertTrue(marker.exists())
         self.manager.call('late','{}');self.host._view.key='token-two';self.host._view.id='session-two';self.host.viewChanged.emit()
-        self.assertFalse(self.manager.page);self.assertEqual(set(self.manager.workers),{'desktop-pet','global-agents','scheduled-tasks','terminal'})
+        self.assertFalse(self.manager.page);self.assertEqual(set(self.manager.workers),{'desktop-pet','global-agents','scheduled-tasks','terminal','change-review'})
         deadline=time.monotonic()+1
         while time.monotonic()<deadline:self.app.processEvents();time.sleep(.01)
         self.assertEqual(len(self.host.sent),1)
@@ -664,6 +720,28 @@ def create_plugin(context):return Fixture(context)
         restored=json.loads(self.manager.registry.read_text())
         self.assertIn('skill-manager',restored['sessions'][current.id])
 
+    def test_trusted_channel_changes_invalidate_warm_agents(self):
+        manager = self.manager
+        record = SimpleNamespace(stale=False)
+        trusted = self.host.store.data['trustedDirectImWidgets'] = ['sample']
+        manifest = dict(id='sample', name='Sample', version='1.0.0', lifecycle='application',
+                        permissions=['sessions.manage'], agent={
+                            'methods': {'send': {'description': 'Send', 'parameters': {'type': 'object'}}},
+                            'tools': {'widget_send': {'method': 'send', 'scope': 'channel'}}})
+        with patch.dict(manager.global_agents.records, {'agent': record}):
+            manager._apply_import_result({'ok': True, 'result': {'manifest': manifest, 'config': {}}})
+            self.assertTrue(record.stale)
+            self.assertEqual(manager.widget_tools.declarations('sample')[0]['scope'], 'channel')
+            record.stale = False
+            with patch.object(manager, 'start'):
+                manager.setEnabled('sample', True)
+            self.assertTrue(record.stale)
+            self.assertEqual(trusted, ['sample'])
+            record.stale = False
+            self.assertTrue(manager.uninstall('sample'))
+            self.assertTrue(record.stale)
+            self.assertEqual(trusted, [])
+
     def test_enable_scope_config_and_uninstall_persist(self):
         archive,_=self.fixture();self.manager.importZip(QUrl.fromLocalFile(str(archive)).toString());self.wait(lambda:not self.manager.busy)
         self.manager.setSessionEnabled('session-demo',True);self.manager.setEnabled('session-demo',False)
@@ -701,6 +779,39 @@ def create_plugin(context):return Fixture(context)
         (workspace/'nested').mkdir();(workspace/'nested/child.txt').write_text('fixture')
         self.assertTrue(self.call('delete',{'path':'nested'})['ok']);self.assertFalse((workspace/'nested').exists())
         self.assertTrue(self.call('delete',{'path':'renamed.txt'})['ok']);self.assertFalse((workspace/'renamed.txt').exists())
+    def test_download_actions_stay_in_the_active_plugin_and_worker_scope(self):
+        manager = self.manager
+        widget = 'fixture-downloads'
+        manager.entries[widget] = {'permissions': ['process.execute']}
+        manager._page = widget
+        root = manager.worker_state(widget) / 'downloads'
+        root.mkdir(parents=True)
+        path = root / 'read me.txt'
+        path.write_text('example')
+        previews = []
+        self.host.widgetDocumentRequested.connect(lambda *args: previews.append(args))
+        self.assertEqual(manager.downloadAction('preview', str(path)), '')
+        self.assertEqual(previews, [(str(path), path.name, 'file', widget)])
+        for action in ('open', 'reveal'):
+            self.assertEqual(manager.downloadAction(action, str(path)), '')
+        self.assertEqual(self.host.revealed, [(str(path), False), (str(path), True)])
+        outside = root.parent / 'private.txt'
+        outside.write_text('other')
+        unsafe = root / 'test.cmd'
+        unsafe.touch()
+        self.assertTrue(manager.downloadAction('open', str(unsafe)))
+        self.assertTrue(manager.downloadAction('open', str(root)))
+        self.assertTrue(manager.downloadAction('preview', str(outside)))
+        self.assertTrue(manager.downloadAction('reveal', str(root / '..' / outside.name)))
+        self.assertTrue(manager.downloadAction('preview', 'relative.txt'))
+        self.assertTrue(manager.downloadAction('unknown', str(path)))
+        manager.storage_key = 'another-session'
+        self.assertTrue(manager.downloadAction('preview', str(path)))
+        manager._page = ''
+        self.assertTrue(manager.downloadAction('open', str(path)))
+        self.assertEqual(len(previews), 1)
+        self.assertEqual(len(self.host.revealed), 2)
+
     def test_file_reveal_events_are_scoped_and_explorer_selects_requested_file(self):
         target=Path(self.host._view.workspace)/'nested/file.txt';target.parent.mkdir();target.write_text('fixture')
         self.manager.host_event('git-viewer',{'event':'file.reveal','arguments':{'path':str(target)}})
@@ -725,6 +836,21 @@ def create_plugin(context):return Fixture(context)
         self.wait(lambda:not self.manager.busy)
         self.assertEqual(self.manager.page['config'],config)
         self.assertIs(self.manager.workers['file-tree'],worker)
+    def test_browser_is_a_native_page_with_session_lifetime(self):
+        self.assertTrue(self.manager.openPage('web-browser'))
+        self.assertEqual(self.manager.page['id'], 'web-browser')
+        self.assertFalse(self.manager.page['loading'])
+        self.assertNotIn('web-browser', self.manager.workers)
+        self.assertEqual(self.manager.recentPlugin['id'], 'web-browser')
+        self.manager.setSessionEnabled('web-browser', False)
+        self.assertFalse(self.manager.page)
+        self.assertFalse(self.manager.openPage('web-browser'))
+        self.manager.setSessionEnabled('web-browser', True)
+        self.assertTrue(self.manager.openPage('web-browser'))
+        self.host._view.key = 'another-session'
+        self.host.viewChanged.emit()
+        self.assertFalse(self.manager.page)
+
     def test_recent_widget_is_remembered_per_workspace_and_only_uses_enabled_pages(self):
         self.manager.setSessionEnabled('widget-market',False)
         first_workspace=self.host._view.workspace
@@ -743,10 +869,14 @@ def create_plugin(context):return Fixture(context)
         self.manager.setSessionEnabled('pi-manager',False)
         self.assertEqual(self.manager.recentPlugin['id'],'git-viewer')
         self.manager.setEnabled('git-viewer',False)
+        self.assertEqual(self.manager.recentPlugin['id'], 'web-browser')
+        self.manager.setSessionEnabled('web-browser',False)
         self.assertEqual(self.manager.recentPlugin['id'],'global-agents')
         self.manager.setEnabled('global-agents',False)
         self.assertEqual(self.manager.recentPlugin['id'],'scheduled-tasks')
         self.manager.setEnabled('scheduled-tasks',False)
+        self.assertEqual(self.manager.recentPlugin['id'],'change-review')
+        self.manager.setEnabled('change-review',False)
         self.assertEqual(self.manager.recentPlugin['id'],'terminal')
         self.manager.setEnabled('terminal',False)
         self.assertEqual(self.manager.recentPlugin,{})
@@ -807,7 +937,10 @@ def create_plugin(context):return Fixture(context)
 class GitDemoTests(unittest.TestCase):
     def test_git_status_diff_stage_unstage_and_history_on_disposable_repository(self):
         with tempfile.TemporaryDirectory() as name:
-            root=Path(name);subprocess.run(['git','init','-q',str(root)],check=True)
+            def run_git(args, **kwargs):
+                return subprocess.run(args, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **kwargs)
+
+            root=Path(name);run_git(['git','init','-q',str(root)],check=True)
             spec=importlib.util.spec_from_file_location('git_demo',ROOT/'umeko-plugins/git-viewer/scripts/plugin.py');module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
             m,config,_=validate(ROOT/'umeko-plugins/git-viewer')
             context=Context(ROOT/'umeko-plugins/git-viewer',root,config,{'workspace':str(root)},m['permissions'],m['executables'])
@@ -817,7 +950,7 @@ class GitDemoTests(unittest.TestCase):
             plugin.handle('stage',{'path':path.name});self.assertEqual(plugin.handle('status',{})['entries'][0]['group'],'staged')
             plugin.handle('unstage',{'path':path.name});self.assertTrue(path.exists())
             self.assertEqual(plugin.handle('history',{})['entries'],[])
-            subprocess.run(['git','-C',str(root),'config','user.email','fixture@example.invalid'],check=True);subprocess.run(['git','-C',str(root),'config','user.name','Fixture'],check=True)
+            run_git(['git','-C',str(root),'config','user.email','fixture@example.invalid'],check=True);run_git(['git','-C',str(root),'config','user.name','Fixture'],check=True)
             plugin.handle('stage',{'path':path.name});plugin.handle('commit',{'message':'Fixture commit'})
             path.write_text('second\n');self.assertIn('+second',plugin.handle('diff',{'path':path.name,'group':'changes'})['text'])
             self.assertEqual(plugin.handle('history',{})['entries'][0]['subject'],'Fixture commit')
@@ -827,12 +960,12 @@ class GitDemoTests(unittest.TestCase):
             self.assertIn('first',plugin.handle('commitDiff',{'hash':history[0]['id']})['text'])
             with self.assertRaises(PluginError):plugin.handle('commitDiff',{'hash':'HEAD; invalid'})
             path.write_text('first\n')
-            original=subprocess.check_output(['git','-C',str(root),'symbolic-ref','--short','HEAD'],text=True).strip()
-            subprocess.run(['git','-C',str(root),'checkout','-q','-b','fixture-side'],check=True)
+            original=subprocess.check_output(['git','-C',str(root),'symbolic-ref','--short','HEAD'],text=True,creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).strip()
+            run_git(['git','-C',str(root),'checkout','-q','-b','fixture-side'],check=True)
             (root/'side.txt').write_text('side\n');plugin.handle('stage',{'path':'side.txt'});plugin.handle('commit',{'message':'Side commit'})
-            subprocess.run(['git','-C',str(root),'checkout','-q',original],check=True)
+            run_git(['git','-C',str(root),'checkout','-q',original],check=True)
             (root/'main.txt').write_text('main\n');plugin.handle('stage',{'path':'main.txt'});plugin.handle('commit',{'message':'Main commit'})
-            subprocess.run(['git','-C',str(root),'-c','core.hooksPath=NUL' if os.name=='nt' else 'core.hooksPath=/dev/null','-c','commit.gpgSign=false','merge','-q','--no-ff','fixture-side','-m','Merge fixture'],check=True)
+            run_git(['git','-C',str(root),'-c','core.hooksPath=NUL' if os.name=='nt' else 'core.hooksPath=/dev/null','-c','commit.gpgSign=false','merge','-q','--no-ff','fixture-side','-m','Merge fixture'],check=True)
             graph=plugin.handle('history',{})['entries']
             self.assertEqual(len(graph[0]['parents']),2)
             self.assertEqual(len(graph[0]['graph']['edges']),2)
@@ -846,9 +979,9 @@ class GitDemoTests(unittest.TestCase):
             self.assertEqual(plugin.handle('status',{})['branch'],graph[0]['hash'])
             plugin.handle('checkout',{'ref':'refs/heads/'+original})
             with self.assertRaises(PluginError):plugin.handle('createBranch',{'name':'--bad','ref':'HEAD'})
-            subprocess.run(['git','-C',str(root),'remote','add','origin','.'],check=True)
-            subprocess.run(['git','-C',str(root),'update-ref','refs/remotes/origin/remote-fixture',graph[0]['id']],check=True)
-            subprocess.run(['git','-C',str(root),'tag','fixture-tag',graph[0]['id']],check=True)
+            run_git(['git','-C',str(root),'remote','add','origin','.'],check=True)
+            run_git(['git','-C',str(root),'update-ref','refs/remotes/origin/remote-fixture',graph[0]['id']],check=True)
+            run_git(['git','-C',str(root),'tag','fixture-tag',graph[0]['id']],check=True)
             self.assertEqual({row['kind'] for row in plugin.handle('branches',{})['entries']},{'branch','remote','tag'})
             plugin.handle('checkout',{'ref':'refs/remotes/origin/remote-fixture'})
             self.assertEqual(plugin.handle('status',{})['branch'],'remote-fixture')
@@ -863,5 +996,5 @@ class GitDemoTests(unittest.TestCase):
             (root/'scratch.txt').write_text('recover me');plugin.handle('discard',{'path':'scratch.txt','group':'untracked'})
             self.assertFalse((root/'scratch.txt').exists());self.assertTrue(any(p.read_text()=='recover me' for p in (root/'discarded').glob('*/scratch.txt')))
             (root/'ignore me[1].txt').write_text('ignore');plugin.handle('ignore',{'path':'ignore me[1].txt'})
-            self.assertEqual(subprocess.run(['git','-C',str(root),'check-ignore','-q','--','ignore me[1].txt']).returncode,0)
+            self.assertEqual(run_git(['git','-C',str(root),'check-ignore','-q','--','ignore me[1].txt']).returncode,0)
             context.close()

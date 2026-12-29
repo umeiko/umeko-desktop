@@ -50,7 +50,7 @@ widget = component = None
 try:
     window.resize(1700, 920)
     QTest.qWait(300)
-    assert backend.selectCharacter('doubao')
+    assert backend.selectCharacter('tiara')
     window.setProperty('page', 'settings')
     window.setProperty('settingsTab', 5)
     QTest.qWait(300)
@@ -60,10 +60,10 @@ try:
     assert backend.characterStyle['id'] == 'system'
     assert find('disableCharacter').property('checked')
     assert not find('subagentCharacterTab').isEnabled()
-    assert find('character_system') and not find('character_doubao')
+    assert find('character_system') and not find('character_tiara')
     assert window.grabWindow().save(str(shots/'system-character-picker.png'))
     click('disableCharacter')
-    assert backend.characterStyle['id'] == 'doubao'
+    assert backend.characterStyle['id'] == 'tiara'
     assert find('subagentCharacterTab').isEnabled()
     click('disableCharacter')
     click('closeCharacterDialog')
@@ -145,7 +145,7 @@ try:
     assert not find('widgetReplyMascot_91').isEnabled()
     assert backend.setCharacterEnabled(True)
     QTest.qWait(200)
-    assert backend.characterStyle['id'] == 'doubao'
+    assert backend.characterStyle['id'] == 'tiara'
     assert tray.personality_enabled
     assert find('welcomeMascot').isEnabled()
     assert source('widgetAssistantAvatar_91').endswith('/avatars/smile.webp')

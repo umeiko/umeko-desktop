@@ -12,7 +12,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const release = join(root,"runtime/releases/coding-1.5.2");
 const profile = process.env.UMEKO_COMPACTION_TEST_ROOT || "C:/UmekoTests/pr3-direction-20261029";
 
-async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryError=false}={}) {
+async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryError=false, limits=null}={}) {
   mkdirSync(profile,{recursive:true});
   const temp = mkdtempSync(join(profile,"bridge-"));
   const agentDir = join(temp,"agent");
@@ -39,6 +39,15 @@ async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryE
     let raw=""; for await (const chunk of req) raw+=chunk;
     const body=JSON.parse(raw); calls.push(body);
     const summary = !body.tools?.length;
+    if (limits) {
+      const used = Math.ceil(Buffer.byteLength(JSON.stringify(body.messages))/4);
+      if (used>limits.cap || (limits.rejectProbe && !summary)) {
+        res.writeHead(400,{"Content-Type":"application/json"});
+        res.end(JSON.stringify({error:{code:"context_length_exceeded",type:"invalid_request_error",
+          message:"This model's maximum context length is "+limits.cap+" tokens. You requested "+used+" tokens."}}));
+        return;
+      }
+    }
     if(summary&&summaryError){res.writeHead(400,{"Content-Type":"application/json"});res.end(JSON.stringify({error:{message:"fixture compaction failure",type:"invalid_request_error"}}));return;}
     const content = summary ? "NATIVE_SUMMARY_FIXTURE" : "fixture answer";
     const input = summary ? 100 : body.model === "small" ? 50000 : 1800;
@@ -81,7 +90,7 @@ async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryE
       {type:"custom",customType:"umeko-compaction",id:"old-receipt",parentId:"old-user",timestamp:stamp,data:{version:1,mode:"manual",before:200,after:100,afterEstimated:true}}];
     writeFileSync(init.sessionFile,entries.map(JSON.stringify).join("\n")+"\n");
   }
-  return {calls,command,init,restart:async()=>{await stop();start();}};
+  return {calls,command,send,init,restart:async()=>{await stop();start();}};
 }
 
 function lifecycle(events, mode, terminal) {
@@ -165,3 +174,126 @@ for(const failure of ["cancel","error"]){
     assert.equal(events.find(e=>e.type==="state").messages.find(m=>m.compaction?.eventId===result.eventId).compaction.state,"failure");
   });
 }
+
+test("desktop public hook replays the exact healed OpenAI prefix and output limit", async t=>{
+  const f=await fixture(t);
+  Object.assign(f.init.models[0],{providerApi:"openai",wireApi:"openai",prefixCacheMode:"automatic"});
+  await f.command(f.init);
+  await f.command({type:"prompt",text:"older ".repeat(1000)});
+  await f.command({type:"prompt",text:"latest ".repeat(80)});
+  const prior=f.calls.at(-1);
+  const output=await f.command({type:"compact",customInstructions:"KEEP_HANDOFF"});
+  lifecycle(output,"manual","success");
+  const summary=f.calls.at(-1);
+  assert.ok(prior._umeko_image_session);
+  assert.equal(prior._umeko_auxiliary,undefined);
+  assert.equal(summary._umeko_auxiliary,true);
+  assert.ok(summary.tools?.length, "expected cached summary with tools");
+  assert.deepEqual(summary.messages.slice(0,-1),prior.messages);
+  assert.deepEqual(summary.tools,prior.tools);
+  assert.equal(summary.max_tokens,prior.max_tokens);
+  assert.match(JSON.stringify(summary.messages.at(-1)),/KEEP_HANDOFF/);
+});
+
+test("live compaction selection bypasses the main wire cache and resetting restores it", async t=>{
+  const f=await fixture(t);
+  Object.assign(f.init.models[0],{providerID:"chat",prefixCacheMode:"automatic"});
+  f.init.models[1].providerID="summary";
+  await f.command(f.init);
+  for (const selection of [{provider:"summary",alias:"small"}, null]) {
+    await f.command({type:"prompt",text:"earlier ".repeat(1000)});
+    await f.command({type:"prompt",text:"latest ".repeat(80)});
+    assert.equal(f.calls.at(-1).model,"wide");
+    f.send({type:"compaction_model",selection});
+    lifecycle(await f.command({type:"compact"}),"manual","success");
+    assert.equal(f.calls.at(-1).model,selection ? "small" : "wide");
+    assert.equal(f.calls.at(-1)._umeko_auxiliary,true);
+    assert.equal(!!f.calls.at(-1).tools?.length,!selection);
+  }
+});
+
+test("automatic compaction uses the stored selection but the main model threshold", async t=>{
+  const f=await fixture(t,{autoCompaction:true});
+  f.init.models[0].providerID="summary";
+  f.init.compactionModel={provider:"summary",alias:"wide"};
+  await f.command(f.init);
+  await f.command({type:"prompt",text:"older history ".repeat(1000)});
+  const result=await f.command({type:"prompt",model:"small",text:"recent history ".repeat(80)});
+  lifecycle(result,"auto","success");
+  assert.deepEqual(f.calls.map(c=>c.model),["wide","small","wide"]);
+});
+
+test("a missing pinned provider never reroutes the summary to a reused alias", async t=>{
+  const f=await fixture(t);
+  f.init.compactionModel={provider:"removed",alias:"small"};
+  f.init.models[1].providerID="other";
+  await f.command(f.init);
+  await f.command({type:"prompt",text:"older ".repeat(1000)});
+  await f.command({type:"prompt",text:"recent ".repeat(80)});
+  const [,result]=lifecycle(await f.command({type:"compact"},{errors:true}),"manual","failure");
+  assert.match(result.error,/压缩模型不可用/);
+  assert.equal(f.calls.length,2);
+});
+
+test("a wide session starts a real checkpoint at settlement with async disabled", async t=>{
+  const f=await fixture(t,{autoCompaction:true});
+  Object.assign(f.init.models[1],{contextWindow:1048576,providerApi:"openai",prefixCacheMode:"automatic"});
+  f.init.agent.compaction={targetWindow:80000};
+  await f.command(f.init);
+  await f.command({type:"prompt",text:"earlier context ".repeat(1000)});
+  const events=await f.command({type:"prompt",text:"next question ".repeat(80),model:"small"});
+  const start=events.findIndex(e=>e.type==="async_compaction" && e.state==="running");
+  const answer=events.findIndex(e=>e.type==="message" && e.role==="assistant");
+  assert.ok(answer>=0 && start>answer,JSON.stringify(events.map(e=>[e.type,e.state,e.role])));
+  assert.equal(events[start].threshold,47000);
+  assert.equal(events[start].contextWindow,1048576);
+});
+
+for (const single of [true,false]) test("emergency recovery verifies and resumes "+(single?"one huge input":"history after a gateway limit decrease"),async t=>{
+  const limits={cap:128000};
+  const f=await fixture(t,{limits});
+  await f.command(f.init);
+  if (!single) for (let i=0;i<8;i++) await f.command({type:"prompt",text:"history"+i+"a".repeat(21700)});
+  limits.cap=single?32768:16384;
+  const failed=await f.command({type:"prompt",text:"original-intent-"+ "z".repeat(single?152000:1600)},{errors:true});
+  const {id,file}=failed.find(e=>e.type==="state").session;
+  const original=readFileSync(file,"utf8");
+  const n=f.calls.length;
+  const events=await f.command({type:"compact",recovery:{id,window:0}},{errors:true});
+  const receipt=events.filter(e=>e.type==="compaction_event").at(-1);
+  assert.equal(receipt.state,"success",JSON.stringify(receipt));
+  assert.equal(receipt.window,limits.cap);
+  assert.equal(receipt.verified,true);
+  const summaries=f.calls.slice(n,-1);
+  assert.ok(summaries.length>2);
+  assert.ok(summaries.every(c=>!c.tools?.length && c.messages[0].role==="system" && c.messages[0].content.includes("checkpoint")));
+  const probe=f.calls.at(-1);
+  assert.equal(probe._umeko_auxiliary,true);
+  assert.ok(probe.tools?.length && probe.messages[0].role==="system");
+  assert.match(JSON.stringify(probe.messages),/Connectivity check only/);
+  assert.doesNotMatch(JSON.stringify(probe.messages),/original-intent-/);
+  assert.ok(readFileSync(file,"utf8").startsWith(original));
+  await f.restart();
+  await f.command({...f.init,sessionFile:file});
+  const resumed=await f.command({type:"prompt",text:"Can this session continue?"});
+  assert.equal(resumed.find(e=>e.type==="state").session.id,id);
+  assert.ok(f.calls.at(-1).max_tokens<=limits.cap/5,"restored output budget");
+  assert.ok(resumed.some(e=>e.type==="message" && e.text==="fixture answer"));
+  assert.match(JSON.stringify(f.calls.at(-1).messages),/NATIVE_SUMMARY_FIXTURE/);
+  assert.doesNotMatch(JSON.stringify(f.calls.at(-1).messages),/original-intent-/);
+});
+
+test("emergency recovery leaves original projection intact if verification fails", async t=>{
+  const limits={cap:32768};
+  const f=await fixture(t,{limits});
+  await f.command(f.init);
+  const saved=await f.command({type:"prompt",text:"remember-original-history"});
+  const {id,file}=saved.find(e=>e.type==="state").session;
+  limits.rejectProbe=true;
+  const events=await f.command({type:"compact",recovery:{id,window:16384}},{errors:true});
+  assert.equal(lifecycle(events,"manual","failure")[1].recoveryError,"verify");
+  assert.ok(!readFileSync(file,"utf8").split("\n").filter(Boolean).some(line=>JSON.parse(line).type==="compaction"));
+  limits.rejectProbe=false;
+  await f.command({type:"prompt",text:"still here?"});
+  assert.match(JSON.stringify(f.calls.at(-1).messages),/remember-original-history/);
+});

@@ -16,6 +16,22 @@ function registry(events = [], getConfig) {
   });
 }
 
+test("remote terminal receives a bare host and its SSH port independently of network sharing", async context => {
+  const environments = createRemoteEnvironments({
+    request: async () => ({ ok: true, environments: [{ ...settings, host: "user@build:2222" }] }),
+    getNetworkConfig: () => ({ enabled: true }),
+    emit() {},
+  });
+  context.mock.method(RemoteConnection.prototype, "waitForReady", async function () { this.sshClient = sshClient; });
+  context.mock.method(RemoteConnection.prototype, "commandProxyPort", () => 43321);
+  try {
+    const info = await environments.workspaceOp({ name: settings.name, op: "sshTarget" });
+    assert.equal(info.host, "user@build");
+    assert.equal(info.sshPort, 2222);
+    assert.match(info.shellSetup, /43321/);
+  } finally { environments.dispose(); }
+});
+
 test("SSH test exposes the chosen executable and actual failure; state events retain retry detail", async context => {
   context.mock.method(RemoteConnection.prototype, "waitForReady", async function () {
     this.options.onState("connecting", { sshClient });
@@ -138,4 +154,19 @@ test("invalid input and connection setup errors still return ordinary error resu
   assert.deepEqual(await environments.test({ name: "build" }), { ok: false, error: "Invalid SSH command" });
   assert.match((await environments.test({ name: "missing" })).error, /Unknown remote environment/);
   environments.dispose();
+});
+
+test("download progress reaches the desktop state event and is gone once connected", async context => {
+  const download = { asset: "codex-exec-server.tar.gz", cacheDir: "/cache", received: 1024, total: 4096 };
+  context.mock.method(RemoteConnection.prototype, "waitForReady", async function () {
+    this.options.onState("connecting", { download });
+    this.options.onState("connected", {});
+    return { cwd: "file:///work" };
+  });
+  const events = [], environments = registry(events);
+  try {
+    await environments.test({ name: settings.name });
+    assert.deepEqual(events[0], { type: "remote_environment_state", ...settings, state: "connecting", download });
+    assert.equal(events.at(-1).download, undefined);
+  } finally { environments.dispose(); }
 });

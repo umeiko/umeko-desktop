@@ -12,7 +12,7 @@ os.environ['UMEKO_DATA_DIR'] = tempfile.mkdtemp(prefix='umeko-streaming-ui-')
 os.environ['UMEKO_LANGUAGE'] = 'zh'
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
-from PySide6.QtCore import QEventLoop, QTimer, Qt, QMetaObject, Q_ARG, Q_RETURN_ARG
+from PySide6.QtCore import QEventLoop, QObject, QTimer, Qt, QMetaObject, Q_ARG, Q_RETURN_ARG
 from PySide6.QtTest import QTest
 from main import create_application
 
@@ -80,6 +80,26 @@ try:
             assert live_table[0], 'Table was not rendered as rich Markdown during the stream'
             assert any('S99' in plain(item) and '| 状态 |' not in plain(item) for item in editors()), 'Final table content is incomplete'
         reports.append(dict(scenario=name, chunks=(len(text)+31)//32, row_updates=updates[0], p95_gap_ms=round(sorted(gaps)[int(len(gaps)*.95)],2)))
+    # Selection across adjacent fences must not pick up a blank paragraph at
+    # a page break, even when earlier editors have left the viewport.
+    backend.newSession()
+    record = backend._view
+    record.phase = 'running'
+    record.messages = [{'role': 'user', 'text': 'fixture'}, {'role': 'assistant', 'text': ''}]
+    backend.chatChanged.emit()
+    lines = [f'print("中文𠮷 {i}")' for i in range(32)]
+    for i, line in enumerate(lines):
+        chunk = ('\n' if i else '') + f'~~~python\n{line}\n~~~'
+        backend._handle_pi_event(record, {'type': 'delta', 'text': chunk})
+    backend._publish_stream()
+    QTest.qWait(450)
+    last = backend.messageModel.rowCount() - 1
+    assert last > 1
+    selection = dict(anchor=dict(row=1, block=0, offset=0),
+                     cursor=dict(row=last, block=999999, offset=0))
+    assert backend._chat_selection_reader(selection)() == '\n\n'.join(lines)
+    view = window.findChild(QObject, 'conversation')
+    assert view.property('followTail') and view.property('nearBottom')
     assert not warnings, '\n'.join(warnings)
     print('STREAMING_UI_OK: '+json.dumps(reports), flush=True)
 finally:

@@ -233,7 +233,14 @@ export async function runRemoteProcess(connection, platform, {
       }
     }
   } finally {
-    if (terminateProcess) await terminate();
+    if (terminateProcess) {
+      if (aborted) {
+        // Send terminate over the socket immediately, but never stall user Stop cleanup.
+        await Promise.race([terminate(), new Promise(resolve => setTimeout(resolve, 150))]);
+      } else {
+        await terminate();
+      }
+    }
   }
 
   return {

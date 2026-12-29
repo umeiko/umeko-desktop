@@ -77,7 +77,7 @@ class ProviderCardActionTests(unittest.TestCase):
         self.secrets = self.manager._secrets(self.provider_id)
         self.secrets.set("session", {"access_token": SECRET})
         self.manager._package = lambda _record: (self.path, ({
-            "entrypoint": "fixture.py:create_provider", "auth": {"fields": []},
+            "id": "fixture", "entrypoint": "fixture.py:create_provider", "auth": {"fields": []},
         }, {}, {"type": "object"}))
         self.manager._config_path = lambda _id: self.path / "config.json"
         self.notices = []
@@ -245,6 +245,13 @@ class ProviderCardActionTests(unittest.TestCase):
         self.manager._submit(self.provider_id, "refresh", lambda _client: {"message": SECRET})
         self.settle()
         self.assertNotIn("Private keyring diagnostic", json.dumps(self.notices))
+
+    def test_unrelated_chat_does_not_delay_background_refresh(self):
+        client = self.activate()
+        self.host._models_busy = lambda provider_id=None: provider_id in (None, 'other-chat')
+        client.context.notify({"message": "Imported", "refreshModels": True})
+        self.settle()
+        self.assertEqual(client.refreshes, [True])
 
     def test_notification_refresh_resumes_after_active_task_finishes(self):
         client = self.activate()

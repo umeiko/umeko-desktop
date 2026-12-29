@@ -2,6 +2,13 @@ import { mcpNamespace } from '@earendil-works/pi-mcp';
 import { resolve } from 'node:path';
 
 const policyFields = new Set(['enabled', 'exposure', 'toolExposure', 'description']);
+const resourceTools = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']);
+
+export const restoredMcpToolsKey = Symbol.for('umeko:restored-mcp-tools');
+
+export function isMcpTool(name) {
+  return typeof name === 'string' && (name.startsWith('mcp__') || resourceTools.has(name));
+}
 
 export function mcpEntriesForTools(loaded, tools, registeredServers = new Map()) {
   const entries = loaded?.servers || [];
@@ -45,6 +52,10 @@ export function withMcpToolAllowlist(pi, allowed, registeredServers = new Map())
 }
 
 function connectionKey({ entry, transportEntry = entry, cwd, projectTrusted }) {
+  // The Database transport owns a session-scoped daemon lease and credentials.
+  // Sharing it would leak RUBIK_SESSION_TOKEN, grants, and export directories
+  // across chats that happen to use the same workspace.
+  if (entry?.name === 'umeko_database' || transportEntry?.name === 'umeko_database') return Symbol();
   const config = transportEntry.config;
   // 凭据和动态环境由各会话按原有规则解析。
   if ('url' in config || config.auth ||

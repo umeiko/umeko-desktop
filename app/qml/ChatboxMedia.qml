@@ -30,35 +30,77 @@ Column {
             readonly property bool inlineImage: item.kind === "image" && !!item.preview
             readonly property bool inlineAudio: item.kind === "audio" && typeof chatboxAudio !== "undefined"
             objectName: "chatboxCard_" + key
-            width: inlineAudio ? Math.min(root.width, Theme.control(350)) : inlineImage ? Math.min(root.width, 460, item.pixelWidth || 460) : Math.min(root.width, Math.min(400, Math.max(120, nameSize.advanceWidth + Theme.control(42) + (backend.cowork.active && previewable ? Theme.control(46) : 0))))
+            readonly property real previewSpace: previewTag.visible ? previewTag.implicitWidth + Theme.control(8) : 0
+            readonly property real formatSpace: formatTag.visible ? formatTag.implicitWidth + Theme.control(7) : 0
+            width: inlineAudio ? Math.min(root.width, Theme.control(350))
+                : inlineImage ? Math.min(root.width, 460, item.pixelWidth || 460)
+                : Math.min(root.width, Theme.control(400), Math.max(Theme.control(120),
+                    Math.ceil(nameSize.advanceWidth) + Theme.control(48) + previewSpace + formatSpace))
             height: content.implicitHeight
-            radius: inlineAudio ? 12 : 7
+            radius: inlineAudio ? 12 : 9
             color: inlineImage ? "transparent" : headerArea.pressed || contextMenu.visible ? Theme.accentBg : headerArea.interactionHovered ? Theme.hover : Theme.surface
             border.color: inlineImage ? "transparent" : headerArea.interactionHovered || contextMenu.visible ? Qt.alpha(Theme.accent, 0.45) : Theme.line
             Behavior on color { ColorAnimation { duration: 110 } }
             TextMetrics { id: nameSize; font: filename.font; text: filename.text }
             function open() {
+                // A copy of a server file: open the server file itself (fresh copy, host:path title).
+                if (item.source === "remote" && root.Window.window) { root.Window.window.previewChatImage(item, root.items); return }
                 if (item.kind === "web" && root.Window.window) root.Window.window.previewChatWeb(item, root.dataSource)
                 else if (previewable && root.Window.window) root.Window.window.previewChatDocument(
                     sheet ? Object.assign({}, item, {kind:"xlsx"}) : item, "", root.selectionController?.dataSource)
-                else if (inlineImage && root.Window.window) root.Window.window.previewChatImage(item, root.items)
+                else if ((inlineImage || item.kind === "video") && root.Window.window) root.Window.window.previewChatImage(item, root.items)
                 else backend.openChatboxPath(item.path, false)
             }
             Column {
                 id: content; width: parent.width; spacing: 6
                 Item {
                     visible: !card.inlineAudio
-                    width: parent.width; height: Theme.control(card.inlineImage ? 23 : 30)
-                    Glyph { visible: !card.inlineImage; x: 9; width: Theme.icon(14); height: Theme.icon(14); anchors.verticalCenter: parent.verticalCenter; name: card.item.kind === "web" ? "globe" : card.item.kind === "code" ? "code" : card.item.kind === "folder" ? "folder" : "file" }
+                    width: parent.width; height: Theme.control(card.inlineImage ? 23 : 34)
+                    FileArtwork {
+                        id: fileIcon
+                        objectName: "chatboxIcon_" + card.key
+                        active: !card.inlineImage && !card.inlineAudio
+                        visible: active
+                        fileName: card.item.path || card.item.name || ""
+                        kind: card.item.kind || ""
+                        x: Theme.control(8); width: Theme.icon(20); height: width
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
                     Text { font.family: Theme.fontFamily;
                         id: filename; objectName: "chatboxLabel_" + card.key
-                        x: card.inlineImage ? 0 : 16 + Theme.icon(14); width: parent.width - x - 8 - (previewTag.visible ? previewTag.width + 7 : 0); anchors.verticalCenter: parent.verticalCenter
+                        x: card.inlineImage ? 0 : fileIcon.x + fileIcon.width + Theme.control(7)
+                        width: Math.max(0, parent.width - x - Theme.control(9) - card.previewSpace - card.formatSpace)
+                        anchors.verticalCenter: parent.verticalCenter
                         text: card.inlineImage ? [card.item.name || card.item.title, card.item.mime || "image/" + (card.item.name || "").split(".").pop().toLowerCase(), root.sizeLabel(card.item.bytes || 0)].join(" · ") : card.item.title || card.item.name || I18n.t("文件")
                         textFormat: Text.PlainText; elide: Text.ElideMiddle; color: card.inlineImage ? Theme.muted : Theme.ink; font.pixelSize: Theme.font(card.inlineImage ? 11 : 12, visible, root.selectionController)
                     }
+                    // A custom title can hide the file's actual extension.
+                    Rectangle {
+                        id: formatTag
+                        objectName: "chatboxFormat_" + card.key
+                        visible: fileIcon.active && root.width >= Theme.control(170) &&
+                            /^[a-z0-9]{1,7}$/.test(fileIcon.suffix) && !filename.text.toLowerCase().endsWith("." + fileIcon.suffix)
+                        anchors.right: parent.right; anchors.rightMargin: Theme.control(9) + card.previewSpace
+                        anchors.verticalCenter: parent.verticalCenter
+                        implicitWidth: formatText.implicitWidth + Theme.control(10)
+                        implicitHeight: formatText.implicitHeight + Theme.control(4)
+                        radius: Theme.control(4)
+                        color: Qt.alpha(Theme.muted, 0.1)
+                        Text {
+                            id: formatText
+                            anchors.centerIn: parent
+                            text: fileIcon.suffix.toUpperCase()
+                            textFormat: Text.PlainText
+                            color: Theme.muted; font.family: Theme.fontFamily
+                            font.pixelSize: Theme.font(9); font.weight: Font.DemiBold
+                        }
+                    }
                     Text {
-                        id: previewTag; visible: backend.cowork.active && card.previewable
-                        text: backend.language === "en" ? "Preview" : "预览"; color: Theme.accent
+                        id: previewTag
+                        visible: card.item.kind === "video" || (backend.cowork.active && card.previewable)
+                        text: card.item.kind === "video" ? (backend.language === "en" ? "Play" : "播放")
+                              : (backend.language === "en" ? "Preview" : "预览")
+                        color: Theme.accent
                         anchors.right: parent.right; anchors.rightMargin: 9; anchors.verticalCenter: parent.verticalCenter
                         font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
                     }
@@ -68,8 +110,8 @@ Column {
                         anchors.fill: parent; acceptedButtons: Qt.LeftButton | Qt.RightButton
                         onClicked: mouse => { if (mouse.button === Qt.RightButton) contextMenu.popup(mouse.x, mouse.y); else card.open() }
                     }
-                    HoverTip { objectName: "chatboxTip_" + card.key; active: headerArea.interactionHovered && !headerArea.pressed && !contextMenu.visible; heading: card.item.title || card.item.name || ""; text: [card.item.path, card.item.caption, card.item.previewNote].filter(value => !!value).join("\n") }
-                    Accessible.role: Accessible.Button; Accessible.name: card.item.title || card.item.name || I18n.t("文件"); Accessible.description: card.item.path || ""
+                    HoverTip { objectName: "chatboxTip_" + card.key; active: headerArea.interactionHovered && !headerArea.pressed && !contextMenu.visible; heading: card.item.title || card.item.name || ""; text: [card.item.display || card.item.path, card.item.caption, card.item.previewNote].filter(value => !!value).join("\n") }
+                    Accessible.role: Accessible.Button; Accessible.name: card.item.title || card.item.name || I18n.t("文件"); Accessible.description: card.item.display || card.item.path || ""
                 }
                 Loader {
                     active: card.inlineAudio

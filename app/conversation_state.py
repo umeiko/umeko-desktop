@@ -30,6 +30,7 @@ class ConversationState(QObject):
         self.viewports = {}
         self.busy_value, self.status, self.usage = False, '', {}
         self.bounded_history = False
+        self.project_messages = None
         self.available, self.loading_value, self.error_value = False, False, ''
         self.compact = lambda: None
         self.submit = lambda text: False
@@ -124,10 +125,16 @@ class ConversationState(QObject):
 
     def update(self, messages):
         self._live_messages = messages
+        self.refresh()
+
+    def refresh(self):
+        messages = self._live_messages
         if self.bounded_history:
             messages = ChatModel.recent_compaction_interval(messages)
         if self._covered_ids:
             messages = [row for row in messages if row.get("entryId") not in self._covered_ids]
+        if self.project_messages:
+            messages = self.project_messages(messages)
         self.model.update(messages)
         self.chatChanged.emit()
 
