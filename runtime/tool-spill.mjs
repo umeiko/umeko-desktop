@@ -324,11 +324,19 @@ function isPathApostrophe(text, idx, openQuote) {
   const ch = text[idx];
   if (ch === '’' && openQuote === '‘') return /^[^‘’\r\n]*’/.test(text.slice(idx + 1));
   if (ch === "'" && openQuote === "'") {
-    const offset = text.slice(idx + 1).search(/['\r\n]/);
-    if (offset < 0) return false;
-    const nextQuoteIdx = idx + 1 + offset;
-    if (text[nextQuoteIdx] !== "'") return false;
-    return !NEW_PATH_START_RE.test(text.slice(nextQuoteIdx + 1));
+    // Paired quotes in trailing prose do not extend the path.
+    let remainingQuotes = 0, lastQuote = idx;
+    for (let i = idx + 1; i < text.length; i++) {
+      if (text[i] === '\r' || text[i] === '\n') break;
+      if (text[i] !== "'") continue;
+      if (NEW_PATH_START_RE.test(text.slice(i + 1))) break;
+      remainingQuotes++;
+      lastQuote = i;
+    }
+    if (!remainingQuotes) return false;
+    if (remainingQuotes % 2 === 1) return true;
+    // Multiple apostrophes can occur in a directory name before a separator.
+    return /^[^\s\\/]*[\\/]/.test(text.slice(idx + 1, lastQuote));
   }
   return true;
 }
