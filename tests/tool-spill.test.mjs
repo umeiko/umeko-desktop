@@ -417,6 +417,20 @@ test('Unicode apostrophes stay inside paths in summaries, desktop previews and s
     ['‘C:\\vault\\file.txt’now\rnext’', '‘[path]’now\rnext’'],
     ['‘C:\\vault\\file.txt’now\nnext’', '‘[path]’now\nnext’'],
   ];
+  await assertSpillPaths(t, cases);
+});
+
+test('double apostrophes allow spaces in paths while quoted prose stays visible', async t => {
+  await assertSpillPaths(t, [
+    ["'C:\\vault\\O'Brien's medical report.pdf'", "'[path]'"],
+    ["'C:\\O'Brien's Documents\\PRIVATE81.txt'", "'[path]'"],
+    ["'C:\\vault\\O'Brien's folder'", "'[path]'"],
+    ["'C:\\张'三'四\\PRIVATE82.txt'", "'[path]'"],
+    ["打开'C:\\vault\\file.txt'后打开'readme.md'。", "打开'[path]'后打开'readme.md'。"],
+  ]);
+});
+
+async function assertSpillPaths(t, cases) {
   const ctx = fixture(t);
   const toolName = 'mcp__fixture__list';
   const lines = cases.map(([line]) => line);
@@ -433,7 +447,7 @@ test('Unicode apostrophes stay inside paths in summaries, desktop previews and s
   const jsonl = fs.readFileSync(ctx.sessionFile, 'utf8');
   assert.ok(jsonl.includes(JSON.stringify(expected)));
   assert.doesNotMatch(jsonl, /vault|Brien|Ávila|Лук|ян|PRIVATE\d+|CURLY61/);
-});
+}
 
 test('inline root dotfiles are hidden in text and nested preview keys and values', async t => {
   const ctx = fixture(t);

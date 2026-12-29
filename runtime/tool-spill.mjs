@@ -316,6 +316,7 @@ const pairs = { '(': ')', '[': ']', '{': '}', '（': '）' };
 
 const PATH_APOSTROPHE_BEFORE_RE = /[\p{L}\p{N}\p{M}]$/u;
 const PATH_APOSTROPHE_AFTER_RE = /^[\p{L}\p{N}\p{M}]/u;
+const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const NEW_PATH_START_RE = /^(?:[A-Za-z]:[\\/]|\\\\|\/(?=\S))/;
 
 function isPathApostrophe(text, idx, openQuote) {
@@ -325,18 +326,28 @@ function isPathApostrophe(text, idx, openQuote) {
   if (ch === '’' && openQuote === '‘') return /^[^‘’\r\n]*’/.test(text.slice(idx + 1));
   if (ch === "'" && openQuote === "'") {
     // Paired quotes in trailing prose do not extend the path.
-    let remainingQuotes = 0, lastQuote = idx;
+    let remainingQuotes = 0, nextQuoteIdx, lastQuoteIdx;
     for (let i = idx + 1; i < text.length; i++) {
       if (text[i] === '\r' || text[i] === '\n') break;
       if (text[i] !== "'") continue;
       if (NEW_PATH_START_RE.test(text.slice(i + 1))) break;
+      nextQuoteIdx ??= i;
       remainingQuotes++;
-      lastQuote = i;
+      lastQuoteIdx = i;
     }
     if (!remainingQuotes) return false;
     if (remainingQuotes % 2 === 1) return true;
-    // Multiple apostrophes can occur in a directory name before a separator.
-    return /^[^\s\\/]*[\\/]/.test(text.slice(idx + 1, lastQuote));
+    const isCjkBefore = CJK_CHAR_RE.test(Array.from(text.slice(Math.max(0, idx - 2), idx)).at(-1));
+    const isCjkAfter = CJK_CHAR_RE.test(String.fromCodePoint(text.codePointAt(idx + 1)));
+    if (isCjkBefore !== isCjkAfter) return false;
+
+    const tailToLastQuote = text.slice(idx + 1, lastQuoteIdx);
+    // A separate quoted label such as then 'OK/Cancel' can contain a slash.
+    if (/\\/.test(tailToLastQuote)) return true;
+    if (tailToLastQuote.includes('/') && !/^[^'/]*\s'[^']*$/.test(tailToLastQuote)) return true;
+    if (/\.[A-Za-z0-9_-]{1,12}$/.test(tailToLastQuote)) return true;
+    return !isCjkBefore && !isCjkAfter &&
+      /^'(?:s|t|d|m|re|ve|ll)(?![A-Za-z0-9])/i.test(text.slice(nextQuoteIdx));
   }
   return true;
 }
