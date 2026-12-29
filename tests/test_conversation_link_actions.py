@@ -42,6 +42,8 @@ def offscreen_suite():
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtQuick import QQuickWindow  # Register the window Python wrapper.
     from PySide6.QtWidgets import QApplication
+    from app.conversation_state import ConversationState
+    from app.text_links import resolve_spans
     from app.syntax_highlight import register_text_types
     import shiboken6
 
@@ -131,6 +133,7 @@ import "QML_DIRECTORY" as Umeko
 ApplicationWindow {
     width: 900; height: 680; visible: true; color: Umeko.Theme.bg
     title: "Conversation link fixture"
+    property string earlierText: ""
     function linkAtOffset(editor, offset) {
         const r = editor.positionToRectangle(offset)
         return editor.conversationLinkAt(r.x + 1, r.y + r.height / 2)
@@ -145,6 +148,14 @@ ApplicationWindow {
                color: Umeko.Theme.ink; font.pixelSize: 21; font.family: Umeko.Theme.fontFamily }
         Text { text: backend.language === "zh" ? "测试对话" : "Test conversation"
                color: Umeko.Theme.muted; font.pixelSize: 12; font.family: Umeko.Theme.fontFamily }
+        Loader {
+            width: parent.width
+            active: earlierText.length > 0
+            sourceComponent: Umeko.MessageBody {
+                width: parent.width; messageIndex: 2
+                selectionController: selection; text: earlierText
+            }
+        }
         Umeko.MessageBody {
             objectName: "assistantBody"; width: parent.width; messageIndex: 0
             selectionController: selection; text: backend.messageText
@@ -251,6 +262,89 @@ ApplicationWindow {
 
         def tearDown(self):
             self.assertEqual(self.h.warnings, [], "\n".join(self.h.warnings))
+
+        def shown_conversation(self):
+            self.h.backend.update(useRenderer=True)
+            state = ConversationState(self.h.backend)
+            self.addCleanup(state.close)
+            self.h.find("chatSelection").setProperty("dataSource", state)
+            return state
+
+        def set_conversation_busy(self, state, busy):
+            state.busy_value = busy
+            state.update([])
+
+        def test_streaming_subagent_scans_once_when_it_finishes(self):
+            h = self.h
+            state = self.shown_conversation()
+            self.set_conversation_busy(state, True)
+            url = "https://example.com/new"
+            with patch("app.text_links.resolve_spans", wraps=resolve_spans) as scan:
+                h.backend.update(messageText="First " + url)
+                h.anchors(h.prose())
+                h.backend.update(messageText="First " + url + " and more text")
+                h.anchors(h.prose())
+                self.assertEqual(scan.call_count, 0)
+
+                self.set_conversation_busy(state, False)
+                self.assertEqual(h.anchors(h.prose())[0]["info"]["target"], url)
+                self.assertEqual(scan.call_count, 1)
+
+        def test_subagent_keeps_earlier_links_while_deferring_new_links(self):
+            h = self.h
+            state = self.shown_conversation()
+            old_url = "https://example.com/earlier"
+            h.window.setProperty("earlierText", old_url)
+            earlier = h.find("selectText_2_0")
+            old_link = h.anchors(earlier)[0]
+            self.assertEqual(old_link["info"]["target"], old_url)
+
+            self.set_conversation_busy(state, True)
+            h.backend.update(messageText="New reply https://example.com/later")
+            self.assertEqual(h.anchors(earlier)[0]["info"]["target"], old_url)
+            h.activate(earlier, old_link, Qt.LeftButton)
+            self.assertIn(("url", old_url), h.backend.calls)
+            self.assertTrue(all(not row["info"] for row in h.anchors(h.prose())))
+
+        def test_idle_subagent_links_work_when_parent_is_busy(self):
+            h = self.h
+            self.shown_conversation()
+            url = "https://example.com/finished"
+            h.backend.update(busy=True, messageText="See " + url)
+            editor = h.prose()
+            links = [row for row in h.anchors(editor) if row["info"]]
+            self.assertEqual([row["info"]["target"] for row in links], [url])
+            h.activate(editor, links[0], Qt.LeftButton)
+            self.assertIn(("url", url), h.backend.calls)
+
+        def test_switch_from_streaming_subagent_to_finished_and_back(self):
+            h = self.h
+            state = self.shown_conversation()
+            streaming_url = "https://example.com/live"
+            finished_url = "https://example.com/done"
+
+            def show(key, busy, url):
+                state.switch_to(key)
+                self.set_conversation_busy(state, busy)
+                h.backend.update(messageText="See " + url)
+                return [row["info"]["target"] for row in h.anchors(h.prose()) if row["info"]]
+
+            self.assertEqual(show("live", True, streaming_url), [])
+            self.assertEqual(show("done", False, finished_url), [finished_url])
+            self.assertEqual(show("live", True, streaming_url), [])
+
+        def test_conversation_state_idle_notification_resumes_links(self):
+            h = self.h
+            state = self.shown_conversation()
+            self.set_conversation_busy(state, True)
+            url = "https://example.com/conversation"
+            h.backend.update(busy=True, messageText="See " + url)
+            editor = h.prose()
+            self.assertTrue(all(not row["info"] for row in h.anchors(editor)))
+
+            self.set_conversation_busy(state, False)
+            targets = [row["info"]["target"] for row in h.anchors(editor) if row["info"]]
+            self.assertEqual(targets, [url])
 
         def test_prepared_history_keeps_file_targets_across_refresh(self):
             from app.chat_presentation import HistoryPresentation

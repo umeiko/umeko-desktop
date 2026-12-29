@@ -24,9 +24,11 @@ from pathlib import Path
 
 from .chat_model import ACTIVITY_BATCH_SIZE, ChatModel
 from .message_attachments import split_attachments
-from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, automatic_vision_view, background_job_view, widget_message_view
+from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, subagent_status, automatic_vision_view, background_job_view, widget_message_view
 
-SCHEMA = 14
+# Both the old display encoding and the subagent projection used version 14.
+SCHEMA = 15
+INDEX_TABLES = ('entries', 'native', 'branch', 'display', 'questions', 'subagents', 'meta')
 LARGE_FILE = 256 * 1024
 # Direct openSession() parses only tiny files inline; anything larger loads off the UI thread.
 SYNC_PREVIEW_MAX_BYTES = 16 * 1024
@@ -62,6 +64,7 @@ _SCHEMA_SQL = '''
     CREATE INDEX IF NOT EXISTS display_logical ON display(logical);
     CREATE TABLE IF NOT EXISTS questions(seq INTEGER PRIMARY KEY,row INTEGER,title TEXT);
     CREATE INDEX IF NOT EXISTS questions_row ON questions(row);
+    CREATE TABLE IF NOT EXISTS subagents(seq INTEGER,id TEXT,PRIMARY KEY(seq,id));
 '''
 
 
@@ -371,6 +374,15 @@ def estimated_height(row):
                        max(text.count('\n'), len(text) / 70) * 22))
 
 
+def unfinished_children(row):
+    """IDs of the children a display row stores as queued or running."""
+    agents = [tool.get('subagent') for tool in row.get('tools', ()) if isinstance(tool, dict)]
+    agents += [agent for step in row.get('activity', ()) if isinstance(step, dict) and step.get('kind') == 'subagents'
+               for agent in step.get('agents', ())]
+    return {agent['id'] for agent in agents if isinstance(agent, dict) and isinstance(agent.get('id'), str)
+            and not agent.get('resumeCall') and agent.get('status') in ('queued', 'running')}
+
+
 class Database(sqlite3.Connection):
     def __exit__(self, *args):
         try:
@@ -477,6 +489,8 @@ class Snapshot:
     size: int = 0
     mtime_ns: int = 0
     active_compactions: frozenset = frozenset()
+    # (display seq, child id) of children stored as queued or running.
+    subagent_rows: tuple = ()
     focus_row: int = -1
     row_metadata: tuple = ()
     row_offset: int = 0
@@ -508,11 +522,26 @@ class Snapshot:
     def key(self, row):
         return self.database, self.revision, row + self.row_offset
 
-    def cached(self, row):
-        return compaction_status(self.repository.cache.get(self.key(row)), self.active_compactions)
+    def cached(self, row, live_subagents=frozenset()):
+        """A cached row resolved with the given live children (a cold read by default).
 
-    def page(self, page):
-        cached = {row:self.cached(row) for row in range(page * PAGE_ROWS, min(self.count, (page + 1) * PAGE_ROWS))}
+        None for live_subagents keeps stored child states without reading child files.
+        """
+        return self.resolve(self.repository.cache.get(self.key(row)), live_subagents)
+
+    def resolve(self, value, live_subagents=frozenset()):
+        # The index keeps stored states; live identities apply only when read.
+        return subagent_status(compaction_status(value, self.active_compactions), live_subagents)
+
+    def page(self, page, live_subagents=frozenset()):
+        return {row:self.resolve(value, live_subagents) for row, value in self.warm(page).items()}
+
+    def warm(self, page):
+        """One page with its stored states, read into the shared cache when missing.
+
+        Warming never reads child transcripts; page() resolves for the reader.
+        """
+        cached = {row:self.repository.cache.get(self.key(row)) for row in range(page * PAGE_ROWS, min(self.count, (page + 1) * PAGE_ROWS))}
         if all(value is not None for value in cached.values()):
             return cached
         with _open_connection(self.database, readonly=True) as db:
@@ -523,11 +552,11 @@ class Snapshot:
                 value = json.loads(zlib.decompress(row['body']))
                 value.update(_logical=row['logical'], continuation=bool(row['continuation']), segmentLast=bool(row['last']))
                 self.repository.cache.put(self.key(row['seq'] - self.row_offset), value)
-                result[row['seq'] - self.row_offset] = compaction_status(value, self.active_compactions)
+                result[row['seq'] - self.row_offset] = value
         return result
 
-    def row(self, row):
-        return self.page(row // PAGE_ROWS).get(row, {})
+    def row(self, row, live_subagents=frozenset()):
+        return self.page(row // PAGE_ROWS, live_subagents).get(row, {})
 
     def metadata(self, row):
         if self.row_metadata:
@@ -893,7 +922,7 @@ class TranscriptRepository:
         if snapshot.count:
             target = min(snapshot.count - 1, focus) if focus >= 0 else snapshot.count - 1
             t_pg = time.monotonic()
-            snapshot.page(target // PAGE_ROWS)
+            snapshot.warm(target // PAGE_ROWS)
             _add_timing(timings, 'io_ms', time.monotonic() - t_pg)
             from dataclasses import replace
             snapshot = replace(snapshot, focus_row=target)
@@ -974,7 +1003,7 @@ class TranscriptRepository:
                     )
                     if snapshot.count:
                         t_pg = time.monotonic()
-                        snapshot.page((snapshot.count - 1) // PAGE_ROWS)
+                        snapshot.warm((snapshot.count - 1) // PAGE_ROWS)
                         _add_timing(timings, 'io_ms', time.monotonic() - t_pg)
                         snapshot = replace(snapshot, focus_row=snapshot.count - 1)
                     if timings is not None:
@@ -1052,7 +1081,7 @@ class TranscriptRepository:
         snapshot = replace(snapshot, partial=True, origin=str(file), size=stat.st_size, mtime_ns=stat.st_mtime_ns)
         if snapshot.count:
             t_pg = time.monotonic()
-            snapshot.page((snapshot.count - 1) // PAGE_ROWS)
+            snapshot.warm((snapshot.count - 1) // PAGE_ROWS)
             _add_timing(timings, 'io_ms', time.monotonic() - t_pg)
             snapshot = replace(snapshot, focus_row=snapshot.count - 1)
         if timings is not None:
@@ -1287,7 +1316,7 @@ class TranscriptRepository:
                     db.execute('PRAGMA journal_mode=WAL')
                 db.execute('PRAGMA synchronous=NORMAL')
             has_meta = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
-            if not has_meta:
+            if not has_meta or db.execute("SELECT 1 FROM meta WHERE key='schema' AND value=?", (schema,)).fetchone() is None:
                 db.executescript(_SCHEMA_SQL)
             meta = dict(db.execute('SELECT key,value FROM meta'))
             previous_revision = int(meta.get('revision', 0))
@@ -1305,7 +1334,7 @@ class TranscriptRepository:
             if scan is not None:
                 if reset or scan.get('reset'):
                     reset = True
-                    for table in ('entries', 'native', 'branch', 'display', 'questions', 'meta'):
+                    for table in INDEX_TABLES:
                         db.execute('DELETE FROM ' + table)
                     meta = {}
                 rows = scan.get('entries', ())
@@ -1333,7 +1362,7 @@ class TranscriptRepository:
             else:
                 if reset or py_scan['reset']:
                     reset = True
-                    for table in ('entries', 'native', 'branch', 'display', 'questions', 'meta'):
+                    for table in INDEX_TABLES:
                         db.execute('DELETE FROM ' + table)
                     meta = {}
                 if py_scan['rows']:
@@ -1425,6 +1454,7 @@ class TranscriptRepository:
             old_tail = db.execute(tail_sql, (stable_rows,)).fetchall() if append else ()
             db.execute('DELETE FROM display WHERE last_native>=?', (rebuild,))
             db.execute('DELETE FROM questions WHERE row >= (SELECT COUNT(*) FROM display)')
+            db.execute('DELETE FROM subagents WHERE seq >= (SELECT COUNT(*) FROM display)')
             t_proj = time.monotonic()
             self._project(db, file, cwd, rebuild, cancelled, workspace)
             _add_timing(timings, 'parse_ms', time.monotonic() - t_proj)
@@ -1460,7 +1490,8 @@ class TranscriptRepository:
 
     def _snapshot_from_db(self, file, database, meta, parsed, db):
         metadata = tuple((sys.intern(row[0]), row[1], bool(row[2])) for row in db.execute('SELECT role,hint,continuation FROM display ORDER BY seq'))
-        return Snapshot(self, str(file), str(database), int(meta['revision']), int(meta['count']), int(meta['native_count']), int(meta['question_count']), meta.get('leaf', ''), parsed, int(meta['size']), int(meta['mtime']), row_metadata=metadata,
+        children = tuple((row[0], row[1]) for row in db.execute('SELECT seq,id FROM subagents ORDER BY seq'))
+        return Snapshot(self, str(file), str(database), int(meta['revision']), int(meta['count']), int(meta['native_count']), int(meta['question_count']), meta.get('leaf', ''), parsed, int(meta['size']), int(meta['mtime']), row_metadata=metadata, subagent_rows=children,
                         prefix_revision=int(meta.get('prefix_revision', -1)), prefix_rows=int(meta.get('prefix_rows', 0)),
                         body_revision=int(meta.get('body_revision', meta['revision'])))
 
@@ -1574,6 +1605,7 @@ class TranscriptRepository:
                         # Older child snapshots may contain split UTF-16 pairs.
                         body = zlib.compress(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode(errors='replace'), 1)
                         db.execute('INSERT INTO display VALUES(?,?,?,?,?,?,?,?,?)', (seq, first, last, row['role'], hint, body, logical, int(continuation), 1))
+                        db.executemany('INSERT OR IGNORE INTO subagents VALUES(?,?)', ((seq, child) for child in unfinished_children(value)))
                         if seq and continuation:
                             db.execute('UPDATE display SET last=0 WHERE seq=? AND logical=?', (seq - 1, logical))
                         seq += 1

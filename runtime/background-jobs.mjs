@@ -13,6 +13,8 @@ import { launchCommand } from "./command-process.mjs";
 import { formatCommandOutput, outputWindow } from "./command-output.mjs";
 import { POWERSHELL_DISABLED, sandboxCommand, sandboxFailure, windowsPowerShellEnabled } from "./windows-sandbox.mjs";
 
+const { preparePowerShellScript } = process.platform === "win32" ? await import("./powershell-script.mjs") : {};
+
 const modelBytesPerStream = 20_000;
 const monitorBytesPerStream = 32 * 1024;
 const monitorInputLimit = 16 * 1024;
@@ -40,9 +42,19 @@ function gbkPageSize(buffer, count, bytesRead, finished) {
     if (lead < 0x81 || lead > 0xfe) { i++; continue; }
     if (i + 1 >= bytesRead) return finished ? i + 1 : i;
     const trail = buffer[i + 1];
-    if (trail < 0x40 || trail === 0x7f || trail > 0xfe) { i++; continue; }
-    if (i + 2 > count) return i === 0 ? 2 : i;
-    i += 2;
+    let width = 1;
+    if (trail >= 0x30 && trail <= 0x39) {
+      // GB18030 四字节字符的第二和第四个字节都是数字。
+      const third = buffer[i + 2];
+      const fourth = buffer[i + 3];
+      const thirdIsLead = third >= 0x81 && third <= 0xfe;
+      if (!finished && (i + 2 >= bytesRead || (thirdIsLead && i + 3 >= bytesRead))) return i;
+      if (thirdIsLead && fourth >= 0x30 && fourth <= 0x39) width = 4;
+    } else if (trail >= 0x40 && trail !== 0x7f && trail <= 0xfe) {
+      width = 2;
+    }
+    if (i + width > count) return i === 0 ? width : i;
+    i += width;
   }
   return i;
 }
@@ -151,20 +163,26 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     const { policy, notice } = await waitForSandbox?.(signal, { report: true, file: shell }) || {};
     if (disposed || signal?.aborted) throw new Error("aborted");
     if (shellName === "powershell" && !windowsPowerShellEnabled(policy)) throw new Error(POWERSHELL_DISABLED);
-    const launch = sandboxCommand({ file: shell, args: commandTransport === "argv" ? [...args, command] : args,
-      cwd: workingDirectory, env, workspace, policy, stdinOpen });
+    const wrap = (file, argv) => sandboxCommand({ file, args: argv, cwd: workingDirectory, env, workspace, policy, stdinOpen });
+    const usesPowerShellScript = commandTransport === "argv" && process.platform === "win32" && shellName.toLowerCase() === "powershell" &&
+      args.at(-1)?.toLowerCase() === "-command";
+    const launch = usesPowerShellScript
+      ? preparePowerShellScript(shell, args, command, { wrap, directory: policy?.enabled ? policy.temp : directory })
+      : wrap(shell, commandTransport === "argv" ? [...args, command] : args);
     outputEncoding ??= process.platform === "win32" ? "auto" : "utf8";
-    const inspectOutput = launch.level === "off" && await observeOutput(command, workingDirectory, expectedOutput);
-    if (disposed || signal?.aborted) throw new Error("aborted");
     // Direct spawn opens both logs before argument validation or the async
     // error event. A failed start returns no ID with which to retrieve them.
     const discardLogs = () => Promise.allSettled([logPath, errPath].map(path => rm(path, { force: true })));
-    let child;
+    let child, inspectOutput;
     try {
-      child = launchCommand({ host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth, commandLogProfile,
-        file: launch.file, fileArgs: launch.args, cwd: workingDirectory, logPath, errPath, logId: id, env: launch.env, stdinOpen });
+      inspectOutput = launch.level === "off" && await observeOutput(command, workingDirectory, expectedOutput);
+      if (disposed || signal?.aborted) throw new Error("aborted");
+      child = launchCommand({ host, hostScript, nativeHost, commandHostEndpoint, commandHostAuth,
+        commandLogProfile, file: launch.file, fileArgs: launch.args, cwd: workingDirectory,
+        logPath, errPath, logId: id, env: launch.env, stdinOpen });
     } catch (error) {
       await discardLogs();
+      launch.cleanup?.();
       throw error;
     }
     const job = { id, command, cwd: workingDirectory, child, shellName, logPath, errPath, toolCallId, owner, outputEncoding, stdinOpen,
@@ -183,6 +201,8 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       await ready;
       job.exitCode = result.code; job.signal = result.signal ?? null; job.error = result.error;
       job.cleanup = { cleanup: result.cleanup, remaining: result.remaining };
+      try { launch.cleanup?.(); }
+      catch (error) { job.error ||= error.message; }
       if (launch.level !== "off" && result.code && !job.reason && !result.error) {
         let stderr = "";
         try {

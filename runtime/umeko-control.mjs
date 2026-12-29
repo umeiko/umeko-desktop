@@ -248,6 +248,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
         promptGuidelines: ['Use umeko_desktop help for unfamiliar operations. A queued operation has not completed yet.'],
         description: 'Inspect and configure this Umeko desktop. Call a task-specific tool by its own name when available. Use help topic "cowork" for Coworker roles and action cards. Use help with topic "settings" for completion sounds and desktop pet speech or "themes" for color themes and chat wallpaper. Use widgets.list or widgets.docs to discover unfamiliar Widget interfaces. Queued or accepted operations are not completed.' +
           (globalCoordinator ? '' : ' For another desktop chat use sessions.list, sessions.send(id, text), sessions.status(requestId), then sessions.result(requestId, waitSeconds=30). For context overflow use sessions.recover(id) from another chat, then sessions.result. Reuse the requestId until done. See help topic "sessions".') +
+          ' For widgets.call, read result on completed or failed. On accepted, use requestId with widgets.result.' +
           (canRunPiCommand() ? ' Use pi.run with arguments.command (and optional scope: global or project) for commands in the embedded Pi session.' : ''),
         parameters: Type.Object({ operation: Type.String({ minLength: 1, maxLength: 80, description: 'Desktop operation name, such as help or models.list' }),
           arguments: Type.Optional(Type.Record(Type.String(), Type.Unknown(), {description: 'Parameters documented for this operation'})) }),

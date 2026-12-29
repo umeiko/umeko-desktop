@@ -171,6 +171,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
         controller.close()
         raise RuntimeError("QML 界面加载失败")
     record_startup_phase("qml_loaded", duration_ms=(time.monotonic() - qml_t0) * 1000.0)
+    controller.chatSearch.observe_panel(engine.rootObjects()[0])
     controller._window_chrome = NativeWindowChrome(engine.rootObjects()[0], controller, controller)
     from app.font_shortcuts import WindowFontShortcuts
     controller._font_shortcuts = WindowFontShortcuts(engine.rootObjects()[0], controller)

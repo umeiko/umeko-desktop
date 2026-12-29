@@ -9,6 +9,8 @@ from .pi_runtime import node_executable
 
 
 class ConversationSearch(QAbstractListModel):
+    IDLE_MS = 60_000
+    CLOSED_IDLE_MS = 8_000
     changed = Signal()
     jumpReady = Signal(int, str)
 
@@ -28,7 +30,7 @@ class ConversationSearch(QAbstractListModel):
         self._idle = QTimer(self)
         self._idle.setSingleShot(True)
         self._idle.setTimerType(Qt.PreciseTimer)
-        self._idle.setInterval(60_000)
+        self._idle.setInterval(self.IDLE_MS)
         self._idle.timeout.connect(self._reap)
         self._kill_timer = QTimer(self)
         self._kill_timer.setSingleShot(True)
@@ -148,6 +150,16 @@ class ConversationSearch(QAbstractListModel):
         if self._start():
             self._retry = None if retry else job
             self._write(job)
+
+    def observe_panel(self, window):
+        def visibility_changed():
+            # Changing an active QTimer interval restarts it. An inactive one
+            # stays stopped until done/error, including cancellation's ACK.
+            visible = window.property('searchVisible')
+            self._idle.setInterval(self.IDLE_MS if visible else self.CLOSED_IDLE_MS)
+
+        window.searchVisibleChanged.connect(visibility_changed)
+        visibility_changed()
 
     def _reap(self):
         worker = self._worker

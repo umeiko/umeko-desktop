@@ -30,6 +30,17 @@ class TranscriptIndexTests(unittest.TestCase):
     def message(self, id, parent, role, text, **values):
         return {'type':'message', 'id':id, 'parentId':parent, 'message':{'role':role, 'content':text, **values}}
 
+    def test_rebuild_version_14_cache_without_subagent_table(self):
+        self.write([self.message('u', None, 'user', 'hello')])
+        snapshot = self.repo.open(self.file)
+        with transcript_index.connect(snapshot.database) as db:
+            db.execute('DROP TABLE subagents')
+            db.execute("UPDATE meta SET value='14' WHERE key='schema'")
+        refreshed = TranscriptRepository(self.path / 'cache').open(self.file)
+        self.assertGreater(refreshed.revision, snapshot.revision)
+        self.assertEqual(refreshed.subagent_rows, ())
+        self.assertEqual(refreshed.row(0)['text'], 'hello')
+
     def test_mcp_history_filters_private_ui_and_repairs_surrogates(self):
         metadata = {'_meta': {'ui': {'resourceUri': 'ui://fixture/card', 'token': 'hidden'}, 'private': 'hidden'},
                     'structuredContent': {'bad\ud800': ['a\udfffb', 10**20, 10**20 + 1, '🌙']}}
@@ -586,10 +597,10 @@ class TranscriptIndexTests(unittest.TestCase):
         entries = [self.message(str(i),str(i-1) if i else None,'user' if i%2==0 else 'assistant',f'Body {i} '+('text '*30)) for i in range(200)]
         self.write(entries)
         before=self.file.read_bytes()
-        pages=[];page=Snapshot.page
+        pages=[];warm=Snapshot.warm
         def read(snapshot,number):
-            pages.append(number);return page(snapshot,number)
-        with patch.object(Snapshot,'page',read):
+            pages.append(number);return warm(snapshot,number)
+        with patch.object(Snapshot,'warm',read):
             snapshot=self.repo.open(self.file,focus=100)
         self.assertEqual(snapshot.focus_row,100)
         self.assertEqual(pages,[100//PAGE_ROWS])

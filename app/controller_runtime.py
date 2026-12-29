@@ -14,7 +14,7 @@ from PySide6.QtCore import QProcess, QTimer
 
 from .pi_runtime import node_executable
 from .webview import configuration as webview_configuration
-from .transcripts import tool_view, compaction_view, compaction_status, patch_files
+from .transcripts import tool_view, compaction_view, compaction_status, subagent_status, patch_files
 from .message_attachments import attachment_prompt, split_attachments
 from .database import TABLE_SUFFIXES, check_tables
 from .database_knowledge import DOCUMENT_SUFFIXES
@@ -531,7 +531,13 @@ class PiControllerMixin:
             if not new_id or (fork_source_id and new_id == fork_source_id) or other_live is not None:
                 return
         old_id = record.id
-        old_owned_by_other = bool(
+        # An in-process switch away from a saved file must leave its row and
+        # metadata in place. Only a draft (or the same file) is promoted.
+        switched = bool(old_id and old_id != new_id and record.file
+                        and os.path.normcase(record.file) != os.path.normcase(info.get("file") or ""))
+        if switched:
+            record.file = ""
+        old_owned_by_other = switched or bool(
             old_id and (
                 (fork_source_id and old_id == fork_source_id)
                 or any(r is not record and r.id == old_id for r in live_records)
@@ -547,12 +553,25 @@ class PiControllerMixin:
         metadata = self.store.data["sessionMeta"].setdefault(record.id, {})
         if old_metadata:
             metadata.update(old_metadata)
+        if switched:
+            record.database_enabled = metadata.get("databaseEnabled")
+            record.data_qa_id = metadata.get("dataQaId", "")
+            record.workbench = self._workbenches.restore(metadata)
+        restore_settings = old_id != new_id and any(
+            key in metadata for key in ("reasoningEffort", "extensionModes", "skillModes", "blockedTools", "piCapabilities")
+        )
         save_scope(record, metadata)
-        metadata["reasoningEffort"] = record.reasoning_effort
-        metadata["extensionModes"] = record.extension_modes
-        metadata["skillModes"] = record.skill_modes
-        metadata["blockedTools"] = record.blocked_tools
-        metadata["piCapabilities"] = record.pi_capabilities
+        if restore_settings:
+            effort = record.reasoning_effort
+            self._apply_session_settings(record, metadata)
+            if record is self._view and effort != record.reasoning_effort:
+                self.reasoningChanged.emit()
+        else:
+            metadata["reasoningEffort"] = record.reasoning_effort
+            metadata["extensionModes"] = record.extension_modes
+            metadata["skillModes"] = record.skill_modes
+            metadata["blockedTools"] = record.blocked_tools
+            metadata["piCapabilities"] = record.pi_capabilities
         if record.database_enabled is not None:
             metadata["databaseEnabled"] = bool(record.database_enabled)
         if getattr(record, "data_qa_id", ""):
@@ -1892,7 +1911,12 @@ class PiControllerMixin:
                 self.user_hooks.record(record.workspace or str(self.store.default_workspace), event['rows'])
             return
         if kind == 'umeko_request':
+            widget_call = event.get('operation') == 'widgets.call'
+            process = record.process if widget_call else None
+
             def respond(result):
+                if widget_call and record.process is not process:
+                    return
                 self._write_pi({'type': 'umeko_response', 'id': event.get('id'), 'result': result}, record)
 
             request = {'operation': event.get('operation'), 'arguments': event.get('arguments', {})}
@@ -2476,7 +2500,8 @@ class PiControllerMixin:
                 self._queue_transcript_index(record, event['indexedHistory'].get('leafId'), canonical=True)
             else:
                 active = {record.compaction_event_id} if record.process and record.compaction_running else set()
-                record.messages = [compaction_status(message, active) for message in event["messages"]]
+                live = {identifier for identifier, row in record.subagents.items() if row.get("status") in ("queued", "running")} if record.process else set()
+                record.messages = self._resolve_children(record, event["messages"], lambda message, counts: subagent_status(compaction_status(message, active), live, counts))
                 _inject_async_compaction_notice(record)
                 record.history, record.tree = [], event["tree"]
                 record.transcript, record.loaded = None, True
@@ -2497,7 +2522,7 @@ class PiControllerMixin:
             if visible:
                 self.contextUsageChanged.emit()
             projects_before = len(self.store.data["projects"])
-            if not record.global_agent and not record.cowork: self._merge_native_sessions(event["sessions"])
+            if not record.global_agent and not record.cowork: self._merge_native_sessions(event.get("sessions", []))
             # A stale list captured by another process must not overwrite a live view.
             for live in self._pool.records.values():
                 if live.id and (live.file or live.messages):
@@ -2844,6 +2869,8 @@ class PiControllerMixin:
         if hasattr(self, "_titles"):
             self._titles.cancel(record)
         record.cancelled = True
+        if hasattr(self, '_desktop_plugins'):
+            self._desktop_plugins.bridge.discard_call_replies(record.key)
         record.preparing_tools = []
         if getattr(record, "active_tool_ids", None):
             record.active_tool_ids.clear()

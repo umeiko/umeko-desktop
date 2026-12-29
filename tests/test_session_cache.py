@@ -6,7 +6,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QProcess
 
@@ -350,6 +350,75 @@ lines.on('line',line=>{
         self.assertFalse(old.crashed)
         self.assertIsNone(old.process)
         self.assertEqual(self.retired, [old])
+
+    def test_older_kernel_expires_without_dropping_history_or_last_warm_switch(self):
+        self.pool.BACKGROUND_IDLE_MS = 30
+        old, recent, current = [self.kernel_record(name, ready=True, transcript=object())
+                                for name in ('a', 'b', 'c')]
+        old.draft = 'draft'
+        expired = []
+        self.pool.idleViewExpired.connect(expired.append)
+        for record in (old, recent, current):
+            self.pool.touch(record, current=True)
+        self.wait_until(lambda: old.process is None)
+        self.assertEqual((self.retired, expired), ([old], []))
+        self.assertEqual(self.cached(), ['b', 'c'])
+        self.assertEqual((old.draft, old.messages), ('draft', [{'text': 'a'}]))
+        self.pool.touch(old, current=True)
+        self.assertNotIn(old.key, self.pool._idle_timers)
+
+    def test_early_reap_keeps_remaining_view_deadline(self):
+        old, recent, current = [self.kernel_record(name, ready=True, transcript=object())
+                                for name in ('a', 'b', 'c')]
+        self.pool.touch(old, current=True)
+        self.pool.touch(recent, current=True)
+        # Simulate a view already idle for 18s, then fire the early timer.
+        timer = self.pool._idle_timers[old.key]
+        timer.start(12_000)
+        with patch('app.pi_sessions.time.monotonic', return_value=100) as clock:
+            self.pool.touch(current, current=True)
+            clock.return_value = 108
+            timer.stop()
+            timer.timeout.emit()
+        self.assertIsNone(old.process)
+        remaining = self.pool._idle_timers[old.key].remainingTime()
+        self.assertGreater(remaining, 0)
+        self.assertLessEqual(remaining, 4_001)
+
+    def test_database_owners_wait_for_normal_expiry(self):
+        for field in ('data_grant', 'data_lease'):
+            with self.subTest(field=field):
+                record = self.kernel_record(field, ready=True)
+                owner = Mock()
+                setattr(record, field, (owner, 'session', 'generation'))
+                self.pool.touch(record)
+                self.assertFalse(self.pool.retire_if_idle(record))
+                self.assertIsNotNone(getattr(record, field))
+                self.pool._expire_idle(record.key)
+                self.assertIsNone(record.process)
+                self.assertIsNone(getattr(record, field))
+
+    def test_switch_back_disarms_early_deadline_and_rechecks_busy_owners(self):
+        old, recent, current = [self.kernel_record(name, ready=True) for name in ('a', 'b', 'c')]
+        for record in (old, recent, current):
+            self.pool.touch(record, current=True)
+        self.assertEqual(self.pool._idle_timers[old.key].interval(), self.pool.BACKGROUND_IDLE_MS)
+        self.pool.touch(old, current=True)
+        self.assertNotIn(old.key, self.pool._idle_timers)
+        self.assertFalse(self.pool.retire_if_idle(old))
+        for field, value in [('phase', 'running'), ('operation', True), ('approval', {'id': 'one'}),
+                             ('background_jobs', ['job']), ('background_job_reporting', True),
+                             ('active_tool_ids', {'tool'}), ('queue', ['input']), ('side_running', True),
+                             ('pending_prompts', ['input']), ('preparing_tools', [{'id': 'tool'}]),
+                             ('terminal_clients', 1), ('subagents_active', True), ('buffer', b'partial')]:
+            with self.subTest(field=field):
+                original = getattr(recent, field)
+                setattr(recent, field, value)
+                self.assertFalse(self.pool.retire_if_idle(recent))
+                setattr(recent, field, original)
+        self.pool.has_pending_input = lambda r: r is recent
+        self.assertFalse(self.pool.retire_if_idle(recent))
+        self.assertFalse(self.retired)
 
     def test_idle_expiry_rechecks_protection_and_pending_admission(self):
         expired = []

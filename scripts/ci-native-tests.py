@@ -127,6 +127,10 @@ NODE_HOST = [
     ('update-engine', 'cleanup retains recent or active temporary download jobs and reclaims abandoned ones'),
 ]
 NODE_WINDOWS = [
+    ('powershell-script', 'PowerShell transports nested quotes and keeps Windows PowerShell errors as text'),
+    ('powershell-script', 'Windows PowerShell 5.1 transports Pi scripts through the native command host'),
+    ('powershell-script', 'PowerShell chooses a BOM script using the final Windows launcher argv length'),
+    ('powershell-script', 'PowerShell command sessions delete a temporary script after killing the command'),
     ('background-jobs', 'Windows disposal after root exit accepts an empty tree'),
     ('background-jobs', 'Windows disposal after root exit reaps an orphaned writer'),
     ('background-jobs', 'Windows standalone disposal keeps logs if the host misses its three-second stop deadline'),
@@ -145,6 +149,8 @@ NODE_WINDOWS = [
     ('windows-command-host', 'Windows command host forgets a stopped command after its deadline and still goes idle'),
     ('windows-command-host', 'Windows command host does not hold an idle Node child open'),
     ('shell-snapshot', 'Windows PATH puts a real executable before a conflicting Store alias'),
+    ('background-jobs', 'Windows command pages preserve a complete GB18030 character on both streams'),
+    ('background-jobs', 'Windows command output keeps UTF-8 fallback and honors explicit GBK'),
     ('command-sessions', 'command stdin remains available after the command is handed off'),
     ('update-engine', 'Windows parent handle remains unsignaled after exit code is set; timeout leaves installation untouched'),
     ('update-engine', 'Windows installer holds the live parent handle until termination before replacing files'),

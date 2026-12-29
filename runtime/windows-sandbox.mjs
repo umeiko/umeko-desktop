@@ -116,8 +116,17 @@ export async function resolveLocalBash({ shellPath, getShellConfig, policy, prep
   return resolveOrdinaryBash({ policy, shellPath, getShellConfig, platform });
 }
 
-const bashHints = 'Use bash syntax for Unix pipelines on Windows. Prefer available dedicated file tools for file access.';
-const powershellHints = 'Use PowerShell syntax for Windows commands. For Unix pipelines use the bash tool if available. Prefer dedicated file tools for file access.';
+const bashHints = 'Use bash syntax for Unix commands and pipelines on Windows. Prefer available dedicated file tools for file access. If unavailable, search file contents with rg or grep.';
+const powershellHints = [
+  'Use PowerShell syntax in the powershell tool. For Unix commands and pipelines use the bash tool if available.',
+  'Prefer available dedicated file tools for file access.',
+  'If dedicated tools are unavailable, match text with Select-String, read the last lines with Get-Content -Tail, and list files with Get-ChildItem.',
+  'Read UTF-8 files with Get-Content -Encoding UTF8.',
+  'For background Start-Process use -WindowStyle Hidden. Use -LiteralPath for paths with [ or ].',
+  'Never read and redirect the same file in one pipeline because it can be emptied with exit code 0.',
+  'ConvertTo-Json defaults to depth 2.',
+  'In Windows PowerShell 5.1 pass JSON to native programs via a file or use --% with escaped quotes.',
+].join(' ');
 export const POWERSHELL_DISABLED = 'The Agent PowerShell tool is disabled in Umeko Desktop settings.';
 
 export function windowsPowerShellEnabled(policy, platform = process.platform) {
