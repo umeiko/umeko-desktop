@@ -121,7 +121,7 @@ def normalize_capabilities(model: dict, previous: dict | None = None) -> dict:
     """Projection used by the model catalog, without copying probe histories."""
     context = normalize_context(model, previous)
     prev = previous or {}
-    apply_patch = model.get('applyPatch', prev.get('applyPatch', False))
+    apply_patch = model.get('applyPatch', prev.get('applyPatch', True))
     hidden = model.get('hidden', prev.get('hidden', False))
     if type(apply_patch) is not bool:
         raise ValueError('applyPatch 必须为 true 或 false')
@@ -133,7 +133,7 @@ def normalize_capabilities(model: dict, previous: dict | None = None) -> dict:
     if "videoInput" in model or "videoInputAuto" in model or "videoInput" in prev or "videoInputAuto" in prev:
         extra.update(normalize_video_input(model, previous))
     return {**context, **normalize_vision(model, previous), **extra,
-            **({'applyPatch': True} if apply_patch else {}), **({'hidden': True} if hidden else {})}
+            **({'applyPatch': apply_patch} if 'applyPatch' in model or 'applyPatch' in prev else {}), **({'hidden': True} if hidden else {})}
 
 
 def normalize_model(model: dict, previous: dict | None = None) -> dict:

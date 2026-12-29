@@ -9,6 +9,7 @@ import { SUBAGENT_COMPLETION_HINT } from "./resources.mjs";
 import { backgroundJobsExtension } from "./background-jobs.mjs";
 import { createToolPermissionExtension, childPermissionPolicy, childPermissionUI } from "./tool-permissions.mjs";
 import { createRecentImagesExtension } from "./recent-images.mjs";
+import { editToolExtension } from "./edit-tool.mjs";
 import { coworkSubagentFromPrompt, coworkSubagentResources, coworkSubagentTools } from "./cowork-subagents.mjs";
 import { CHATBOX_TOOL, chatboxExtension } from "./chatbox.mjs";
 import { ANALYZE_IMAGE } from "./auxiliary-vision.mjs";
@@ -35,6 +36,10 @@ export class DefaultResourceLoader extends NativeResourceLoader {
       .filter(item => item?.name !== "umeko-session-archive");
     super({ ...options, ...scoped, extensionFactories: [
       ...factories,
+      ...((profile || !remoteWorkspaceFactory()) &&
+          !factories.some(item => item.name === "remote-workspace" || item.name === "umeko-edit") ?
+        [{ name: "umeko-edit", hidden: true, replaceable: false,
+          factory: globalThis[Symbol.for("umeko:tool-visibility-host")]?.editFactory?.(options.cwd) || editToolExtension }] : []),
       ...[globalThis[Symbol.for("umeko:compaction")]?.extension].filter(Boolean),
       ...(profile || factories.some(item => item.name === "chatbox") ? [] : [{name: "chatbox", builtin: true, replaceable: false,
         factory: pi => chatboxExtension(pi, globalThis[Symbol.for("umeko:chatbox-preferences")])}]),

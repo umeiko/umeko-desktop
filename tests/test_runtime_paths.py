@@ -69,6 +69,8 @@ class RuntimeReaderTests(unittest.TestCase):
             success=subprocess.CompletedProcess([],0,'{"ok":true}','')
             with patch('app.pi_runtime.patch_subagent_admission'), patch('app.pi_runtime.node_executable',return_value='node'),patch('app.pi_runtime.node_environment',return_value={}),patch('app.windows_job.run_managed',return_value=success) as run:
                 verify_runtime(release,bridge)
+                for dependency in ('diff', 'iconv-lite', 'safer-buffer', 'jschardet'):
+                    self.assertTrue((release / 'node_modules' / dependency / 'package.json').is_file(), dependency)
                 before={str(p):p.stat().st_mtime_ns for p in release.rglob('*') if p.is_file()}
                 with patch('app.pi_runtime.shutil.copy2',side_effect=AssertionError('Prepared adapters must remain immutable')):
                     verify_runtime(release,bridge)
@@ -146,6 +148,8 @@ class RuntimePathTests(unittest.TestCase):
         (source_io / "system-prompt.mjs").write_text("fixture")
         (source_io / "update-cleanup.mjs").write_text("fixture")
         (source_io / "apply-patch.mjs").write_text("fixture")
+        (source_io / "editable-text.mjs").write_text("fixture")
+        (source_io / "edit-tool.mjs").write_text("fixture")
         (source_io / "powershell-script.mjs").write_text("fixture")
         (source_io / "markdown-preview.mjs").write_text("fixture")
         (source_io / "umeko-docs").mkdir()

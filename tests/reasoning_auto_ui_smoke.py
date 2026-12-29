@@ -142,10 +142,19 @@ ApplicationWindow {
                "visionAuto": False, "vision": True}])
         initial = rows()[0]
         assert initial["reasoningLevelsAuto"] is True
+        assert initial["applyPatch"] is True
+        patch_box = find("providerApplyPatch_0")
+        assert patch_box.property("checked")
+        patch_box.setProperty("checked", False)
+        invoke(patch_box, "toggled")
+        assert rows()[0]["applyPatch"] is False
         assert initial["contextWindowAuto"] is False and initial["visionAuto"] is False
         assert initial["vision"] is True and initial["contextWindow"] == "4096"
         invoke(window, "addModel")
         assert rows()[1]["reasoningLevelsAuto"] is True
+        assert rows()[1]["applyPatch"] is True
+        load(rows())
+        assert [row["applyPatch"] for row in rows()] == [False, True]
 
         # Invoke real QML gear/confirm methods as fixture actions, with no input
         # events. Confirmation is a draft edit and switches only that row manual.
