@@ -124,7 +124,7 @@ class ConversationSearch(QAbstractListModel):
 
     def _write(self, job):
         worker = self._worker
-        data = (json.dumps(job, ensure_ascii=False) + '\n').encode()
+        data = (json.dumps(job, ensure_ascii=False, separators=(',', ':')) + '\n').encode()
         try:
             if worker.write(data) == len(data):
                 return
@@ -300,6 +300,8 @@ class ConversationSearch(QAbstractListModel):
         include = [term.strip().casefold() for term in options.get('include', '').split(',') if term.strip()]
         exclude = [term.strip().casefold() for term in options.get('exclude', '').split(',') if term.strip()]
         sources = []
+        projects = {}
+        workspace_keys = {}
         for saved in controller._sessions:
             if scope == 'session' and saved['id'] != controller._view.id:
                 continue
@@ -308,22 +310,27 @@ class ConversationSearch(QAbstractListModel):
             elif saved.get('cowork'):
                 continue
             workspace = saved.get('workspace') or ''
-            if project_only and controller._project_workspace_key(workspace) != current:
-                continue
-            title = saved['title'].casefold()
+            if project_only:
+                if workspace not in workspace_keys:
+                    workspace_keys[workspace] = controller._project_workspace_key(workspace)
+                if workspace_keys[workspace] != current:
+                    continue
+            title = saved['title'].casefold() if include or exclude else ''
             if include and not any(term in title for term in include) or any(term in title for term in exclude): continue
-            session = {key: saved.get(key, '') for key in ('id', 'title', 'file')}
-            session['workspace'] = workspace
+            session = dict(id=saved['id'], title=saved['title'], file=saved.get('file', ''), workspace=workspace)
             if show_projects:
-                name = names.get(os.path.normcase(workspace)) or Path(workspace).name or workspace
-                self._projects[saved['id']] = {'projectName': name, 'workspace': workspace}
+                if workspace not in projects:
+                    name = names.get(os.path.normcase(workspace)) or Path(workspace).name or workspace
+                    projects[workspace] = {'projectName': name, 'workspace': workspace}
+                self._projects[saved['id']] = projects[workspace]
             record = controller._pool.find(saved['id'])
             if record:
                 session['leaf'] = record.search_leaf
                 live = []
                 for i, row in enumerate(record.messages):
                     if row.get('entryId') or not row.get('text'): continue
-                    row.setdefault('_searchId', 'live:' + record.key + ':' + uuid.uuid4().hex)
+                    if '_searchId' not in row:
+                        row['_searchId'] = 'live:' + record.key + ':' + uuid.uuid4().hex
                     live.append({'entryId': row['_searchId'], 'text': row['text'], 'role': row['role'], 'timestamp': row.get('timestamp'), 'sourceIndex': i})
                 session['live'] = live
             sources.append(session)

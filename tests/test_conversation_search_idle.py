@@ -144,6 +144,29 @@ class IdleSearchTest(unittest.TestCase):
             self.assertEqual(m._idle.interval(), m.CLOSED_IDLE_MS)
             self.assertEqual(m.count, 0 if cancel else 3)
 
+    def test_shared_workspace_refreshes_title_project_and_live_text(self):
+        c, m = self.controller, self.model
+        c._sessions.append(dict(c._sessions[0], id='two', title='Another'))
+        c._pool.find = lambda sid: c._view if sid == 'one' else None
+        c._view.key = 'view'
+        c._view.messages = [dict(text='marker', role='user')]
+        c.store.data['projects'] = [dict(path=str(c.root), name='First')]
+        self.query()
+        self.assertEqual(m.count, 7)
+        self.assertEqual(m.item(0)['projectName'], 'First')
+        c._sessions[0]['title'] = 'A'
+        c.store.data['projects'][0]['name'] = 'Second'
+        c._view.messages[0]['text'] = 'changed'
+        self.query()
+        self.assertEqual(m.count, 6)
+        self.assertEqual(m.item(0)['title'], 'A')
+        self.assertEqual(m.item(0)['projectName'], 'Second')
+        c._view.workspace = str(c.root)
+        c._project_workspace_key = Mock(side_effect=os.path.normcase)
+        self.query(scope='project')
+        self.assertEqual(c._project_workspace_key.call_count, 2)
+        self.assertEqual(m.count, 6)
+
     def test_reap_keeps_filtered_results_jump_and_cache(self):
         m = self.model
         options = dict(scope='session', role='user', include='fixture')
