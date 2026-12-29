@@ -283,6 +283,23 @@ test("grep falls back from rg to POSIX grep -rn and then to remote filesystem wa
   }
 });
 
+test("remote grep clips the original line at a grapheme boundary", async () => {
+  const localCwd = mkdtempSync(path.join(tmpdir(), "remote-grep-"));
+  try {
+    const prefix = "a".repeat(498);
+    const remote = makeMemoryRemote({
+      platform: "linux", homeDir: "/home/dev",
+      initialFiles: { "/home/dev/repo/a.txt": prefix + "👩‍💻end" },
+      processHandler: () => { throw new Error("ENOENT: search unavailable"); },
+    });
+    const { registered } = mountExtension(remote, { remotePath: "/home/dev/repo", platform: "linux", localCwd });
+    const result = await registered.get("grep").execute("grep", { pattern: "end" });
+    assert.ok(result.content[0].text.includes(prefix + "... [truncated]"));
+  } finally {
+    rmSync(localCwd, { recursive: true, force: true });
+  }
+});
+
 test("remote-environments browse, mkdir, home, and Windows drive listing", async context => {
   const winRemote = makeMemoryRemote({
     platform: "windows",

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createToolSpillHandler, detectDataset, handleToolResultSpill as spill,
+import { buildSpillStub, createToolSpillHandler, detectDataset, handleToolResultSpill as spill,
   shouldExemptTool, resolveFullToolSource } from '../runtime/tool-spill.mjs';
 import { spillPath, readSpillSlice } from '../runtime/session-archive-files.mjs';
 import { SessionManager } from '../runtime/releases/coding-1.5.2/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js';
@@ -29,6 +29,37 @@ function fixture(t) {
   const sessionFile = sessionManager.getSessionFile();
   return { root, enabled: true, sessionFile, sessionManager, activeSpillIds: new Set() };
 }
+
+test('spill preview keeps whole clusters at both byte boundaries', () => {
+  for (const g of ['👩‍💻', '👍🏽', '🇯🇵', '👨‍👩‍👧‍👦', 'e\u0301']) {
+    for (const [left, right] of [[2175, 1170], [2174, 1170], [2176, 1170], [2177, 1170],
+      [2178, 1173], [2179 - Buffer.byteLength(g), 1174 - Buffer.byteLength(g)]]) {
+      const a = 'A'.repeat(left), z = 'Z'.repeat(right);
+      const raw = a + g + 'M'.repeat(5633) + g + z;
+      const ref = { spillId: 'sp_' + 'a'.repeat(32), format: 'text', bytes: Buffer.byteLength(raw) };
+      const stub = buildSpillStub(ref, raw);
+      const headRoom = 2179 - Buffer.byteLength(a + g), tailRoom = 1174 - Buffer.byteLength(g + z);
+      const head = headRoom < 0 ? a : a + g + 'M'.repeat(headRoom);
+      const tail = tailRoom < 0 ? z : 'M'.repeat(tailRoom) + g + z;
+      assert.ok(stub.isWellFormed() && stub.length <= 3584 && Buffer.byteLength(stub) <= 3584);
+      assert.equal(stub.split('\n').slice(7).join('\n'), head + '\n…\n' + tail, g + ' at ' + left);
+    }
+  }
+});
+
+test('structured samples, field names and page labels stop before a split cluster', () => {
+  for (const g of ['👩‍💻', '👍🏽', '🇯🇵', '👨‍👩‍👧‍👦', 'e\u0301']) {
+    const name = 'K'.repeat(47) + g;
+    const sample = 'A'.repeat(358) + g + big;
+    const data = detectDataset(JSON.stringify([[sample]]));
+    assert.equal(data.samples[0], '["' + 'A'.repeat(358));
+    const ref = { spillId: 'sp_' + 'b'.repeat(32), format: 'json-array', bytes: 9000,
+      rows: 1, page: 'P'.repeat(11) + g };
+    const stub = buildSpillStub(ref, '', { ...data, fields: [{ name, type: 'string' }] });
+    assert.ok(stub.includes('Page: ' + 'P'.repeat(11) + '\n'));
+    assert.ok(stub.includes('Fields: ' + 'K'.repeat(47) + ':string'));
+  }
+});
 
 test('9000-character MCP text retains the missing middle in the archive', async t => {
   const { withDesktopMcpResult } = await import('../runtime/mcp-connection-pool.mjs');

@@ -15,6 +15,17 @@ from app.transcripts import preview
 
 
 class TranscriptIndexTests(unittest.TestCase):
+    def test_text_limits_and_pages_keep_graphemes(self):
+        from app.text_limits import clip_text, text_chunks
+
+        for cluster in ('👩‍💻', '👍🏽', '🇯🇵', '👨‍👩‍👧‍👦', 'e\u0301'):
+            with self.subTest(cluster=cluster):
+                text = '🌙a' + cluster + 'z🌙'
+                self.assertEqual(clip_text(text, 3), '🌙a')
+                self.assertEqual(clip_text(text, 3, tail=True), 'z🌙')
+                self.assertEqual(list(text_chunks(text, 2)), ['🌙a', cluster, 'z🌙'])
+                self.assertEqual(''.join(transcript_index.text_fragments(text, 3)), text)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.path = Path(self.temp.name)

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from .text_limits import clip_text
 from .filesystem_paths import filesystem_path, ordinary_path
 from .project_info import VERSION as APP_VERSION
 
@@ -1064,7 +1065,7 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
                          capture_output=True, text=True, encoding="utf-8", timeout=60,
                          env=environment, creationflags=CREATE_NO_WINDOW)
     if result.returncode or '"ok":true' not in result.stdout:
-        raise RuntimeError("新版本未通过完整 Pi 兼容性验证；已保留原有内核。" + result.stderr[-350:])
+        raise RuntimeError("新版本未通过完整 Pi 兼容性验证；已保留原有内核。" + clip_text(result.stderr, 350, tail=True))
     _write_verification_stamp(node_release, ordinary_path(bridge_source))
 
 

@@ -7,6 +7,7 @@ from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import QAbstractListModel, QJsonValue, QModelIndex, Qt, Property, Signal, Slot
+from .text_limits import clip_text
 from .message_attachments import split_attachments
 from .chatbox import media_view
 from .transcripts import desktop_mcp
@@ -757,7 +758,7 @@ class ChatModel(QAbstractListModel):
     def _activity_preview(step):
         kind = step['kind']
         if kind == 'thinking':
-            preview = {'text': step['text'][:513]}
+            preview = {'text': clip_text(step['text'], 513)}
         elif kind == 'tools' and not step.get('imReply'):
             preview = {'tools': [{'state': t.get('state')} for t in step['tools']]}
         elif kind == 'backgroundJobs':
@@ -864,7 +865,7 @@ class ChatModel(QAbstractListModel):
             if message.get('role') != 'user' or message.get('continuation'):
                 continue
             title = message.get('text', '').strip() or '、'.join(a.get('name', '') for a in message.get('attachments', [])) or '…'
-            questions.append({'row': self.base_count + row, 'title': re.sub(r'\s+', ' ', title[:500])})
+            questions.append({'row': self.base_count + row, 'title': re.sub(r'\s+', ' ', clip_text(title, 500))})
         if questions != self._questions:
             self._questions = questions
             self.questionsChanged.emit()

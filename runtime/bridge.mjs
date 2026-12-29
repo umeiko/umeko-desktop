@@ -37,7 +37,7 @@ import { createSandboxPreparation, resolveOrdinaryBash, prepareSandboxSearch, re
   windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
 import { DATABASE_SERVER_NAME, LazyDatabaseMcpTransport } from "./database-mcp.mjs";
-import { toolPreview } from "./tool-spill.mjs";
+import { clipText, toolPreview } from "./tool-spill.mjs";
 import { databaseTraceResult, desktopMcp, isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
@@ -634,7 +634,7 @@ const backgroundJobs = createBackgroundJobsExtension({ canStart: () => !checkpoi
   onBackgroundChange(sessionId, job) {
     if (closing || runtime?.session.sessionManager.getSessionId() !== sessionId) return;
     const { id, command, cwd, status, startedAt, stopping, exitCode, signal, reason, error, sandboxFailure } = job;
-    const summary = { id, command: command.slice(0, 1000), cwd, status, startedAt };
+    const summary = { id, command: clipText(command, 1000), cwd, status, startedAt };
     if (status === "running") {
       if (!activeBackgroundJobs.has(id)) backgroundOwners.set(id, generationTaskContext.getStore());
       activeBackgroundJobs.set(id, { ...summary, stopping });
@@ -1088,7 +1088,7 @@ async function bindSession(session) {
           !Number.isSafeInteger(contentIndex) || contentIndex < 0) return;
       if (preparingToolCalls.size >= 32 && !preparingToolCalls.has(contentIndex)) return;
       const block = toolCall ?? partial?.content?.[contentIndex];
-      const id = typeof block?.id === "string" ? block.id.slice(0, 256) : "";
+      const id = typeof block?.id === "string" ? clipText(block.id, 256) : "";
       const name = typeof block?.name === "string" && /^[\w.:-]{1,128}$/.test(block.name) ? block.name : "";
       const previous = preparingToolCalls.get(contentIndex);
       if (previous?.id === id && previous?.name === name) return;
@@ -1436,7 +1436,15 @@ function outputContinuationExtension(pi) {
     if (typeof block?.name === "string" && block.name) entry.name = block.name;
     if (typeof delta === "string" && delta) {
       entry.rawBytes += Buffer.byteLength(delta, "utf8");
-      if (entry.rawPrefix.length < 4096) entry.rawPrefix += delta.slice(0, 4096 - entry.rawPrefix.length);
+      // Keep a contiguous parser prefix. Once clipped, never fill the gap
+      // with later deltas or turn a partial path into a complete one.
+      if (!entry.prefixFull) {
+        entry.rawPrefix += delta;
+        if (entry.rawPrefix.length > 4096) {
+          entry.rawPrefix = clipText(entry.rawPrefix, 4096);
+          entry.prefixFull = true;
+        }
+      }
     }
     if (!entry.path && entry.name) entry.path = extractWritePath(entry.name, block?.arguments, entry.rawPrefix);
     streamedWrites.set(contentIndex, entry);
@@ -2191,7 +2199,7 @@ async function sessionMetadata(directory) {
 async function forkSession(entryId, options) {
   writeEvent.flush?.();
   const manager = runtime.session.sessionManager;
-  const sourceTitle = manager.getSessionName() || textOf(runtime.session.messages.find(m => m.role === "user")?.content).slice(0, 28) || "新会话";
+  const sourceTitle = manager.getSessionName() || clipText(textOf(runtime.session.messages.find(m => m.role === "user")?.content), 28) || "新会话";
   const title = sourceTitle.replace(/^(?:\(Fork\d+\)\s*)+/i, "");
   const sessions = await sessionMetadata(config.sessionDir);
   let number = 1;
@@ -2315,7 +2323,7 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
   const file = manager.getSessionFile();
   const hasFile = Boolean(file && existsSync(file));
   const firstUserCandidate = candidates.find(e => e.type === "message" && e.message?.role === "user");
-  const fallbackTitle = (firstUserCandidate ? textOf(firstUserCandidate.message.content) : messages.find(m => m.role === "user")?.text || "").slice(0, 28);
+  const fallbackTitle = clipText(firstUserCandidate ? textOf(firstUserCandidate.message.content) : messages.find(m => m.role === "user")?.text || "", 28);
   const sessionSummary = {
     id: manager.getSessionId(),
     file: hasFile ? file : undefined,
@@ -2341,11 +2349,11 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
   }
   emit(boundedState({ type: "state", session: sessionSummary,
     sessions: sessionsPayload,
-    messages: config.globalCoordinator ? messages.map(row=>({...row,text:row.text?.slice(0,row.scheduledWake ? 8000 : 6000),thinking:row.thinking?.slice(0,6000),tools:row.tools?.slice(0,8)})) : messages,
+    messages: config.globalCoordinator ? messages.map(row=>({...row,text:row.text && clipText(row.text, row.scheduledWake ? 8000 : 6000),thinking:row.thinking && clipText(row.thinking, 6000),tools:row.tools?.slice(0,8)})) : messages,
     resources: await capabilities({ refreshMcp }),
     contextUsage: contextUsage(session),
     leafId: manager.getLeafId(),
-    tree: paged || config.globalCoordinator ? [] : branch.filter(e => e.type === "message").map(e => ({ id: e.id, role: e.message.role, text: textOf(e.message.content).slice(0, 80) })),
+    tree: paged || config.globalCoordinator ? [] : branch.filter(e => e.type === "message").map(e => ({ id: e.id, role: e.message.role, text: clipText(textOf(e.message.content), 80) })),
     ...(paged ? {indexedHistory:{leafId:manager.getLeafId(), totalMessages:candidates.length}} : {}),
   }, candidates.length));
 }
@@ -2395,7 +2403,7 @@ async function capabilities({ refreshMcp = true } = {}) {
     tools: active,
     remoteWorkspaceEnabled: config.remoteWorkspaceEnabled === true,
     contextFiles: session.resourceLoader.getAgentsFiles().agentsFiles.map(file => file.path),
-    toolCatalog: [...new Map([...Object.values(createAllToolDefinitions(session.cwd)).map(tool=>({name:tool.name,description:tool.description,parameters:tool.parameters,source:"builtin:"+tool.name,owner:"native",exposure:"direct"})),...catalog].map(tool=>[tool.name,tool])).values()].map(({name,description,source,owner,exposure,shortName})=>({name,description:String(description || "").slice(0,1024),source,owner,exposure,shortName})),
+    toolCatalog: [...new Map([...Object.values(createAllToolDefinitions(session.cwd)).map(tool=>({name:tool.name,description:tool.description,parameters:tool.parameters,source:"builtin:"+tool.name,owner:"native",exposure:"direct"})),...catalog].map(tool=>[tool.name,tool])).values()].map(({name,description,source,owner,exposure,shortName})=>({name,description:clipText(String(description || ""), 1024),source,owner,exposure,shortName})),
     allTools: toolInventory(session, createAllToolDefinitions(session.sessionManager.getCwd()), [...blockedToolNames(config.blockedTools),...excludedSessionTools(config.piCapabilities),...desktopBlockedTools(),
       ...(browserBlocked() ? [BROWSER_USE] : [])]),
     skills: session.resourceLoader.getSkills().skills.map(s => ({ name: s.name, path: s.filePath, description: s.description, sourceInfo: s.sourceInfo })),
@@ -3108,7 +3116,7 @@ async function executeInContext(input) {
       if (run.imTurn || run.imExternal) exposeNativeTools(runtime.session);
       const manager = runtime.session.sessionManager;
       applyPendingRename();
-      if (!manager.getSessionName()) runtime.session.setSessionName(input.fallbackTitle || input.text.replace(/\s+/g, " ").slice(0, 28).trim());
+      if (!manager.getSessionName()) runtime.session.setSessionName(input.fallbackTitle || clipText(input.text.replace(/\s+/g, " "), 28).trim());
       const allowTitle = Boolean(input.titleKey && !manuallyRenamedSessions.has(manager.getSessionId()));
       emit({ type: "session", session: sessionInfo(), titleFile: allowTitle ? manager.getSessionFile() : false });
       await promptWithInterrupts(input);
@@ -3333,7 +3341,7 @@ async function selfTest() {
       action = [ARCHIVE_GREP, {query: needle, scope: "tool_outputs"}];
     }
     if ([4,5,7].includes(calls) && (!last.includes(needle) || body.messages.at(-1).role !== "tool"))
-      failure ??= "Archive recall failed at request " + calls + " " + last.slice(0, 200);
+      failure ??= "Archive recall failed at request " + calls + " " + clipText(last, 200);
     if (calls === 4 || calls === 6) action = [ARCHIVE_EXPAND, {spillId, query: needle}];
     const message = action && !failure ? {role: "assistant", content: null, tool_calls: [{
       id: "native-" + calls, type: "function", function: {name: action[0], arguments: JSON.stringify(action[1])}
@@ -3427,7 +3435,7 @@ async function probeMcpImport(input, entries, installing = false, signal) {
       const state = timedOut ? "timeout" : connection.state;
       const reason = connection.stderrTail || connection.error || "";
       const result = { name: server.name, state, count: connection.tools.length, stdio: !server.config.url,
-        detail: redactMcpDiagnostic(reason, entries).split(/\r?\n/).slice(-4).join("\n").slice(-800) };
+        detail: clipText(redactMcpDiagnostic(reason, entries).split(/\r?\n/).slice(-4).join("\n"), 800, true) };
       if (input.progress) emit({ progress: [result] });
       return result;
     },
@@ -3525,7 +3533,7 @@ if (sideWorker) {
         const tools = rawTools.filter(tool => getMcpToolExposure(server.config, tool.name) !== "hidden").map(tool => ({
           name: createMcpToolName(server.name, tool.name, name => counts.get(name) > 1),
           label: tool.name, owner: "cowork:mcp:" + server.displayName,
-          description: (tool.description || "").slice(0, 500),
+          description: clipText(tool.description || "", 500),
         }));
         return { name: server.displayName, state: connection.state, tools };
       },
@@ -3560,7 +3568,7 @@ else if (process.argv.includes("--session-action")) {
       await copySessionArchive(file, manager, { output: input.outputFile });
     } else throw new Error("未知会话操作");
     const text = manager.getBranch().find(e => e.type === "message" && e.message.role === "user");
-    emit({ ok: true, session: { id: manager.getSessionId(), file: manager.getSessionFile(), title: manager.getSessionName() || textOf(text?.message.content).slice(0, 28) || "新会话", workspace: manager.getCwd() } });
+    emit({ ok: true, session: { id: manager.getSessionId(), file: manager.getSessionFile(), title: manager.getSessionName() || clipText(textOf(text?.message.content), 28) || "新会话", workspace: manager.getCwd() } });
   } catch (error) { emit({ ok: false, error: error.message }); process.exitCode = 1; }
 }
 else if (process.argv.includes("--list-sessions")) {

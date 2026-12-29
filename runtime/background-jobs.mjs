@@ -10,6 +10,7 @@ import * as piShell from "./node_modules/@earendil-works/pi-coding-agent/dist/ut
 import { isUtf8 } from "node:buffer";
 import { assertProcessCommandAllowed, blockedProcessCommand } from "./process-guard.mjs";
 import { launchCommand } from "./command-process.mjs";
+import { clipBytes, clipText } from "./tool-spill.mjs";
 import { formatCommandOutput, outputWindow } from "./command-output.mjs";
 import { POWERSHELL_DISABLED, sandboxCommand, sandboxFailure, windowsPowerShellEnabled } from "./windows-sandbox.mjs";
 
@@ -249,19 +250,35 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
         const size = (await handle.stat()).size;
         if (offset > size) throw new Error("Output offset is beyond this job's log");
         const gap = follow && size - offset > maxBytes;
-        if (gap) offset = size - maxBytes;
-        // Up to three look-ahead bytes let even maxBytes:1 advance over a
-        // complete UTF-8 character without losing or duplicating its bytes.
-        let buffer = Buffer.alloc(Math.min(maxBytes + 3, size - offset));
+        // A monitor may jump into a cluster. Retain left context when
+        // there is no nearby newline to start the visible tail.
+        const before = gap ? Math.min(maxBytes, size - maxBytes) : 0;
+        if (gap) offset = size - maxBytes - before;
+        // Look past the boundary for combining marks, joiners and flags.
+        // Even a one-byte request must advance over the first cluster.
+        let buffer = Buffer.alloc(Math.min(before + maxBytes + 64, size - offset));
         let { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
         if (gap) {
           // Prefer a line boundary when entering the middle of a log, including
           // for legacy encodings where a byte position can split a character.
-          const newline = buffer.subarray(0, Math.min(bytesRead, 1024)).indexOf(10);
+          const newline = buffer.subarray(before, Math.min(bytesRead, before + 1024)).indexOf(10);
           if (newline >= 0) {
-            offset += newline + 1;
-            bytesRead -= newline + 1;
-            buffer = buffer.subarray(newline + 1);
+            const skip = before + newline + 1;
+            offset += skip;
+            bytesRead -= skip;
+            buffer = buffer.subarray(skip);
+          } else {
+            let skip = before;
+            let start = 0;
+            while ((buffer[start] & 0xc0) === 0x80) start++;
+            const context = buffer.subarray(start, bytesRead);
+            if (job.outputEncoding !== "gbk" && isUtf8(context)) {
+              const tail = clipBytes(context.toString("utf8"), maxBytes, true);
+              skip = bytesRead - Buffer.byteLength(tail);
+            }
+            offset += skip;
+            bytesRead -= skip;
+            buffer = buffer.subarray(skip);
           }
         }
         const limit = Math.min(bytesRead, maxBytes);
@@ -276,6 +293,26 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
           const legacyCount = gbkPageSize(buffer, limit, bytesRead, finished);
           const legacy = tryGbk(buffer.subarray(0, legacyCount));
           if (legacy !== undefined) return page(legacy, legacyCount);
+        }
+        if (count && count < bytesRead && isUtf8(utf8)) {
+          const text = buffer.toString("utf8", 0, bytesRead);
+          const prefix = clipText(text, utf8.toString("utf8").length);
+          if (prefix) return page(prefix, Buffer.byteLength(prefix));
+          // One cluster may exceed a tiny page request. Read through its end
+          // before advancing the cursor, up to the existing maximum page size.
+          const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+          for (;;) {
+            const window = buffer.toString("utf8", 0, bytesRead);
+            const first = segments.segment(window).containing(0).segment;
+            if (first.length < window.length || offset + bytesRead >= size) {
+              return page(first, Buffer.byteLength(first));
+            }
+            const next = Math.min(size - offset, bytesRead * 2, 1048576 + 4);
+            if (next <= bytesRead) throw new Error("Output grapheme exceeds maximum page size");
+            buffer = Buffer.alloc(next);
+            ({ bytesRead } = await handle.read(buffer, 0, next, offset));
+            if (!bytesRead) return page("", 0);
+          }
         }
         return page(utf8.toString("utf8"), count);
       } finally { await handle.close(); }
@@ -301,7 +338,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       await read(id, { stdoutOffset, stderrOffset, maxBytes: monitorBytesPerStream }, true);
     const revision = job.stdinRevision ?? 0;
     return { status, exitCode: job.exitCode, hasMore, stdout, stderr, stdoutOffset: out, stderrOffset: err, stdoutGap, stderrGap,
-      ...(initial === true ? { command: job.command.slice(0, 65536), commandTruncated: job.command.length > 65536 } : {}),
+      ...(initial === true ? { command: clipText(job.command, 65536), commandTruncated: job.command.length > 65536 } : {}),
       ...(revision !== stdinRevision ? { stdin: inputHistory.get(id) ?? "", stdinRevision: revision,
         stdinTruncated: job.stdinTruncated === true || (revision > 0 && !inputHistory.has(id)) } : {}) };
   }
@@ -361,12 +398,10 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     await job.child.write(input);
     const previous = inputHistory.get(id);
     const received = (previous ?? "") + input;
-    let from = Math.max(0, received.length - monitorInputLimit);
-    if (from && /[\uDC00-\uDFFF]/.test(received[from])) from++;
     inputHistory.delete(id);
-    inputHistory.set(id, received.slice(from));
+    inputHistory.set(id, clipText(received, monitorInputLimit, true));
     if (inputHistory.size > monitorInputJobs) inputHistory.delete(inputHistory.keys().next().value);
-    job.stdinTruncated ||= from > 0 || (job.stdinRevision > 0 && previous === undefined);
+    job.stdinTruncated ||= received.length > monitorInputLimit || (job.stdinRevision > 0 && previous === undefined);
     job.stdinRevision = (job.stdinRevision ?? 0) + 1;
     return snapshot(job);
   }

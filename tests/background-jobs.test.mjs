@@ -503,6 +503,26 @@ test("new byte-cursor case: a one-byte page preserves multibyte output", async (
   }
 });
 
+test("UTF-8 cursors and monitor gaps keep whole graphemes", async () => {
+  const jobs = await createJobManager({ getBashConfig: () => ({ shell: process.execPath, args: ["-e"] }) });
+  try {
+    for (const cluster of ["👩‍💻", "👍🏽", "🇯🇵", "👨‍👩‍👧‍👦", "e\u0301"]) {
+      const command = 'process.stdout.write(' + JSON.stringify(cluster) + ' + "Z".repeat(32767))';
+      const { id } = await jobs.start({ command, background: true, outputEncoding: "utf8" });
+      await jobs.wait(id, { timeoutMs: 10000 });
+      const first = await jobs.read(id, { maxBytes: 1 });
+      assert.equal(first.stdout, cluster);
+      assert.equal(first.stdoutOffset, Buffer.byteLength(cluster));
+      const monitor = await jobs.monitor(id, { initial: true });
+      assert.equal(monitor.stdout, "Z".repeat(32767));
+      assert.equal(monitor.stdoutOffset, Buffer.byteLength(cluster) + 32767);
+    }
+  } finally {
+    await jobs.dispose();
+    await rm(jobs.directory, { recursive: true, force: true });
+  }
+});
+
 test("completed output consumes incomplete or invalid UTF-8 instead of holding its cursor", async () => {
   const jobs = await createJobManager();
   try {

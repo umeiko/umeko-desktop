@@ -1,4 +1,5 @@
 """Route native Pi events to their owning session, independently of the view."""
+from .text_limits import clip_text
 from .model_groups import GROUP_MODEL, GROUP_PROVIDER
 from .pi_capabilities import merge_resources, from_legacy, without_remote_workspace_tools
 import copy
@@ -1501,7 +1502,7 @@ class PiControllerMixin:
             self.store.data["sessionMeta"].setdefault(record.id, {})["dataQaId"] = record.data_qa_id
         if not _auto_resume and not record.messages and not record.transcript and not record.initial_title:
             title = user_text or "、".join(item.get("name", "") for item in attachments)
-            record.title = " ".join((title or text).split())[:28].strip()
+            record.title = clip_text(" ".join((title or text).split()), 28).strip()
         if track_fallback:
             meta = self.store.data["sessionMeta"].setdefault(record.id, {})
             if not meta.get("titleManual") and not meta.get("titleAutoDone"):

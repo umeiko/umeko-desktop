@@ -1,4 +1,5 @@
 /** Source controls for Pi 1.3's real prompt, without changing Pi or running preview hooks. */
+import { clipText } from './tool-spill.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
@@ -92,7 +93,7 @@ function normalizeWidgetPrompts(sources) {
       throw new Error('Invalid Widget prompt source');
     }
     seen.add(source.id);
-    return source.text.trim() ? [{ id: source.id, name: String(source.name || source.id).slice(0, 8000), text: source.text }] : [];
+    return source.text.trim() ? [{ id: source.id, name: clipText(String(source.name || source.id), 8000), text: source.text }] : [];
   });
 }
 

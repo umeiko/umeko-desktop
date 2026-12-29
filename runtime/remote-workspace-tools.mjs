@@ -7,6 +7,7 @@
  * Full license in THIRD_PARTY_NOTICES.md.
  * Keeps Pi itself unmodified and preserves remote_command / remote_files.
  */
+import { clipText } from "./tool-spill.mjs";
 import nodePath from "node:path";
 import { Minimatch } from "minimatch";
 import { runRemoteProcess } from "./remote-environments.mjs";
@@ -235,10 +236,18 @@ export function createRemoteWorkspaceExtension({
       createFindToolDefinition,
       createGrepToolDefinition,
       truncateHead,
-      truncateLine,
       formatSize,
       DEFAULT_MAX_BYTES,
     } = toolsApi;
+
+    // Keep Pi's grep limit and marker, but resolve its UTF-16 cut on
+    // the full line before rendering any of the three search paths.
+    const truncateLine = line => {
+      const result = toolsApi.truncateLine(line);
+      if (!result.wasTruncated) return result;
+      const marker = "... [truncated]";
+      return { ...result, text: clipText(line, result.text.length - marker.length) + marker };
+    };
 
     const baseRead = createReadToolDefinition(localCwd);
     const baseWrite = createWriteToolDefinition(localCwd);

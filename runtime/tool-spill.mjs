@@ -3,7 +3,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { ARCHIVE_DETAILS_KEY, ARCHIVE_VERSION, ARCHIVE_EXPAND, ARCHIVE_GREP,
-  extractSpillRef, saveSpill, utf8Prefix } from './session-archive-files.mjs';
+  extractSpillRef, saveSpill } from './session-archive-files.mjs';
 import { resolveActiveBranch } from './session-archive-index.mjs';
 
 export const STRUCTURED_MIN_BYTES = 8192, GENERIC_MIN_TOKENS = 4096, GENERIC_PREVIEW_TOKENS = 1024;
@@ -49,6 +49,20 @@ export function clipText(value, count, tail = false) {
   const { index, segment } = graphemes.segment(value).containing(cut);
   const start = index === cut ? cut : index + segment.length;
   return (tail ? value.slice(start) : value.slice(0, index)).toWellFormed();
+}
+
+// UTF-8 never takes fewer bytes than UTF-16 units. Decode only a bounded
+// window to locate the cut, then resolve it against the *original* text:
+// a decoded prefix or suffix alone cannot reveal a split cluster.
+export function clipBytes(value, bytes, tail = false) {
+  if (bytes <= 0) return '';
+  const window = Buffer.from(tail ? value.slice(-bytes) : value.slice(0, bytes));
+  if (window.length <= bytes) return clipText(value, bytes, tail);
+  let cut = tail ? window.length - bytes : bytes;
+  while ((window[cut] & 0xc0) === 0x80) cut += tail ? 1 : -1;
+  const units = tail ? window.toString('utf8', cut).length
+    : window.toString('utf8', 0, cut).length;
+  return clipText(value, units, tail);
 }
 
 // Stop at the first clipped block so later text cannot fill a partial cluster's space.
@@ -199,8 +213,7 @@ function dataset(format, ext, rows, header) {
   const samples = rows.slice(0, STRUCTURED_HEAD_SAMPLES)
     .concat(rows.slice(Math.max(STRUCTURED_HEAD_SAMPLES, rows.length - STRUCTURED_TAIL_SAMPLES)));
   return { format, ext, rows: rows.length, fields: schema(rows, header),
-    samples: samples.map(row => [...utf8Prefix(JSON.stringify(row), SAMPLE_MAX_CHARS * 4)]
-      .slice(0, SAMPLE_MAX_CHARS).join('')), pageComplete: true, datasetComplete: true };
+    samples: samples.map(row => clipText(JSON.stringify(row), SAMPLE_MAX_CHARS)), pageComplete: true, datasetComplete: true };
 }
 
 function envelope(parsed) {
@@ -302,10 +315,15 @@ function preview(text) {
   return text.replace(/(?:(?<!\w)[A-Za-z]:[\\/]|\\\\|(?<=^|[\s"'(\[={:,])\/(?![/*]))[^\s"',<>\])}]*/g, '[path]');
 }
 
+// Redaction may expand a short path. Enforce the same limit on its replacement.
+function boundedPreview(value, bytes, tail = false) {
+  return clipBytes(preview(clipBytes(value, bytes, tail)), bytes, tail);
+}
+
 export function buildSpillStub(ref, rawText, data, prior) {
   const { spillId, format, bytes, rows, page, totalPages } = ref;
-  const pageInfo = page == null ? '' : ' Page: ' + preview(utf8Prefix(String(page), 12)) +
-    (totalPages == null ? '' : '/' + preview(utf8Prefix(String(totalPages), 12)));
+  const pageInfo = page == null ? '' : ' Page: ' + boundedPreview(String(page), 12) +
+    (totalPages == null ? '' : '/' + boundedPreview(String(totalPages), 12));
   const header = [
     '[Archived tool output]', 'Handle: ' + spillId, 'Format: ' + format, 'Size: ' + bytes + ' bytes',
     data ? 'Records: ' + rows + pageInfo : 'Lines: ' + (1 + (rawText.match(/\n/g)?.length ?? 0)),
@@ -316,22 +334,20 @@ export function buildSpillStub(ref, rawText, data, prior) {
     const marker = '\n…\n';
     const budget = GENERIC_PREVIEW_TOKENS * 3.5 - size(header + marker);
     const head = Math.floor(budget * .65);
-    const buffer = Buffer.from(rawText);
-    let pos = buffer.length - (budget - head);
-    while ((buffer[pos] & 192) === 128) pos++;
-    return header + utf8Prefix(preview(utf8Prefix(rawText, head)), head) + marker +
-      utf8Prefix(preview(buffer.toString('utf8', pos)), budget - head);
+    const tail = budget - head;
+    return header + boundedPreview(rawText, head) + marker +
+      boundedPreview(rawText, tail, true);
   }
   const status = 'pageComplete: true, datasetComplete: ' + data.datasetComplete +
     (ref.hasMore == null ? '' : ', hasMore: ' + ref.hasMore);
   if (prior) {
-    const names = prior.compacted ? '\nFields: ' + data.fields.map(f => utf8Prefix(f.name, 16)).join(', ') : '';
-    return utf8Prefix(header + status + '\nPrior entry: ' + preview(prior.entryId) +
+    const names = prior.compacted ? '\nFields: ' + data.fields.map(f => clipBytes(f.name, 16)).join(', ') : '';
+    return clipBytes(header + status + '\nPrior entry: ' + preview(prior.entryId) +
       ' Handle: ' + prior.spillRef.spillId + preview(names), REPEAT_PAGE_STUB_MAX_TOKENS * 3.5);
   }
-  const fields = data.fields.map(f => utf8Prefix(f.name, 48) + ':' + f.type).join(', ');
-  const meta = data.metadata ? '\nEnvelope: ' + utf8Prefix(JSON.stringify(data.metadata), 512) : '';
-  return utf8Prefix(header + status + preview('\nFields: ' + fields + meta +
+  const fields = data.fields.map(f => clipBytes(f.name, 48) + ':' + f.type).join(', ');
+  const meta = data.metadata ? '\nEnvelope: ' + clipBytes(JSON.stringify(data.metadata), 512) : '';
+  return clipBytes(header + status + preview('\nFields: ' + fields + meta +
     '\nSamples:\n' + data.samples.join('\n')), STRUCTURED_STUB_MAX_TOKENS * 3.5);
 }
 
@@ -368,7 +384,7 @@ export async function handleToolResultSpill(event, ctx) {
       for (const key of ['rows', 'wrapperKey', 'page', 'pageSize', 'total', 'totalPages', 'hasMore',
         'nextCursor', 'pageComplete', 'datasetComplete']) {
         const value = data[key];
-        if (value !== undefined) ref[key] = typeof value === 'string' ? preview(utf8Prefix(value, 128)) : value;
+        if (value !== undefined) ref[key] = typeof value === 'string' ? boundedPreview(value, 128) : value;
       }
     }
     const result = {

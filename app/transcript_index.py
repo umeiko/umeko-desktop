@@ -22,6 +22,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
+from .text_limits import clip_text, text_chunks
 from .chat_model import ACTIVITY_BATCH_SIZE, ChatModel
 from .message_attachments import split_attachments
 from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, subagent_status, automatic_vision_view, background_job_view, widget_message_view
@@ -165,8 +166,7 @@ def text_fragments(text, limit=FRAGMENT_CHARS, with_metadata=False):
     separator = re.compile(r'^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$')
     for original in io.StringIO(text):
         # A single very long paragraph also has a finite rendering cost.
-        for start in range(0, len(original), limit):
-            line = original[start:start + limit]
+        for line in text_chunks(original, limit):
             # Give a diagram its own fragment budget in a long reply.
             if pending and not fence and not math and diagram_start.match(line):
                 chunk = ''.join(pending)
@@ -230,8 +230,8 @@ def _activity_pieces(activity):
     for step in activity:
         if step['kind'] == 'thinking' and len(step['text']) > FRAGMENT_CHARS:
             # ThinkingHistory is plain text. Never synthesize Markdown fences.
-            for i in range(0, len(step['text']), FRAGMENT_CHARS):
-                yield {**step, 'text': step['text'][i:i + FRAGMENT_CHARS]}
+            for part in text_chunks(step['text'], FRAGMENT_CHARS):
+                yield {**step, 'text': part}
         elif step['kind'] == 'text' and len(step['text']) > FRAGMENT_CHARS:
             for text, prefix, join in text_fragments(step['text'], with_metadata=True):
                 yield {**step, 'text': text, '_copyPrefix': prefix, '_copyJoin': join}
@@ -309,12 +309,15 @@ def display_fragments(row):
     if not activity:
         text = row.get('text', '')
         user = row.get('role') == 'user'
-        chunks = ((text[i:i + FRAGMENT_CHARS], '', 'direct' if i else '') for i in range(0, len(text), FRAGMENT_CHARS)) if user and len(text) > FRAGMENT_CHARS else text_fragments(text, with_metadata=True)
+        chunks = ((part, '', 'direct' if i else '') for i, part in enumerate(text_chunks(text, FRAGMENT_CHARS))) \
+            if user and len(text) > FRAGMENT_CHARS else text_fragments(text, with_metadata=True)
+        consumed = 0
         for index, (fragment, prefix, join) in enumerate(chunks):
             value = {**row, 'text':fragment}
             if prefix or join:
                 value.update(_copyPrefix=prefix, _copyJoin=join)
-            if user and row.get('attachments') and (index + 1) * FRAGMENT_CHARS < len(text):
+            consumed += len(fragment)
+            if user and row.get('attachments') and consumed < len(text):
                 value['attachments'] = []
             yield value
         return
@@ -369,7 +372,7 @@ def estimated_height(row):
     else:
         text, headers = row.get('text', ''), 0
         if row.get('role') == 'user' and (len(text) > 512 or text.count('\n') >= 8):
-            text, headers = '\n'.join(text[:240].split('\n')[:5]), 1
+            text, headers = '\n'.join(clip_text(text, 240).split('\n')[:5]), 1
     return max(80, min(50000, 70 + headers * 24 +
                        max(text.count('\n'), len(text) / 70) * 22))
 
@@ -1196,7 +1199,7 @@ class TranscriptRepository:
                     title = ''
                     if role == 'user':
                         title, attachments = split_attachments(text)
-                        title = re.sub(r'\s+', ' ', title.strip()[:500]) or '、'.join(a.get('name', '') for a in attachments) or '…'
+                        title = re.sub(r'\s+', ' ', clip_text(title.strip(), 500)) or '、'.join(a.get('name', '') for a in attachments) or '…'
                     raw_data = entry.get('data')
                     data = raw_data if isinstance(raw_data, dict) else {}
                     raw_tool = message.get('toolCallId', '') if role == 'toolResult' else data.get('toolCallId', '') if entry.get('customType') in ('umeko-chatbox', 'umeko-subagent', 'umeko-subagent-link', 'umeko-batch') else ''
@@ -1610,7 +1613,7 @@ class TranscriptRepository:
                             db.execute('UPDATE display SET last=0 WHERE seq=? AND logical=?', (seq - 1, logical))
                         seq += 1
                     if row['role'] == 'user':
-                        title = re.sub(r'\s+', ' ', row.get('text', '').strip()[:500]) or '、'.join(a.get('name', '') for a in row.get('attachments', [])) or '…'
+                        title = re.sub(r'\s+', ' ', clip_text(row.get('text', '').strip(), 500)) or '、'.join(a.get('name', '') for a in row.get('attachments', [])) or '…'
                         db.execute('INSERT INTO questions VALUES(?,?,?)', (question, row_start, title))
                         question += 1
                 group, weight = [], 0

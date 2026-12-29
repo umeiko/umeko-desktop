@@ -1704,6 +1704,38 @@ class PiTests(unittest.TestCase):
                 self.addCleanup(path.unlink, missing_ok=True)
                 self.assertEqual(path.read_text(encoding='utf-8'), text)
 
+    def test_native_mcp_stdio_spill_graphemes(self):
+        self.configure_stdio_mcp('graphemes')
+        events = self.command({**self.payload, 'dataDir': str(self.path / 'data')})
+        state = next(e for e in events if e['type'] == 'state')
+        self.tool_name = state['resources']['mcp'][0]['tools'][0]['name']
+        for cluster in ('👩‍💻', '👍🏽', '🇯🇵', '👨‍👩‍👧‍👦', 'e\u0301'):
+            for left, right in ((2175, 1170), (2174, 1170), (2176, 1170), (2177, 1170), (2178, 1173)):
+                with self.subTest(cluster=cluster, left=left):
+                    a, z = 'A' * left, 'Z' * right
+                    raw = a + cluster + 'M' * 5633 + cluster + z
+                    (self.path / 'preview.txt').write_bytes(raw.encode())
+                    events = self.command({'type': 'prompt', 'text': 'Call the archive fixture'})
+                    state = next(e for e in reversed(events) if e['type'] == 'state')
+                    session = Path(state['session']['file'])
+                    records = [json.loads(line) for line in session.read_text(encoding='utf-8').splitlines()]
+                    history = next(r['message'] for r in reversed(records)
+                                   if r.get('message', {}).get('role') == 'toolResult')
+                    handle = history['details']['umekoArchive']['spillId']
+                    archive = Path(str(session) + '.spills') / (handle + '.txt')
+                    self.assertEqual(archive.read_bytes(), raw.encode())
+                    model = self.calls[-1][1][-1]['content']
+                    done = next(e for e in events if e['type'] == 'tool' and e.get('state') == 'done')
+                    self.assertIn(handle, model)
+                    self.assertEqual(done['result'], model)
+                    self.assertEqual(history['content'][0]['text'], model)
+                    self.assertLessEqual(len(model.encode()), 3584)
+                    self.assertLessEqual(len(model.encode('utf-16-le')) // 2, 3584)
+                    h, t = 2179 - len((a + cluster).encode()), 1174 - len((cluster + z).encode())
+                    head = a if h < 0 else a + cluster + 'M' * h
+                    tail = z if t < 0 else 'M' * t + cluster + z
+                    self.assertEqual(model.split('\n', 7)[7], head + '\n…\n' + tail)
+
     def test_native_mcp_archive_recovers_9000_character_text(self):
         self.configure_stdio_mcp()
         events = self.command({**self.payload, 'dataDir': str(self.path / 'data')})

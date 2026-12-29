@@ -3,6 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QImageIOHandler, QImageReader
+from .text_limits import clip_text
 from .document_preview import document_kind
 
 AUDIO_SUFFIXES = frozenset(('.wav', '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.flac'))
@@ -43,7 +44,7 @@ def media_view(items):
         if kind=='web' and isinstance(path,str):
             url=QUrl(path,QUrl.StrictMode)
             if url.isValid() and url.scheme() in ('http','https') and url.host() and not url.userInfo():
-                out.append({'path':url.toString(),'url':url.toString(),'kind':'web','name':url.host(),'title':str(item.get('title') or url.host())[:160],'caption':str(item.get('caption') or '')[:1000]})
+                out.append({'path':url.toString(),'url':url.toString(),'kind':'web','name':url.host(),'title':clip_text(str(item.get('title') or url.host()), 160),'caption':clip_text(str(item.get('caption') or ''), 1000)})
             continue
         if not isinstance(path, str) or not Path(path).is_absolute() or any(c in path for c in "\0\r\n") or kind not in ("image", "audio", "video", "file", "folder", "markdown", "code", "text"):
             continue
@@ -55,7 +56,7 @@ def media_view(items):
             stamp = (info.st_mtime_ns, info.st_size)
         except OSError:
             stamp = None
-        row = dict(_media_item(path, kind, str(title or Path(path).name)[:160], str(caption or "")[:1000], str(item.get("modified", "")), stamp))
+        row = dict(_media_item(path, kind, clip_text(str(title or Path(path).name), 160), clip_text(str(caption or ""), 1000), str(item.get("modified", "")), stamp))
         if item.get("source") == "remote" and isinstance(item.get("serverPath"), str) and item["serverPath"]:
             # A copy of a server file: keep where it really lives so menus and
             # previews use the server path, never the cache path.
@@ -63,7 +64,7 @@ def media_view(items):
             if not row["display"]:
                 row["display"] = (row["host"] or row["environment"]) + ":" + row["serverPath"]
             if item.get("previewNote") and not row["previewNote"]:
-                row["previewNote"] = str(item["previewNote"])[:300]
+                row["previewNote"] = clip_text(str(item["previewNote"]), 300)
             # serverBytes: size of the server file; set when the runtime holds a whole copy here.
             if _byte_count(item.get("serverBytes")):
                 row["serverBytes"] = int(item["serverBytes"])

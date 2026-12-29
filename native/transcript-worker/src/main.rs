@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::UNIX_EPOCH;
+use unicode_segmentation::UnicodeSegmentation;
 
 const ATTACHMENT_HEADER: &str = "\n\n附件（用户提供的路径；按需使用原生工具读取）：\n";
 const ATTACHMENT_ONLY_TEXT: &str = "请查看这些附件。";
@@ -601,7 +602,7 @@ fn split_attachments_title(text: &str) -> String {
     let trimmed = body.trim();
     let mut collapsed = String::new();
     let mut in_ws = false;
-    for ch in trimmed.chars().take(500) {
+    for ch in preview_prefix(trimmed, 500).chars() {
         if ch.is_whitespace() {
             if !in_ws {
                 collapsed.push(' ');
@@ -1102,6 +1103,19 @@ fn do_scan_tail(
     })
 }
 
+// Preserve the desktop's scalar budget without keeping part of a grapheme.
+fn preview_prefix(text: &str, limit: usize) -> &str {
+    let Some((cut, _)) = text.char_indices().nth(limit) else {
+        return text;
+    };
+    let end = text
+        .grapheme_indices(true)
+        .take_while(|(i, _)| *i <= cut)
+        .last()
+        .map_or(0, |(i, _)| i);
+    &text[..end]
+}
+
 fn compact_entry(mut v: Value) -> Value {
     if v.get("type").and_then(Value::as_str) != Some("message") {
         return v;
@@ -1117,7 +1131,7 @@ fn compact_entry(mut v: Value) -> Value {
     if role == "toolResult" {
         if let Some(content) = msg.get("content") {
             let text = content_text(content);
-            let truncated: String = text.chars().take(8192).collect();
+            let truncated = preview_prefix(&text, 8192);
             msg.insert(
                 "content".to_string(),
                 Value::Array(vec![serde_json::json!({
@@ -1138,7 +1152,7 @@ fn compact_entry(mut v: Value) -> Value {
     } else if role == "bashExecution" {
         if let Some(out) = msg.get("output").and_then(Value::as_str) {
             if out.len() > 8192 {
-                let truncated: String = out.chars().take(8192).collect();
+                let truncated = preview_prefix(out, 8192).to_owned();
                 msg.insert("output".to_string(), Value::String(truncated));
             }
         }
@@ -1350,6 +1364,20 @@ fn main() {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn compact_history_and_titles_keep_whole_graphemes() {
+        for cluster in ["👩‍💻", "👍🏽", "🇯🇵", "👨‍👩‍👧‍👦", "e\u{301}"] {
+            let raw = format!("{}{}z", "a".repeat(8191), cluster);
+            let row = compact_entry(serde_json::json!({
+                "type": "message", "message": {"role": "toolResult",
+                    "content": [{"type": "text", "text": raw}]}
+            }));
+            assert_eq!(row["message"]["content"][0]["text"], "a".repeat(8191));
+            let title = format!("{}{}z", "a".repeat(499), cluster);
+            assert_eq!(split_attachments_title(&title), "a".repeat(499));
+        }
+    }
 
     #[test]
     fn repairs_only_unpaired_surrogates_in_transcript_escapes() {

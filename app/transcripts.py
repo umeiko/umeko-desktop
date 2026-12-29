@@ -11,6 +11,7 @@ import re
 import stat
 from pathlib import Path
 from uuid import UUID
+from .text_limits import clip_text
 from .chatbox import result_media
 from . import remote_paths
 
@@ -167,7 +168,7 @@ def tool_view(tool_id, name, arguments, cwd, result=None, *, _path_cache=None):
         path = _local_tool_path(path, cwd, _path_cache)
     row = {"id": tool_id, "name": name, "arguments": arguments, "path": path, **location,
         "state": "running" if result is None else "error" if result.get("isError") else "done",
-        "result": content_text(result.get("content", []))[:8192] if result else ""}
+        "result": clip_text(content_text(result.get("content", [])), 8192) if result else ""}
     if isinstance(name, str) and name.startswith('mcp__') and isinstance(details, dict) and isinstance(details.get('umekoMcp'), dict):
         if mcp := desktop_mcp(details['umekoMcp']):
             row['mcp'] = mcp
@@ -215,7 +216,7 @@ def automatic_vision_view(entry):
     arguments = {**tool.get('arguments', {}), 'model':target.get('modelName') or target.get('model') or tool.get('arguments', {}).get('model'),
                  'provider':target.get('providerName') or target.get('providerId') or tool.get('arguments', {}).get('provider')}
     return {'role':'assistant', 'text':'', 'entryId':entry.get('id'), 'timestamp':data.get('startedAt') or entry.get('timestamp'),
-            'tools':[{**tool, 'arguments':arguments, 'path':'', 'result':str(tool.get('result', ''))[:8192]}]}
+            'tools':[{**tool, 'arguments':arguments, 'path':'', 'result':clip_text(str(tool.get('result', '')), 8192)}]}
 
 
 def widget_message_view(entry):
@@ -238,17 +239,17 @@ def widget_message_view(entry):
         return None
     reply = not group and data.get('status') in ('running', 'completed', 'failed', 'cancelled', 'interrupted', 'paused')
     sender = data.get('senderId') or (group and data.get('author')) or data.get('target' if reply else 'source')
-    identifier = sender[:128] if isinstance(sender, str) and sender != 'user' else ''
+    identifier = clip_text(sender, 128) if isinstance(sender, str) and sender != 'user' else ''
     name = data.get('sender')
     if agent_message and not group and not name:
         # Older agent deliveries stored the sender only in the Widget preamble.
         name = data.get('senderName')
         if not name and not reply and identifier.startswith('agent:') and isinstance(entry.get('content'), str):
-            header = entry['content'][:1024].partition('\nStructured data:')[0]
+            header = clip_text(entry['content'], 1024).partition('\nStructured data:')[0]
             if legacy := re.search(r'\nIncoming message from ([^\r\n]{1,60})\. Read data\.task\.', header):
                 name = legacy[1]
     origin = {'kind': 'group' if group else 'agent' if identifier.startswith('agent:') else 'session',
-              'id': identifier, 'name': name[:128] if isinstance(name, str) else ''}
+              'id': identifier, 'name': clip_text(name, 128) if isinstance(name, str) else ''}
     body = data.get('text' if group or widget == 'session-message' else 'result' if reply else 'task')
     parts = [body] if isinstance(body, str) and body else []
     if group and isinstance(data.get('files'), list):
@@ -585,7 +586,7 @@ def present(entries, cwd, active_compactions=(), *, _path_cache=None):
         wake = widget_message_view(entry)
         if wake:
             messages.append(wake)
-            tree.append({'id': entry['id'], 'role': 'user', 'text': wake['text'][:80]})
+            tree.append({'id': entry['id'], 'role': 'user', 'text': clip_text(wake['text'], 80)})
             continue
         operation = automatic_vision_view(entry) or background_job_view(entry)
         if operation:
@@ -638,13 +639,13 @@ def present(entries, cwd, active_compactions=(), *, _path_cache=None):
             output = raw_out if isinstance(raw_out, str) else str(raw_out or "")
             identifier = entry["id"]
             status = "interrupted" if message.get("cancelled") else "done" if message.get("exitCode") == 0 else "error"
-            tree.append({"id": identifier, "role": role, "text": command[:80]})
+            tree.append({"id": identifier, "role": role, "text": clip_text(command, 80)})
             messages.append({"role": "assistant", "text": "", "entryId": identifier,
                              "timestamp": message.get("timestamp") or entry.get("timestamp"),
                              "tools": [{"id": identifier, "name": "bash", "arguments": {"command": command},
-                                        "path": "", "state": status, "result": output[:8192]}]})
+                                        "path": "", "state": status, "result": clip_text(output, 8192)}]})
             continue
-        tree.append({"id": entry["id"], "role": role, "text": text[:80]})
+        tree.append({"id": entry["id"], "role": role, "text": clip_text(text, 80)})
         calls = [
             block for block in content
             if isinstance(block, dict) and block.get("type") == "toolCall"
@@ -675,7 +676,7 @@ def present(entries, cwd, active_compactions=(), *, _path_cache=None):
                         args = tool["arguments"]
                         tool["subagent"] = {"id": child_id, "resumeCall": True,
                             "type": args.get("subagent_type") or "general-purpose",
-                            "task": str(args.get("prompt") or "")[:2000],
+                            "task": clip_text(str(args.get("prompt") or ""), 2000),
                             "status": {"done": "completed", "error": "error"}.get(tool["state"], "stopped")}
                     row["tools"].append(tool)
                     row["tools"].extend({"id":item["toolCallId"], "name":"submit_to_chatbox", "arguments":{}, "path":"", "state":"done", "result":"已提交到聊天框", "media":item["items"][:12]} for item in deliveries if item["toolCallId"].startswith(call["id"] + "/"))
