@@ -5,6 +5,7 @@ Item {
     id: root
     objectName: "desktopPluginLauncher"
     property var manager: backend.desktopPlugins
+    readonly property var sessionRows: manager.sessionPlugins
     readonly property var recent: manager.recentPlugin
     readonly property bool recentOpen: !!recent.id && (recent.id === "side-chat" ? backend.sideChat.state.open : manager.page.id === recent.id)
     readonly property bool popupVisible: menu.visible
@@ -70,7 +71,7 @@ Item {
         onClosed: if (backend.sideChat.state.open) root.sideChatFocusRequested()
         parent: root; alignRight: true; padding: 6
         fullWidth: Theme.control(240)
-        fullHeight: Math.min(Theme.control(330), Math.max(1, root.manager.sessionPlugins.length) * Theme.control(34) + Theme.control(48) + 12)
+        fullHeight: Math.min(Theme.control(330), Math.max(1, root.sessionRows.length) * Theme.control(34) + Theme.control(48) + 12)
         contentItem: Item {
             clip: true; opacity: menu.contentOpacity
             ColumnLayout {
@@ -80,17 +81,20 @@ Item {
                     objectName: "desktopPluginQuickList"
                     Layout.fillWidth: true; Layout.fillHeight: true
                     clip: true; boundsBehavior: Flickable.StopAtBounds
-                    model: root.manager.sessionPlugins
+                    // Worker readiness refreshes sessionPlugins during menu warmup.
+                    // Update row bindings without replacing delegates under the pointer.
+                    model: root.sessionRows.length
                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                     delegate: Item {
                         id: entry
-                        required property var modelData
-                        objectName: "openDesktopPlugin_" + modelData.id
-                        readonly property string text: I18n.widgetText(modelData, modelData.name)
+                        required property int index
+                        readonly property var plugin: root.sessionRows[index] || ({})
+                        objectName: "openDesktopPlugin_" + plugin.id
+                        readonly property string text: I18n.widgetText(plugin, plugin.name)
                         Accessible.name: text
                         Accessible.role: Accessible.MenuItem
-                        readonly property bool databaseEntry: modelData.id === "database"
-                        readonly property bool pageOpen: modelData.id === "side-chat" ? backend.sideChat.state.open : root.manager.page.id === modelData.id
+                        readonly property bool databaseEntry: plugin.id === "database"
+                        readonly property bool pageOpen: plugin.id === "side-chat" ? backend.sideChat.state.open : root.manager.page.id === plugin.id
                         width: pluginList.width; height: Theme.control(34)
                         property bool hovered: false
                         HoverHandler { cursorShape: Qt.PointingHandCursor; onHoveredChanged: entry.hovered = hovered }
@@ -102,7 +106,7 @@ Item {
                             anchors.leftMargin: 8
                             anchors.rightMargin: 8
                             spacing: 9
-                            WidgetIcon { plugin:entry.modelData; width: Theme.icon(16); height: Theme.icon(16); color: entry.pageOpen ? Theme.accent : Theme.muted }
+                            WidgetIcon { plugin:entry.plugin; width: Theme.icon(16); height: Theme.icon(16); color: entry.pageOpen ? Theme.accent : Theme.muted }
                             ColumnLayout {
                                 visible: entry.databaseEntry
                                 Layout.fillWidth: true
@@ -151,7 +155,7 @@ Item {
                             onClicked: {
                                 menu.close()
                                 if (entry.databaseEntry && entry.pageOpen) root.manager.closePage()
-                                else root.manager.openPage(entry.modelData.id)
+                                else root.manager.openPage(entry.plugin.id)
                             }
                         }
                     }
