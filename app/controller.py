@@ -3205,7 +3205,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             record = self._view
             remote_attachments(self).stage(record, lambda: record.attachments,
                                            lambda: Controller._attachment_upload_changed(self, record),
-                                           persist=lambda: self._save_draft(record))
+                                           persist=(lambda: self._save_draft(record))
+                                           if callable(getattr(self, "_save_draft", None)) else None)
         self.attachmentsChanged.emit()
         return accepted
 
