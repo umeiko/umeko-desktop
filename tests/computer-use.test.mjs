@@ -325,7 +325,10 @@ test('desktop guidance advertises only available Windows controls', async t => {
     for (const term of ['s.taskbar()', 'win.fill(', 'win.choose(', 'win.setChecked('])
       assert.equal(tool.description.includes(term),enabled && process.platform==='win32');
     assert.equal(tool.description.includes('cua.openApp('),openApp && process.platform==='win32');
-    for (const term of ['win.readScreen()', 'win.click(3)', 'win.click(id)', 'win.zoom('])
+    // macOS also exposes readScreen for OCR, without the Windows numbered controls.
+    assert.equal(tool.description.includes('win.readScreen()'),
+      process.platform === 'darwin' || (numbered && process.platform === 'win32'));
+    for (const term of ['win.click(3)', 'win.click(id)', 'win.zoom('])
       assert.equal(tool.description.includes(term), numbered && process.platform==='win32');
     if (enabled && process.platform === 'win32') {
       assert.ok(tool.description.length < 1600);
