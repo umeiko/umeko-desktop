@@ -169,10 +169,14 @@ class ACP:
                 if not text:
                     raise ValueError("The prompt is empty")
                 turn = self.turns.get(session)
-                state = {} if turn and turn.get("cancelled") else self.sessions[session].call("state")
+                # A state query can already report idle while the old done is
+                # buffered. Only poll() may release a pending stop barrier.
+                deferred = session in self.waiting or (turn and turn.get("cancelled"))
+                client = self.sessions[session]
+                state = {} if deferred else client.call("state")
                 stopping = state.get("stopping") or (state.get("busy") and state.get("cancelled"))
-                if (turn and turn.get("cancelled")) or stopping:
-                    if turn:
+                if deferred or stopping or client.completion_pending is True:
+                    if turn and stopping:
                         turn["cancelled"] = True
                     queue = self.waiting.setdefault(session, [])
                     if len(queue) >= 20:
@@ -250,7 +254,6 @@ class ACP:
                 self.error(turn["id"], turn.get("error") or "Umeko Pi runtime exited", -32603)
             else:
                 self.respond(turn["id"], {"stopReason": "end_turn"})
-            self._advance(session)
         elif kind == "error":
             turn["error"] = event.get("message", "Umeko Pi error")
 
@@ -283,23 +286,28 @@ class ACP:
                     self.error(identifier, "Umeko Desktop disconnected", -32603)
                 del self.sessions[session]
                 continue
+            settled = False
             for frame in client.read():
                 turn = self.turns.get(session)
                 if not turn:
                     if frame.get("event") == "runtime" and frame["value"]["type"] in ("done", "exit"):
-                        self._advance(session)
+                        settled = True
                     continue
                 if frame.get("id") == turn["message"] and frame.get("error"):
                     self.error(turn["id"], frame["error"])
                     del self.turns[session]
-                    self._advance(session)
+                    settled = True
                 elif frame.get("event") == "runtime":
                     self._runtime(session, frame["value"], turn)
+                    settled = session not in self.turns
                 elif frame.get("event") == "state":
                     approval = frame["state"].get("approval") or {}
                     if approval and approval.get("id") != turn["approval"]:
                         turn["approval"] = approval["id"]
                         self._permission(session, approval)
+            # Consume all frames from the previous turn before dispatching.
+            if settled:
+                self._advance(session)
 
 
 def run_acp(*, connect_only=False):

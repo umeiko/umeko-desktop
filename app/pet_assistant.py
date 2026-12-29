@@ -404,13 +404,14 @@ class PetAssistant(QObject):
             },
             'gate': {'tier': 'speak'},
         }
-        def accepted():
-            today = (now or datetime.now()).strftime('%Y-%m-%d')
+        today = (now or datetime.now()).strftime('%Y-%m-%d')
+
+        def delivered():
             self.time_hooks.mark_triggered(hook_row['id'], today)
             self.pet.soulChanged.emit()
 
         return bool(self.m.global_agents.deliver_pet_soul_trigger(
-            payload, on_accept=accepted if mark_day else None))
+            payload, on_delivered=delivered if mark_day else None))
 
     def test_time_hook(self, hook_id):
         hook_row = self.time_hooks.get(hook_id)

@@ -165,7 +165,7 @@ class PetAssistantTests(unittest.TestCase):
         self.assertIn('16', self.helper.error)
         self.assertEqual(len(self.bus.agents), 16)
 
-    def test_time_hook_marks_day_only_after_deferred_kernel_acceptance(self):
+    def test_time_hook_marks_day_only_after_deferred_delivery_receipt(self):
         from datetime import datetime
         record = self.bind()
         hook = {'id':'daily_first_greeting', 'name':'Morning', 'prompt':'hello'}
@@ -178,6 +178,20 @@ class PetAssistantTests(unittest.TestCase):
                 record.phase = 'idle'
                 self.bus.tick()
                 if accepted:
+                    mark.assert_not_called()
+                    def receipt(status):
+                        delivery = self.host._command_pi.call_args.kwargs['notification']['id']
+                        self.bus.observe(record, {'type':'widget_delivery', 'id':delivery, 'status':status})
+                    calls = self.host._command_pi.call_count
+                    self.helper._deliver_time_hook(hook, now=datetime(2026, 12, 24))
+                    self.assertEqual(self.host._command_pi.call_count, calls)
+                    receipt('failed')
+                    mark.assert_not_called()
+                    self.assertTrue(self.helper._deliver_time_hook(hook, now=datetime(2026, 12, 24)))
+                    self.assertEqual(self.host._command_pi.call_count, calls + 1)
+                    mark.assert_not_called()
+                    receipt('delivered')
+                    receipt('delivered')
                     mark.assert_called_once_with(hook['id'], '2026-12-24')
                 else:
                     mark.assert_not_called()

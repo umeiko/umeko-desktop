@@ -394,6 +394,17 @@ class GlobalAgentTests(unittest.TestCase):
         self.assertIn('#42', self.g.error)
         self.assertEqual(self.b.toast.emit.call_count, 2)
 
+    def test_wrong_session_receipt_cannot_fail_request(self):
+        key = self.dispatch()['requestId']
+        self.g.tick()
+        delivery = self.b._command_pi.call_args.kwargs['notification']['id']
+        event = {'type':'widget_delivery', 'id':delivery, 'status':'failed'}
+        self.g.observe(self.source, event)
+        self.assertEqual(self.g.requests[key]['status'], 'sending')
+        self.assertIn(delivery, self.g.outbox)
+        self.g.observe(self.b._view, event)
+        self.assertEqual(self.g.requests[key]['status'], 'failed')
+
     def test_cancelled_delivery_settles_without_timeout(self):
         key = self.dispatch()['requestId']
         self.g.tick()

@@ -167,8 +167,9 @@ class SessionGroup(QObject):
                 db.execute('INSERT OR REPLACE INTO members VALUES (?, ?)', (identifier, alias))
         if remove:
             self.aliases.pop(identifier, None)
-            self.outbox = OrderedDict((key, item) for key, item in self.outbox.items()
-                                      if item['target'] != identifier and item['message']['author'] != 'agent:' + identifier)
+            for key, item in list(self.outbox.items()):
+                if item['target'] == identifier or item['message']['author'] == 'agent:' + identifier:
+                    self._fail(key, item, '群聊成员已移除')
         else:
             self.aliases[identifier] = alias
         if changed_membership:
@@ -274,6 +275,8 @@ class SessionGroup(QObject):
 
     def _fail(self, key, item, reason):
         self.outbox.pop(key, None)
+        if not self.outbox:
+            self.timer.stop()
         target = item['target']
         self.failed_deliveries.append(dict(id=key, target=target, sequence=item['message']['id'],
                                            status='failed', error=reason))
@@ -353,19 +356,16 @@ class SessionGroup(QObject):
             if item and item.get('sending') == record.key:
                 if event.get('status') == 'delivered':
                     self.outbox.pop(key)
-                elif event.get('status') == 'failed':
+                    if not self.outbox:
+                        self.timer.stop()
+                elif event.get('status') in ('failed', 'cancelled'):
                     self._retry(key, item, event.get('error') or '投递失败')
-                elif event.get('status') == 'cancelled':
-                    item.pop('sending')
             return
         if event.get('type') not in ('done', 'exit'):
             return
         for key, item in list(self.outbox.items()):
             if item.get('sending') == record.key:
-                if record.cancelled:
-                    item.pop('sending')
-                else:
-                    self._retry(key, item, '未收到投递回执')
+                self._retry(key, item, '未收到投递回执')
         self.turns.pop(record.key, None)
         if record.key not in self.reload_pending:
             return

@@ -759,6 +759,50 @@ test("standalone silent notification completes on cold and reused workers withou
   }
 });
 
+test("silent first delivery survives shutdown and deduplicates on restart", {timeout:60000}, async t => {
+  const first = await startBridge(t);
+  const notification = {id:"d".repeat(32), widgetId:"inbox", message:"record", data:{}, wake:false};
+  const payload = {type:"widget-notify", standaloneNotification:true, notification};
+  first.send({...first.basePayload, ...payload});
+  await first.wait(() => first.events.some(e => e.status === "delivered"), "silent receipt");
+  first.send({type:"shutdown"});
+  await once(first.bridge, "exit");
+  const sessionDir = first.basePayload.sessionDir;
+  const file = readdirSync(sessionDir).find(name => name.endsWith(".jsonl"));
+  assert.ok(file, "silent delivery must create a transcript");
+  const sessionFile = join(sessionDir, file);
+  const second = await startBridge(t);
+  second.send({...second.basePayload, ...payload, workspace:first.dir, sessionDir, sessionFile});
+  await second.wait(() => second.events.some(e => e.id === notification.id && e.status === "delivered"), "duplicate");
+  assert.equal(first.requests.length + second.requests.length, 0);
+  assert.equal(readFileSync(sessionFile, "utf8").trim().split("\n")
+    .filter(line => JSON.parse(line).details?.widgetEventId === notification.id).length, 1);
+});
+
+test("concurrent cold widget replays wait for large history recovery", {timeout:60000}, async t => {
+  const run = await startBridge(t);
+  const {sessionDir, workspace} = run.basePayload;
+  mkdirSync(sessionDir, {recursive:true});
+  const sessionFile = join(sessionDir, "history.jsonl");
+  const timestamp = new Date().toISOString();
+  const ids = ["a".repeat(32), "b".repeat(32)];
+  const rows = [{type:"session", version:3, id:crypto.randomUUID(), cwd:workspace, timestamp}];
+  for (let i = 1; i < 15000; i++) {
+    rows.push({type:"custom_message", id:String(i), parentId:i === 1 ? null : String(i-1), timestamp,
+      customType:"umeko-widget-update", display:true, content:"previous", details:{widgetEventId:ids[i-1]}});
+  }
+  writeFileSync(sessionFile, rows.map(row => JSON.stringify(row)).join("\n") + '\n{"type":');
+  const order = [...ids, ids[0]];
+  run.bridge.stdin.write(order.map(id => JSON.stringify({...run.basePayload, sessionFile, type:"widget-notify",
+    notification:{id, widgetId:"inbox", message:"repeat", data:{}}})).join("\n") + "\n");
+  await run.wait(() => run.events.some(e => e.type === "done"), "replay completion");
+  assert.deepEqual(run.events.filter(e => e.type === "error"), []);
+  assert.deepEqual(run.events.filter(e => e.status === "delivered").map(e => e.id), order);
+  assert.equal(run.requests.length, 0);
+  const history = readFileSync(sessionFile, "utf8");
+  for (const id of ids) assert.equal(history.split(id).length - 1, 1);
+});
+
 test("cold redelivery acknowledges a persisted widget without another turn", {timeout:60000}, async t => {
   const first = await startBridge(t);
   const notification = {id:"c".repeat(32), widgetId:"session-group", message:"hello", data:{groupChat:true}};

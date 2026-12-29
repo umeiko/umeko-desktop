@@ -2809,7 +2809,28 @@ function failPendingRename(error) {
   emit({ type: "rename", id: target.id || "", key: target.key, title: target.title, ok: false, error: error?.message || "会话初始化失败，未重命名" });
 }
 
-async function executeInContext(input) {
+// Keep cold notifications in arrival order until Pi has restored the
+// transcript and the initial widget has had first access to its ID set.
+let coldWidgets;
+async function drainColdWidgets(run) {
+  const queue = coldWidgets;
+  if (!queue || queue.owner !== run || queue.draining) return;
+  queue.draining = true;
+  try {
+    for (const input of queue.inputs) {
+      if (closing || run.cancelled || !runtime) {
+        emit({type:"widget_delivery", id:input.notification?.id,
+          status:run.cancelled || closing ? "cancelled" : "failed", error:"Session unavailable"});
+      } else {
+        await execute(input, true);
+      }
+    }
+  } finally {
+    coldWidgets = undefined;
+  }
+}
+
+async function executeInContext(input, replay) {
   writeEvent.flush?.();
   if (["database_activate_response", "database_reset_transport", "database_set_enabled", "database_rollback"].includes(input.type)) {
     const sessionId = input.sessionId || runtime?.session?.sessionManager?.getSessionId();
@@ -2839,6 +2860,10 @@ async function executeInContext(input) {
   if (input.type === "widget-notify" && (stopWork || (runtime?.session && blockedSessions.has(runtime.session)))) {
     emit({type:"widget_delivery",id:input.notification?.id,status:"cancelled",error:"This run was stopped"});
     if (!executing && input.notification?.wake !== false) emit({type:"done",action:input.type});
+    return;
+  }
+  if (input.type === "widget-notify" && coldWidgets && !replay) {
+    coldWidgets.inputs.push(input);
     return;
   }
   if (input.type === "background_job_output") {
@@ -3104,6 +3129,7 @@ async function executeInContext(input) {
     executing = true;
     const warmRun = createRun(input);
     currentRun = warmRun;
+    coldWidgets = {owner:warmRun, inputs:[]};
     try {
       await init(input);
       if (warmRun.cancelled || closing) return;
@@ -3123,6 +3149,7 @@ async function executeInContext(input) {
       }
       if (currentRun === warmRun) currentRun = undefined;
       executing = false;
+      await drainColdWidgets(warmRun);
     }
     return;
   }
@@ -3142,7 +3169,9 @@ async function executeInContext(input) {
     if (validEffort(input.reasoningEffort)) reasoningEffort = input.reasoningEffort;
     if (!runtime) {
       if (!input.gateway || !input.token || !Array.isArray(input.models)) throw new Error("Pi 尚未完成初始化，请重新加载会话后重试");
+      coldWidgets = {owner:run, inputs:[]};
       snapshotForked = await init(input) === true;
+      if (input.type !== "widget-notify") void drainColdWidgets(run);
       if (run.cancelled || closing) return;
       applyPendingRename();
     }
@@ -3189,7 +3218,10 @@ async function executeInContext(input) {
     }
     else if (input.type === "widget-notify") {
       if (run.imTurn || run.imExternal) exposeNativeTools(runtime.session);
-      await widgetMessages.deliver(input.notification);
+      // deliver restores and claims the ID synchronously before awaiting
+      // Pi. Let queued steering proceed even if the first turn stays open.
+      const delivery = widgetMessages.deliver(input.notification);
+      await Promise.all([delivery, drainColdWidgets(run)]);
     }
     else if (input.type === "background-job-results") {
       const session = runtime.session;
@@ -3304,6 +3336,7 @@ async function executeInContext(input) {
       run.imDirectReply = false;
       if (runtime) exposeNativeTools(runtime.session);
     }
+    await drainColdWidgets(run);
     if (currentRun === run) currentRun = undefined;
     const action = adoptedRun && input.type === "background-job-results" ? "agent-run" : input.type;
     executing = false; adoptedRun = false;
@@ -3315,7 +3348,7 @@ async function executeInContext(input) {
   }
 }
 
-function execute(input) {
+function execute(input, replay = false) {
   const supplied = input && typeof input === "object" ? input : {};
   const taskConfig = {
     ...(supplied.generation && typeof supplied.generation === "object" ? {generation: supplied.generation} : {}),
@@ -3324,7 +3357,7 @@ function execute(input) {
   return generationTaskContext.run({
     generationContextId: typeof supplied.generationContextId === "string" ? supplied.generationContextId : "",
     config: taskConfig,
-  }, () => executeInContext(supplied));
+  }, () => executeInContext(supplied, replay));
 }
 
 async function shutdown() {

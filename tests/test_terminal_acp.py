@@ -55,6 +55,43 @@ class TerminalACPTests(unittest.TestCase):
             adapter.write.assert_called_with(id=identifier, result={"stopReason": reason})
         self.assertFalse(adapter.waiting)
 
+    def test_completion_buffered_by_state_query_precedes_new_prompt(self):
+        from app.terminal_client import TerminalClient
+        adapter = ACP()
+        adapter.initialized = True
+        adapter.write = Mock()
+        client = adapter.sessions["s"] = Mock()
+        client.inbox = [{"event":"runtime", "value":{"type":"done"}}]
+        client.completion_pending = TerminalClient.completion_pending.fget(client)
+        client.call.return_value = {"busy":False}
+        adapter.handle({"id":1, "method":"session/prompt", "params":{
+            "sessionId":"s", "prompt":[{"type":"text", "text":"new"}]}})
+        client.send.assert_not_called()
+        client.read.return_value = client.inbox
+        adapter.poll()
+        adapter.write.assert_not_called()
+        client.send.assert_called_once_with("send", text="new")
+
+    def test_external_stop_idle_before_done_preserves_fifo(self):
+        adapter = ACP()
+        adapter.initialized = True
+        adapter.write = Mock()
+        client = adapter.sessions["s"] = Mock()
+        for identifier in ("first", 2):
+            client.call.return_value = {"busy": identifier == "first", "stopping": identifier == "first"}
+            adapter.handle({"id":identifier, "method":"session/prompt", "params":{
+                "sessionId":"s", "prompt":[{"type":"text", "text":str(identifier)}]}})
+        client.send.assert_not_called()
+        client.read.return_value = [{"event":"runtime", "value":{"type":"done"}}]
+        adapter.poll()
+        adapter.write.assert_not_called()
+        client.send.assert_called_once_with("send", text="first")
+        adapter.poll()
+        adapter.write.assert_called_once_with(id="first", result={"stopReason":"end_turn"})
+        client.send.assert_called_with("send", text="2")
+        adapter.poll()
+        adapter.write.assert_called_with(id=2, result={"stopReason":"end_turn"})
+
     def test_external_stop_defers_prompt_but_ordinary_busy_rejects(self):
         adapter = ACP()
         adapter.initialized = True

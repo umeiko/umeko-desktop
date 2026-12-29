@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+
 // The host owns the route. Never infer it from user text, even on replay.
 const legacyPetPrefix = '(input from pet)\n';
 export function desktopChatExtension(pi, getRun) {
@@ -122,6 +124,16 @@ export function createWidgetMessages({getSession,emit,prepareGroupChat=()=>{}}) 
         if (update.widgetId === 'scheduled-tasks') details.scheduledWakePrompt = update.message;
         if (update.widgetId === 'global-agents' && typeof update.data.task === 'string')
           details.scheduledWakePrompt = update.data.task;
+      }
+      // Pi buffers custom-only sessions until the first conversation entry.
+      // As for plugin session acquisition, open a real transcript first so
+      // Pi's append precedes the message_start delivery receipt.
+      if (update.wake === false && manager?.isPersisted?.()) {
+        const file = manager.getSessionFile();
+        if (!existsSync(file)) {
+          session.exportToJsonl(file);
+          manager.setSessionFile(file);
+        }
       }
       await session.sendCustomMessage({customType:'umeko-widget-update',content,display:true,details},
         {deliverAs:'steer',triggerTurn:update.wake!==false});

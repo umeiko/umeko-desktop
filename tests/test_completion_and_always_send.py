@@ -136,7 +136,32 @@ class CompletionAndAlwaysSendTests(unittest.TestCase):
             self.assertEqual(group.failed_deliveries[-1]["sequence"], 2)
             self.assertFalse(group.outbox)
 
+    def test_removed_member_reports_pending_retry(self):
+        c, rec = self.controller, self.record
+        group = c.sessionGroup
+        notices = []
+        c.toast.connect(notices.append)
+        group.aliases[rec.id] = "member"
+        with patch.object(group, "sessions", return_value={rec.id: {"id":rec.id}}), patch.object(
+                c, "_command_pi", return_value=False), patch.object(group, "reload_member"):
+            group.enqueue(rec.id, {"author":"user", "id":3, "text":"hello", "files":[]}, "chain")
+            group.drain()
+            key = next(iter(group.outbox))
+            self.assertIn("retryAt", group.outbox[key])
+            group.set_member(rec.id, remove=True)
+            self.assertFalse(group.outbox)
+            self.assertEqual(group.failed_deliveries[-1]["id"], key)
+            self.assertIn("移除", group.failed_deliveries[-1]["error"])
+            self.assertIn("移除", notices[-1])
+            self.assertFalse(group.timer.isActive())
+
+    def test_workspace_cancelled_receipts_back_off_then_report(self):
+        self.check_workspace_backoff("cancelled")
+
     def test_workspace_failed_receipts_back_off_then_report(self):
+        self.check_workspace_backoff("failed")
+
+    def check_workspace_backoff(self, status):
         c, rec = self.controller, self.record
         group = c.sessionGroup
         group.aliases[rec.id] = "member"
@@ -149,7 +174,7 @@ class CompletionAndAlwaysSendTests(unittest.TestCase):
             key = next(iter(group.outbox))
             for attempt, delay in enumerate((1, 2, 4, 0), 1):
                 group.drain()
-                group.observe(rec, {"type":"widget_delivery", "id":key, "status":"failed", "error":"offline"})
+                group.observe(rec, {"type":"widget_delivery", "id":key, "status":status, "error":"offline"})
                 clock.monotonic.return_value += delay - 0.1
                 group.drain()
                 self.assertEqual(command.call_count, attempt)
@@ -157,6 +182,7 @@ class CompletionAndAlwaysSendTests(unittest.TestCase):
             self.assertFalse(group.outbox)
             self.assertEqual(group.failed_deliveries[-1]["status"], "failed")
             self.assertIn("offline", notices[-1])
+            self.assertFalse(group.timer.isActive())
 
     def test_workspace_messages_wait_for_delivery_after_stop(self):
         c, rec = self.controller, self.record
@@ -174,7 +200,8 @@ class CompletionAndAlwaysSendTests(unittest.TestCase):
                     command.assert_not_called()
                     rec.phase = "idle"
                     for attempt, status in enumerate(("cancelled", "failed", "delivered"), 1):
-                        if attempt == 3:
+                        if attempt > 1:
+                            self.assertIn("retryAt", group.outbox[key])
                             group.outbox[key]["retryAt"] = 0
                         group.drain()
                         group.drain()
