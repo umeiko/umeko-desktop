@@ -38,4 +38,4 @@ Pi 扩展、本地 MCP、供应商插件和 Widget 可以在本机运行代码�
 
 ## 文档里的功能为什么和我的版本不同？ {#why-does-the-documentation-differ-from-my-app}
 
-本文档跟随 main，稳定 Release 会稍晚一些。在 **设置 → 关于** 查看版本、提交与平台，再对照 [Release](https://github.com/umeiko/umeko-desktop/releases) 或 [C++ Release](https://github.com/umeiko/umeko-desktop-cpp/releases)。页面中也会注明两个版本的差异。
+本文档跟随 main，稳定 Release 会稍晚一些。在 **设置 → 关于** 查看版本、提交与平台，再对照 [Release](https://github.com/umeiko/umeko-desktop/releases)。

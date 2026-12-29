@@ -36,6 +36,7 @@ def build(output):
         (ROOT / "provider_dev/examples", "examples")])
     archive(output / "develop-umeko-provider.zip", [(ROOT / "provider_dev/skills/develop-umeko-provider", "develop-umeko-provider")])
     archive(output / "create-umeko-character.zip", [(ROOT / "character_dev/skills/create-umeko-character", "create-umeko-character")])
+    archive(output / "create-umeko-pet.zip", [(ROOT / "character_dev/skills/create-umeko-pet", "create-umeko-pet")])
     providers = []
     # Adding a source directory alone must never opt users into a new provider.
     for plugin_id in selected:
@@ -47,7 +48,12 @@ def build(output):
             raise ValueError("Default provider ID does not match its directory")
         name = manifest["id"] + "-" + manifest["version"] + ".zip"
         pack_package(folder, output / name)
-        providers.append({key: manifest[key] for key in ("id", "version", "name")} | {"archive": name})
+        row = {key: manifest[key] for key in ("id", "version", "name")} | {"archive": name}
+        if manifest.get("autoInstall") is False:
+            row["autoInstall"] = False
+        if manifest["generationCapabilities"]:
+            row["generationCapabilities"] = manifest["generationCapabilities"]
+        providers.append(row)
     (output / "bundled-providers.json").write_text(
         json.dumps({"schemaVersion": 1, "providers": providers}, ensure_ascii=False, indent=2), encoding="utf-8")
 

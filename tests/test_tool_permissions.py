@@ -12,6 +12,7 @@ from app.controller import Controller
 from app.pi_sessions import SessionState
 from app.storage import Store
 from app.umeko_control import UmekoControl
+from app.widget_tools import WidgetTools
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +41,7 @@ class ToolPermissionTests(unittest.TestCase):
         backend._sessions = []
         backend._session_files = SimpleNamespace(pending=set())
         backend._provider_plugins = SimpleNamespace()
+        backend._local_capabilities = SimpleNamespace(paths=lambda _: {})
         backend._pi_management = SimpleNamespace(busy=False)
         backend._app_about = SimpleNamespace()
         backend._kernel_busy = False
@@ -137,20 +139,28 @@ class ToolPermissionTests(unittest.TestCase):
         (backend._release / "bridge.mjs").write_text("// fixture", encoding="utf-8")
         backend.private_server = SimpleNamespace(port=1)
         backend.private_token = "fixture"
+        backend._cowork = SimpleNamespace(webNetwork=SimpleNamespace(coding_scope="coding-fixture"),
+                                          image_paths_only=Mock(return_value=False))
         backend.gateway = SimpleNamespace(models=Mock(return_value=[]))
         widget_prompts = [{"id":"fixture-widget", "name":"Fixture Widget", "text":"Fixture Widget instructions."}]
+        widget_tools = [{"name": "widget_fixture", "widget": "fixture-widget", "scope": "session"}]
         backend._desktop_plugins = SimpleNamespace(skills_enabled=Mock(return_value=False),
             system_prompt_enabled=Mock(return_value=False), prompt_sources=Mock(return_value=widget_prompts))
+        backend._desktop_plugins.widget_tools = WidgetTools(backend._desktop_plugins)
+        backend._desktop_plugins.widget_tools.active = Mock(return_value=list(widget_tools))
         backend._mcp_environment = Mock(return_value={})
         with patch("app.controller_runtime.node_executable", return_value="node"), \
                 patch("app.controller_runtime.webview_configuration", return_value={}):
             self.assertTrue(backend._command_pi("inspect"))
         payload = backend._pool.start.call_args.args[3]
+        self.assertEqual(payload["webToolScope"], "coding-fixture")
         self.assertEqual(payload["sessionExtensions"], {"builtin:mcp":False})
         self.assertEqual(payload["sessionSkills"], {"/fixture/skills/example/SKILL.md": False})
         self.assertFalse(payload['skillsEnabled'])
         self.assertFalse(payload['systemPromptEnabled'])
         self.assertEqual(payload['widgetPrompts'], widget_prompts)
+        self.assertEqual(payload['boundWidgetTools'], widget_tools)
+        backend._desktop_plugins.widget_tools.active.assert_called_once_with(record)
         backend._desktop_plugins.prompt_sources.assert_called_once_with(record)
         backend._desktop_plugins.system_prompt_enabled.assert_called_once_with(record)
         backend._desktop_plugins.skills_enabled.assert_called_once_with(record)

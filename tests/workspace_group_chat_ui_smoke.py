@@ -19,6 +19,7 @@ if not PREVIEW:
 os.environ['UMEKO_LANGUAGE'] = 'zh'
 
 from PySide6.QtCore import QObject, QPoint, QTimer, Qt, QUrl
+from PySide6.QtQml import QQmlEngine, QQmlExpression
 from PySide6.QtTest import QTest
 from app.storage import Store
 from main import create_application
@@ -102,8 +103,10 @@ def run(folder):
                          'model': 'fixture', 'provider': 'local', **extra})
     store.save_sessions(sessions)
     app, engine, backend = create_application()
+    assert backend.saveDesktopSettings('{"composerSuggestions":false}')
     window = engine.rootObjects()[0]
     window.setTitle('Umeko · 会话群聊预览')
+    window.resize(1320, 900)
     group = backend.sessionGroup
 
     def find(name):
@@ -135,15 +138,44 @@ def run(folder):
         QTest.mouseClick(window, button, Qt.NoModifier, point)
         QTest.qWait(90)
 
-    def drag(name, target):
+    def drag(name, target, *, check_preview=False):
         item = find(name)
         point = item.mapToScene(item.boundingRect().center()).toPoint()
+        origin = item.mapToScene(item.boundingRect().topLeft()).toPoint()
+        if check_preview:
+            QTest.mouseMove(window, point, 40)
+            identifier = name.removeprefix('sidebarRow_')
+            visual = find('sidebarRowVisual_' + identifier)
+            title = find('sidebarTitle_' + identifier)
+            status = find('sessionStatus_' + identifier)
+            preview = find('sidebarSessionDragPreview')
+            highlight = find('sidebarHighlight')
+            assert highlight.isVisible()
+            assert visual.parentItem() is item and title.parentItem() is visual
+            title_width = title.width()
+            assert status.property('state') == 'finished' and status.property('iconOnly')
+            assert not status.isVisible() and not status.property('unread')
+            assert not status.findChild(QObject, 'taskStatusIcon').property('visible')
+            assert not status.findChild(QObject, 'taskStatusText').property('visible')
         QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, point)
         QTest.mouseMove(window, point + QPoint(20, 0), 35)
+        if check_preview:
+            QTest.qWait(40)
+            assert preview.isVisible() and visual.parentItem() is preview
+            assert not highlight.isVisible()
+            assert item.height() == preview.height() and item.width() == preview.width()
+            assert title.parentItem() is visual and title.width() == title_width, (title.width(), title_width)
+            assert preview.mapToScene(preview.boundingRect().topLeft()).toPoint() == origin + QPoint(20, 0)
+            if image := os.environ.get('UMEKO_SESSION_DRAG_SCREENSHOT'):
+                QTest.mouseMove(window, point + QPoint(345, 24), 35)
+                QTest.qWait(100)
+                assert window.grabWindow().save(image)
         QTest.mouseMove(window, target, 35)
         QTest.qWait(60)
         QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, target)
         QTest.qWait(100)
+        if check_preview:
+            assert visual.parentItem() is item and not preview.isVisible() and highlight.isVisible()
 
     def center(name):
         item = find(name)
@@ -151,6 +183,23 @@ def run(folder):
 
     def messages():
         return group.chat.history(group.group_chat_store(), 0, 0)['messages']
+
+    def evaluate(item, code):
+        expression = QQmlExpression(QQmlEngine.contextForObject(item), item, code)
+        value, _ = expression.evaluate()
+        assert not expression.hasError(), expression.error().toString()
+        return value
+
+    def choose_mention(text, recipient):
+        pane = find('workspaceGroupChat')
+        composer = find('groupChatComposer')
+        composer.forceActiveFocus()
+        composer.setProperty('text', '@' + text)
+        composer.setProperty('cursorPosition', len(text) + 1)
+        wait(lambda: find('groupChatMentionPopup').property('opened'), 'Mention choices did not open')
+        QTest.keyClick(window, Qt.Key_Return)
+        wait(lambda: pane.property('recipient') == recipient and composer.property('text').startswith('@'),
+             'Mention did not insert the expected inline recipient')
 
     try:
         click('workspaceGroupChatButton')
@@ -184,6 +233,13 @@ def run(folder):
         click('groupChatMemberCandidate_' + first)
         wait(lambda: find('groupChatRenameDialog').property('opened'), 'Adding from the picker skipped the nickname')
         assert not group.memberRows, 'The session joined before confirming a nickname'
+        click('groupChatCancelNickname')
+        wait(lambda: not find('groupChatRenameDialog').property('visible'), 'Nickname cancel did not return')
+        if details.property('opened'):
+            click('groupChatDetailsButton')
+        drag('sidebarRow_' + first, center('workspaceGroupChat'))
+        wait(lambda: find('groupChatRenameDialog').property('opened'), 'First workspace drag skipped the nickname')
+        assert not group.memberRows, 'The dragged session joined before confirming a nickname'
         find('groupChatRenameInput').setProperty('text', '资料整理')
         click('groupChatSaveNickname')
         wait(lambda: len(group.memberRows) == 1, 'Add conversation did not persist')
@@ -196,20 +252,26 @@ def run(folder):
         drag('sidebarRow_' + second, center('workspaceGroupChat'))
         wait(lambda: find('groupChatRenameDialog').property('opened'), 'Dragging a session into the group skipped the nickname')
         assert len(group.memberRows) == 1
+        find('groupChatRenameInput').setProperty('text', '工程复核')
         click('groupChatSaveNickname')
         wait(lambda: len(group.memberRows) == 2 and details.property('opened'),
              'Adding a second member did not return to the member panel')
         assert details.property('highlightedMember') == 'agent:' + second
+        assert any(row['id'] == second and row['name'] == '工程复核' for row in group.memberRows)
         click('groupChatMember_agent:' + first, Qt.RightButton)
         click('groupChatRenameMember')
         find('groupChatRenameInput').setProperty('text', '资料员')
         click('groupChatSaveNickname')
         wait(lambda: group.memberRows[0]['name'] == '资料员', 'Nickname did not persist')
+        if details.property('opened'):
+            click('groupChatDetailsButton')
+        panel = find('workspaceGroupChat')
         composer = find('groupChatComposer')
-        composer.setProperty('text', '请更新进度')
-        # Direct a single turn at the first session. The member row carries
-        # the same stable ID used by the visible mention picker.
-        find('workspaceGroupChat').setProperty('recipient', 'agent:' + first)
+        direct = 'agent:' + first
+        assert panel.property('recipient') == 'all'
+        mention_name = evaluate(panel, 'mentionChoices.find(choice => choice.id === ' + json.dumps(direct) + ').name')
+        choose_mention(mention_name, direct)
+        composer.setProperty('text', composer.property('text') + '请更新进度')
         # The release runs on the GUI thread. A blocking SQLite busy wait
         # would prevent the timer from running and discard this send.
         with closing(sqlite3.connect(group.database)) as writer:
@@ -222,6 +284,39 @@ def run(folder):
                    for names, rows in requests)
         reported = next(row for row in messages() if row['author'] == 'agent:' + first)
         assert reported['recipient'] == 'user' and reported['files'][0]['name'] == artifact.name
+        first_sent = next(row for row in messages() if row['author'] == 'user' and '请更新进度' in row['text'])
+        assert first_sent['recipient'] == direct and panel.property('recipient') == direct
+        if not PREVIEW:
+            wait(lambda: not backend._pool.find(first).busy and not group.outbox, 'First named turn did not settle')
+            second_note = workspace / '合成资料.txt'
+            second_note.write_text('Synthetic attachment for workspace recipient smoke.\n', encoding='utf-8')
+            assert panel.acceptChatFiles([QUrl.fromLocalFile(str(second_note)).toString()])
+            second_text = '再补一份合成资料。'
+            composer.setProperty('text', second_text)
+            request_start = len(requests)
+            with patch.object(group.timer, 'start'):
+                click('groupChatSend')
+                wait(lambda: len(group.outbox) == 1, 'Second named send did not queue exactly once')
+            item, = group.outbox.values()
+            sent = item['message']
+            assert item['target'] == first and sent['recipient'] == direct and sent['text'] == second_text
+            assert len(sent['files']) == 1 and sent['files'][0]['name'] == second_note.name
+            assert Path(sent['files'][0]['path']).read_bytes() == second_note.read_bytes()
+            assert panel.property('recipient') == direct
+            wait(lambda: evaluate(panel, '!sending') and not composer.property('text')
+                 and find('groupChatDefaultMentionHint').isVisible()
+                 and (card := find(f"groupChatFile_{sent['id']}_0")) and card.isVisible(),
+                 'Second attachment and inherited default mention did not render')
+            screenshot = os.environ.get('UMEKO_GROUP_RECIPIENT_SCREENSHOT')
+            if screenshot:
+                QTest.qWait(160)
+                assert window.grabWindow().save(screenshot)
+            group.drain()
+            wait(lambda: any(row['id'] > sent['id'] and row['author'] == direct for row in messages()),
+                 'Second named turn did not run in the selected workspace session', 25)
+            wait(lambda: not backend._pool.find(first).busy and not group.outbox, 'Second named turn did not settle')
+            assert not any(row['id'] > sent['id'] and row['author'] == 'agent:' + second for row in messages())
+            assert any(second_text in json.dumps(rows, ensure_ascii=False) for _, rows in requests[request_start:])
         click(f"groupChatFile_{reported['id']}_0")
         wait(lambda: backend.documentPreview.state.get('path') == reported['files'][0]['path'],
              'Artifact did not open in the document pane')
@@ -247,7 +342,7 @@ def run(folder):
             app.exec()
         else:
             wait(lambda: not backend._pool.find(first).busy, 'Group turn did not settle')
-            previous = reported['id']
+            previous = messages()[-1]['id']
             backend.send('在这个会话里继续整理。')
             wait(lambda: any(row['id'] > previous and row['author'] == 'agent:' + first for row in messages()),
                  'An ordinary conversation turn did not report progress', 25)
@@ -255,7 +350,8 @@ def run(folder):
             click('workspaceGroupChatButton')
             previous = messages()[-1]['id']
             composer = find('groupChatComposer')
-            composer.setProperty('text', 'Broadcast dispatch')
+            choose_mention('所有人', 'all')
+            composer.setProperty('text', composer.property('text') + 'Broadcast dispatch')
             note = workspace / 'acceptance-note.txt'
             note.write_text('Attachment sent with SQLite contention.\n', encoding='utf-8')
             assert find('workspaceGroupChat').acceptChatFiles([QUrl.fromLocalFile(str(note)).toString()])
@@ -271,7 +367,9 @@ def run(folder):
                 assert not writer.in_transaction
                 archive.assert_called_once()
             sent = [row for row in messages() if row['id'] > previous and row['author'] == 'user']
-            assert len(sent) == 1 and Path(sent[0]['files'][0]['path']).read_bytes() == note.read_bytes()
+            assert len(sent) == 1 and sent[0]['recipient'] == 'all'
+            assert {item['target'] for item in group.outbox.values()} == {first, second}
+            assert Path(sent[0]['files'][0]['path']).read_bytes() == note.read_bytes()
             group.drain()
             assert len(group.outbox) == 1, 'One dispatch tick started both idle members'
             group.drain()
@@ -291,10 +389,25 @@ def run(folder):
             wait(lambda: not messages() and find('groupChatMessages').property('count') == 0,
                  'Clear did not recover after the lock')
             assert first in group.aliases and second in group.aliases
+            panel = find('workspaceGroupChat')
+            choose_mention(mention_name, direct)
+            blocked = composer.property('text') + '移除收件人后保留这条草稿'
+            composer.setProperty('text', blocked)
             click('groupChatDetailsButton')
             click('groupChatMember_agent:' + first, Qt.RightButton)
             click('groupChatRemoveMember')
-            wait(lambda: first not in group.aliases, 'Removal did not persist')
+            wait(lambda: first not in group.aliases and not find('groupChatSend').isEnabled(),
+                 'Removing the selected recipient enabled a broadcast')
+            if details.property('opened'):
+                click('groupChatDetailsButton')
+            request_start = len(requests)
+            assert composer.property('text') == blocked and evaluate(panel, 'removedDraftMentions.length') == 1
+            assert evaluate(panel, 'selectedMention === null')
+            composer.forceActiveFocus()
+            QTest.keyClick(window, Qt.Key_Return)
+            QTest.qWait(250)
+            assert composer.property('text') == blocked
+            assert not messages() and not group.outbox and len(requests) == request_start
             click('sidebarRow_' + first)
             wait(lambda: window.property('page') == 'chat' and backend.activeSession == first,
                  'Selecting another conversation did not close the group')
@@ -309,7 +422,7 @@ def run(folder):
             target = center(target_row)
             original = Path(sessions[0]['file'])
             before = original.read_bytes()
-            drag('sidebarRow_' + first, target)
+            drag('sidebarRow_' + first, target, check_preview=True)
             wait(lambda: find('sessionTransferDialog').property('opened'), 'Project drop did not ask for confirmation')
             click('cancelSessionTransfer')
             assert original.read_bytes() == before

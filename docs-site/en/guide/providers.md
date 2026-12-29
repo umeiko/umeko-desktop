@@ -42,11 +42,29 @@ Model settings allow context-length and vision overrides. The upstream service d
 
 ## Multimodal model options {#multimodal-models}
 
-In the Python edition, open **Settings → Accounts & Providers → Multimodal model options**, then choose Image understanding, Image generation, Speech generation or Video generation. Image understanding uses vision models from your chat providers.
+Open **Settings → Accounts & Providers → Multimodal model options** and choose a page for your task.
 
-Each generation page starts with a default model selector. Below it, add a provider or edit an existing provider's model list. You can configure a compatible API or import a Provider ZIP that supports the selected generation type. Image generation also offers Volcengine Ark and Alibaba Cloud Model Studio presets.
+| Page | Settings and uses |
+| --- | --- |
+| Image understanding | Use a vision-capable chat model or an auxiliary model for image attachments and `analyze_image` requests |
+| Image generation | Choose a default image model and set count, size, quality and format |
+| Speech generation | Choose a default speech model and voice to generate audio with `voice_gen` |
+| Speech transcription | Choose a speech-to-text model and optionally enable voice input, audio recognition and text correction |
+| Video generation | Choose a default video model and set a duration or resolution |
 
-Images default to a count of `1`, with optional default size, quality and format. For speech, a compatible API requires a supported voice ID. ZIP providers can use their own default voice. The default format is `mp3` and speed is `1`. Every call requests permission before sending the prompt or text, including in auto mode.
+Generation and transcription pages have a default model selector at the top and provider management below. Configure a compatible API or import a provider ZIP that declares the selected capability. Image generation also offers Volcengine Ark and Alibaba Cloud Model Studio presets.
+
+Image generation defaults to one image. A compatible speech API requires a supported voice. A ZIP provider can supply its own default voice. Speech defaults to `mp3` and a speed of `1`. Video generation asks for confirmation before submission. Image and speech generation follow the conversation's permission mode and plugin requirements.
+
+### Speech transcription and text correction {#speech-transcription}
+
+1. On **Speech transcription**, add a compatible transcription API or import a provider ZIP with transcription support. Choose its model under **Speech to text**.
+2. Under **Text correction**, optionally select a configured chat model to process the transcript after recording ends. Choose **Not configured** to use the transcription directly.
+3. Turn on **Enable voice input** and select and test your microphone. In chat, click the microphone to start or stop, or hold Right Alt (Right Option on macOS) while Umeko is in the foreground. The transcript goes into the composer as a draft you can review and send.
+
+To let the agent transcribe an audio file, turn on **Enable audio recognition tool** on the same page. The agent can then call `audio_recognition` as needed.
+
+### Video and generated files {#generated-files}
 
 Video has optional duration (seconds) and resolution (for example `1280x720`) defaults; leave either blank for the provider default. `video_gen` creates an asynchronous provider job within one tool call. The tool header shows queued/generating state and the provider's progress percentage. The Stop button ends polling, discards the result and tries to delete the provider job; local cancellation takes effect either way. Running video jobs do not resume after an app restart.
 
@@ -54,7 +72,7 @@ Files are saved in the current chat workspace, adding a suffix if a name already
 
 The video default follows the [OpenAI Videos protocol](https://developers.openai.com/api/reference/resources/videos/methods/create): `POST /videos` to create, `GET /videos/{id}` to poll and `GET /videos/{id}/content` to download. The selected provider needs to offer this compatible protocol (OpenAI has shut down its own API). Other task protocols belong in provider plugins through the optional `video` capability.
 
-The same page configures auxiliary image understanding, automatic attachment analysis and the optional `analyze_image` tool. Native vision models receive original images directly; historical observations are saved and reused.
+Under **Image understanding**, configure automatic attachment analysis and the optional `analyze_image` tool independently. Native vision models receive the original images, and Umeko saves and reuses prior observations.
 
 ## Custom providers {#custom-providers}
 

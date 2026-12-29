@@ -34,14 +34,24 @@ class ReleasePlatformsTests(unittest.TestCase):
         minor = release_platforms.select_platforms('all', '0.8.0')
         patch = release_platforms.select_platforms('all', '0.7.11')
         self.assertEqual(minor, release_platforms.ALL_PLATFORMS)
-        self.assertEqual(release_platforms.asset_count(minor), 19)
+        self.assertEqual(release_platforms.asset_count(minor), 21)
         self.assertEqual(patch, {'windows-x64', 'linux-x64', 'macos-arm64'})
-        self.assertEqual(release_platforms.asset_count(patch), 14)
+        self.assertEqual(release_platforms.asset_count(patch), 16)
         self.assertEqual(release_platforms.select_platforms('windows', '0.8.0'), {'windows-x64'})
-        self.assertEqual(release_platforms.asset_count({'windows-x64'}), 6)
+        self.assertEqual(release_platforms.asset_count({'windows-x64'}), 8)
         for invalid in ('', 'macos', 'automatic'):
             with self.assertRaises(ValueError):
                 release_platforms.select_platforms(invalid, '0.8.0')
+
+    def test_windows_and_apple_silicon_require_both_native_jobs(self):
+        platforms = release_platforms.select_platforms('windows-macos-arm64', '0.9.12')
+        self.assertEqual(platforms, {'windows-x64', 'macos-arm64'})
+        self.assertEqual(release_platforms.asset_count(platforms), 13)
+        jobs = [dict(name=name, conclusion='success') for name in ('checks', 'Windows x64', 'macOS Apple Silicon')]
+        release_platforms.require_verified_jobs(jobs, platforms)
+        for missing in jobs:
+            with self.assertRaises(ValueError):
+                release_platforms.require_verified_jobs([job for job in jobs if job != missing], platforms)
 
     def test_retry_checks_latest_attempt_per_selected_job(self):
         jobs = [
@@ -88,6 +98,12 @@ class WindowsPublishTests(unittest.TestCase):
                            build=dict(commit=COMMIT, version='0.7.0', node=dict(version=node_version)),
                            gui='passed', pi='passed', terminal='passed')
         self.metadata = native / 'build.json'
+        self.installer = archive.with_suffix('.msi')
+        self.installer.write_bytes(b'Windows installer')
+        self.report['windowsInstaller'] = dict(name=self.installer.name, sha256=preview_release.digest(self.installer),
+                                               bytes=self.installer.stat().st_size)
+        self.installer.with_suffix('.msi.sha256').write_text(
+            preview_release.digest(self.installer) + '  ' + self.installer.name + '\n')
         self.metadata.write_text(json.dumps(self.report))
         sdk = self.fixture / 'Umeko-provider-development'
         sdk.mkdir()
@@ -155,15 +171,31 @@ class WindowsPublishTests(unittest.TestCase):
             runpy.run_path(str(ROOT / 'scripts/publish-release.py'), run_name='__main__')
         return refresh, prune
 
-    def test_verified_windows_main_run_publishes_six_assets_and_keeps_old_platform_releases(self):
+    def test_verified_windows_main_run_publishes_both_formats_and_keeps_old_platform_releases(self):
         refresh, prune = self.publish()
         self.assertFalse(self.release['draft'])
         self.assertFalse(self.release['prerelease'])
         self.assertEqual(self.release['target_commitish'], COMMIT)
-        self.assertEqual(len(self.release['assets']), 6)
+        names = {asset['name'] for asset in self.release['assets']}
+        self.assertEqual(len(names), 8)
+        self.assertTrue({self.report['archive'], self.installer.name, self.installer.name + '.sha256'} <= names)
+        self.assertIn(self.installer.name, self.release['body'])
         self.assertEqual(refresh.call_args.kwargs['platforms'], {'windows-x64'})
         prune.assert_not_called()
-        self.assertIn('All 6 server-side asset digests verified', (self.root / 'summary.md').read_text())
+        self.assertIn('All 8 server-side asset digests verified', (self.root / 'summary.md').read_text())
+
+    def test_wrong_msi_contents_reject_release_before_upload(self):
+        self.installer.write_bytes(b'X' * self.installer.stat().st_size)
+        with self.assertRaisesRegex(ValueError, 'Wrong digest'):
+            self.publish()
+        self.assertFalse(self.created)
+
+    def test_missing_msi_metadata_rejects_release_before_upload(self):
+        del self.report['windowsInstaller']
+        self.metadata.write_text(json.dumps(self.report))
+        with self.assertRaisesRegex(ValueError, 'MSI metadata'):
+            self.publish()
+        self.assertFalse(self.created)
 
     def test_windows_sandbox_component_publishes_as_a_separate_asset(self):
         data = b'fixture archive'
@@ -175,9 +207,23 @@ class WindowsPublishTests(unittest.TestCase):
         self.metadata.with_name(name + '.sha256').write_text(f'{digest}  {name}\n')
         self.publish()
         names = {asset['name'] for asset in self.release['assets']}
-        self.assertEqual(len(names), 8)
+        self.assertEqual(len(names), 10)
         self.assertIn(name, names)
         self.assertIn(name + '.sha256', names)
+
+    def test_stable_windows_release_includes_the_ora_plugin_and_its_checksum(self):
+        data = b'fixture Ora plugin'
+        digest = hashlib.sha256(data).hexdigest()
+        name = 'umeiko.umeko-0.7.0-x86_64-pc-windows-msvc.orax'
+        self.report['oraPlugin'] = dict(name=name, size=len(data), sha256=digest)
+        self.metadata.write_text(json.dumps(self.report))
+        self.metadata.with_name(name).write_bytes(data)
+        self.metadata.with_name(name + '.sha256').write_text(f'{digest}  {name}\n')
+        self.publish()
+        assets = {row['name']: row for row in self.release['assets']}
+        self.assertEqual(len(assets), 10)
+        self.assertEqual(assets[name]['digest'], 'sha256:' + digest)
+        self.assertIn(name + '.sha256', assets)
 
     def test_failed_build_or_wrong_version_or_failed_gui_cannot_create_a_release(self):
         for field, value in (('version', '0.6.9'), ('gui', 'failed'), ('checks', 'failure')):
@@ -195,7 +241,7 @@ class WindowsPublishTests(unittest.TestCase):
     def test_independent_preview_upload_failure_does_not_invalidate_passed_builds(self):
         self.run_conclusion = 'failure'
         self.publish()
-        self.assertEqual(len(self.release['assets']), 6)
+        self.assertEqual(len(self.release['assets']), 8)
 
 
 if __name__ == '__main__':

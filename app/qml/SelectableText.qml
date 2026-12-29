@@ -9,6 +9,7 @@ TextEdit {
     property int blockIndex: 0
     property bool conditionalSelection: false
     property bool conversationLinks: false
+    property bool replyFiles: false
     function conversationLinkAt(x, y) { return conversationLinks ? linkAt(x, y) : "" }
     function activateConversationLink(href, button, x, y) {
         const info = links.linkInfo(href)
@@ -21,15 +22,29 @@ TextEdit {
                 linkMenuLoader.item.link = info
                 linkMenuLoader.item.popup(x, y)
             }
+        } else if (info.kind === "file") {
+            const item = backend.openConversationFile(info.target)
+            if (!item || !item.path) return
+            const window = root.Window.window
+            if (item.kind === "image") window.previewChatImage(item, [item])
+            else window.previewChatDocument(item, "", root.selectionController?.dataSource)
         } else backend.openConversationUrl(info.target)
     }
     onLinkActivated: link => { if (conversationLinks && !selectionController) activateConversationLink(link, Qt.LeftButton, 0, 0) }
-    TextLinks {
-        id: links; objectName: "conversationLinks"
-        document: root.textDocument; enabled: root.conversationLinks && (root.selectionController && root.selectionController.retainedView || root.visible)
-        active: !root.conversationLinks || (!backend.busy && (!root.selectionController || root.selectionController.sessionActive))
-        color: Theme.accent
+    function editorHelper(type, properties) {
+        const helper = EditorHelpers.create(type, root)
+        for (const key in properties)
+            helper[key] = Qt.binding(properties[key])
+        helper.document = root.textDocument
+        return helper
     }
+    readonly property QtObject links: editorHelper("TextLinks", {
+        objectName: () => "conversationLinks",
+        workspace: () => root.replyFiles ? (backend.replyFileWorkspace || "") : "",
+        enabled: () => root.conversationLinks && (root.selectionController && root.selectionController.retainedView || root.visible),
+        active: () => !root.conversationLinks || (!backend.busy && (!root.selectionController || root.selectionController.sessionActive)),
+        color: () => Theme.accent
+    })
     MouseArea {
         anchors.fill: parent; enabled: root.conversationLinks && !root.selectionController
         acceptedButtons: Qt.RightButton
@@ -41,6 +56,7 @@ TextEdit {
         sourceComponent: FloatingMenu {
         id: linkMenu; objectName: "conversationLinkMenu"
         property var link: ({})
+        ContextAction { visible: linkMenu.link.kind === "file"; text: I18n.t("复制路径"); glyph: "file"; onTriggered: backend.copy(linkMenu.link.target) }
         ContextAction { objectName: "copyConversationUrl"; visible: linkMenu.link.kind === "url"; text: I18n.t("复制网址"); glyph: "copy"; onTriggered: backend.copy(linkMenu.link.target) }
     }
     }

@@ -1,16 +1,95 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, stat, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBackgroundJobsExtension, createJobManager } from "../runtime/background-jobs.mjs";
 import { blockedProcessCommand } from "../runtime/process-guard.mjs";
+import { createSubagentExtension } from "../runtime/subagents.mjs";
 
 const quote = value => `'${String(value).replace(/'/g, `'\\''`)}'`;
 const nodeCommand = code => `${quote(process.execPath.replaceAll("\\", "/"))} -e ${quote(code)}`;
+
+test("child disposal stops a running job and removes its populated log directory", async () => {
+  const jobs = createBackgroundJobsExtension();
+  const handlers = new Map();
+  const childHooks = new Map();
+  const ctx = { sessionManager: { getSessionId: () => "child" } };
+  jobs.childExtension({ on: (name, handler) => childHooks.set(name, handler), registerTool() {} });
+  childHooks.get("session_start")({}, ctx);
+  const adapter = createSubagentExtension({
+    emit() {},
+    loadPackage: async () => ({ factory() {} }),
+    childSessionFinished: id => jobs.dispose(id, { removeDirectory: true }),
+  });
+  const child = await jobs.getManager("child");
+  try {
+    const sibling = await jobs.getManager("sibling");
+    const job = await child.start({ background: true,
+      command: nodeCommand("console.log('child-log-ready', process.pid); setInterval(()=>{},1000)") });
+    let processId;
+    for (let attempt = 0; attempt < 200 && !processId; attempt++) {
+      const output = await child.read(job.id);
+      processId = Number(output.stdout.match(/child-log-ready (\d+)/)?.[1]);
+      if (!processId) await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.ok(processId, "the running background process wrote its PID to the log");
+    assert.ok((await stat(job.stdoutPath)).size > 0);
+    process.kill(processId, 0);
+    await adapter.extension({
+      on() {},
+      events: {
+        on(name, handler) {
+          handlers.set(name, handler);
+          return () => handlers.delete(name);
+        },
+      },
+    });
+    // The community package awaits session_shutdown before publishing disposal.
+    await childHooks.get("session_shutdown")({}, ctx);
+    await handlers.get("subagents:child:disposed")({ sessionId: "child" });
+    assert.throws(() => process.kill(processId, 0), { code: "ESRCH" });
+    await assert.rejects(stat(child.directory), { code: "ENOENT" });
+    assert.equal((await stat(sibling.directory)).isDirectory(), true);
+  } finally {
+    adapter.dispose();
+    await jobs.disposeAll();
+    await rm(child.directory, { recursive: true, force: true });
+  }
+});
+
+test("child log deletion retries at shutdown after a Windows file handle closes", {
+  skip: process.platform !== "win32", timeout: 20000,
+}, async () => {
+  const jobs = createBackgroundJobsExtension();
+  const child = await jobs.getManager("child");
+  const log = join(child.directory, "output.log");
+  await writeFile(log, "retained output");
+  const holder = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    "$handle = [IO.File]::OpenRead($env:UMEKO_TEST_LOCKED_LOG); try { [Console]::WriteLine('ready'); $null = [Console]::ReadLine() } finally { $handle.Dispose() }"],
+  { env: { ...process.env, UMEKO_TEST_LOCKED_LOG: log }, windowsHide: true, stdio: ["pipe", "pipe", "inherit"] });
+  const exited = once(holder, "exit");
+  try {
+    const [line] = await once(holder.stdout, "data");
+    assert.equal(line.toString().trim(), "ready");
+    await assert.rejects(jobs.dispose("child", { removeDirectory: true }), { code: /^(?:EBUSY|EPERM|EACCES)$/ });
+    assert.equal(await readFile(log, "utf8"), "retained output");
+    holder.stdin.end("release\n");
+    assert.deepEqual(await exited, [0, null]);
+    assert.deepEqual(await jobs.disposeAll(), [{ status: "fulfilled", value: undefined }]);
+    await assert.rejects(stat(child.directory), { code: "ENOENT" });
+    assert.deepEqual(await jobs.disposeAll(), []);
+  } finally {
+    if (holder.exitCode === null) holder.stdin.end();
+    await exited;
+    await jobs.disposeAll();
+    await rm(child.directory, { recursive: true, force: true });
+  }
+});
 
 test("process guard blocks image-name and bulk kills, permits explicit positive PIDs", () => {
   const blocked = [
@@ -185,6 +264,27 @@ console.log(child.pid);setInterval(()=>{},1000);`);
   }
 });
 
+test("a finished child releases its jobs and logs without affecting another session", async () => {
+  const extension = createBackgroundJobsExtension();
+  const child = await extension.getManager("child");
+  const parent = await extension.getManager("parent");
+  try {
+    const job = await child.start({ command: nodeCommand("setInterval(()=>{},1000)") });
+    const survivor = await parent.start({ command: nodeCommand("setInterval(()=>{},1000)") });
+    const stopped = extension.dispose("child", { removeDirectory: true });
+    const resumed = extension.getManager("child");
+    await stopped;
+    assert.equal(child.status(job.id).status, "killed");
+    await assert.rejects(stat(child.directory), { code: "ENOENT" });
+    assert.equal(parent.status(survivor.id).status, "running");
+    assert.ok((await stat(parent.directory)).isDirectory());
+    assert.notEqual((await resumed).directory, child.directory);
+  } finally {
+    await Promise.allSettled([extension.dispose("child", { removeDirectory: true }),
+      extension.dispose("parent", { removeDirectory: true })]);
+  }
+});
+
 test("new byte-cursor case: a one-byte page preserves multibyte output", async () => {
   const jobs = await createJobManager();
   try {
@@ -240,6 +340,36 @@ test("running output retains a partial UTF-8 character until its remaining bytes
     assert.equal(complete.hasMore, false);
   } finally {
     await jobs.dispose(); await rm(jobs.directory, { recursive: true, force: true });
+  }
+});
+
+test("job monitor tails each stream and shows acknowledged stdin without changing tool reads", async () => {
+  const jobs = await createJobManager({ getBashConfig: async () => ({ shell: process.execPath, args: ["-e"] }) });
+  try {
+    const command = `process.stdout.write("old ".repeat(20000)); console.log("ready"); console.error("diagnostic");
+      process.stdin.on("data", chunk => { console.log("received:" + chunk.toString().trim()); process.exitCode = 7; process.stdin.pause(); });`;
+    const { id } = await jobs.start({ command, stdinOpen: true, background: true });
+    const first = await jobs.monitor(id, { initial: true, stdinRevision: -1 });
+    assert.equal(first.command, command);
+    assert.equal(first.stdin, "");
+    await jobs.write(id, "fixture input\n");
+    let output = first;
+    for (let i = 0; i < 100; i++) {
+      output = await jobs.monitor(id, { stdinRevision: -1 });
+      if (!output.hasMore && output.stdout.includes("received:fixture input")) break;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.ok(output.stdoutGap, JSON.stringify({ size: output.stdoutOffset, stderr: output.stderr, status: output.status }));
+    assert.match(output.stdout, /received:fixture input/);
+    assert.match(output.stderr, /diagnostic/);
+    assert.equal(output.stdin, "fixture input\n");
+    const delta = await jobs.monitor(id, output);
+    assert.equal(delta.stdin, undefined);
+    assert.equal(delta.stdout + delta.stderr, "");
+    assert.match((await jobs.read(id, { maxBytes: 10 })).stdout, /^old/);
+  } finally {
+    await jobs.dispose();
+    await rm(jobs.directory, { recursive: true, force: true });
   }
 });
 
@@ -318,7 +448,7 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
       if (tool) {
         const code = lastMessage.includes("Start after releasing")
           ? `setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(finishName)})) process.exit(0) }, 30)`
-          : "setInterval(()=>{},1000)";
+          : "console.log('monitor-ready'); setInterval(()=>{},1000)";
         delta = { role: "assistant", content: null, tool_calls: [{ id: "background", type: "function",
           function: { name: "background_job", arguments: JSON.stringify({ action: "start", command: nodeCommand(code) }) } }] };
       }
@@ -369,6 +499,12 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
     await wait(() => events.some(event => event.type === "done" && event.action === "prompt"));
     const started = events.find(event => event.type === "tool" && event.name === "background_job" && event.state === "done");
     const jobId = JSON.parse(started.result).id;
+    const sessionId = events.findLast(event => event.type === "background_jobs").sessionId;
+    const monitor = async (id, owner, job = jobId, extra = {}) => {
+      send({ type: "background_job_output", id, jobId: job, sessionId: owner, ...extra });
+      await wait(() => events.some(event => event.type === "background_job_output" && event.id === id));
+      return events.find(event => event.type === "background_job_output" && event.id === id);
+    };
     const running = await catalog("running");
     assert.equal(running.ok, true);
     assert.deepEqual(running.value.jobs.map(job => job.id), [jobId]);
@@ -391,8 +527,16 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
     const promptDoneCount = () => events.filter(event => event.type === "done" && event.action === "prompt").length;
     send({ type: "prompt", text: "Probe during background completion" });
     await wait(() => probeStarted);
+    assert.equal((await monitor("wrong-owner", "another-session")).ok, false);
+    const live = await monitor("live-monitor", sessionId, jobId, { initial: true });
+    assert.equal(live.ok, true);
+    assert.match(live.value.stdout, /monitor-ready/);
+    assert.equal(live.value.status, "running");
     await writeFile(finishFile, "");
     await wait(() => events.some(event => event.type === "background_job_result" && event.status === "completed"));
+    // The exit event precedes the async output read and the queued steering
+    // message. Keep the fake model streaming through those operations.
+    await new Promise(done => setTimeout(done, 150));
     assert.equal(promptDoneCount(), 3, "the active prompt was still streaming when the result arrived");
     finishProbe();
     await wait(() => reports.some(message => message.includes("completed")) && view().jobs.length === 1 && !view().reporting);
@@ -406,7 +550,6 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
     assert.equal(reports.length, 1);
     send({ type: "stop-background-job", id: jobId, sessionId: "different-session" });
     assert.equal((await catalog("after-mismatched-stop")).value.jobs[0].status, "running");
-    const sessionId = view().sessionId;
     send({ type: "stop-background-job", id: jobId, sessionId });
     send({ type: "stop-background-job", id: jobId, sessionId });
     await wait(() => reports.some(message => message.includes(jobId) && message.includes("stopped")) &&
@@ -428,5 +571,41 @@ test("real bridge reports background jobs and enforces checkpoint lock changes",
     if (child.exitCode === null) child.kill();
     await new Promise(done => server.close(done));
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a stopped local screenshot reports a missing artifact, never claims an older file", async t => {
+  const {observeOutput} = await import("../runtime/background-jobs.mjs");
+  const {mkdtemp, rm, writeFile} = await import("node:fs/promises");
+  const cwd = await mkdtemp(join(tmpdir(),"umeko-artifact-"));
+  t.after(() => rm(cwd,{recursive:true,force:true}));
+  const check = await observeOutput('edge --screenshot="shot test.png" https://example.invalid',cwd);
+  assert.equal((await check()).state, "missing");
+  await writeFile(join(cwd,"shot test.png"),"png");
+  assert.equal((await check()).state, "written");
+  assert.equal((await (await observeOutput("",cwd,"shot test.png"))()).state, "unchanged");
+  assert.equal(await observeOutput("",cwd,"../other.png"), undefined);
+});
+
+test("a wait timeout keeps running and tool kill reports a missing output exactly once", async () => {
+  const events = [];
+  const jobs = await createJobManager({ onBackgroundChange: event => events.push(event) });
+  try {
+    const job = await jobs.start({ command: nodeCommand("setInterval(()=>{},1000)"),
+      background: true, cwd: jobs.directory, expectedOutput: "absent.png" });
+    const waiting = await jobs.wait(job.id, { timeoutMs: 20 });
+    assert.equal(waiting.status, "running");
+    assert.equal(waiting.timedOut, true);
+    assert.equal(waiting.artifact, undefined);
+    const killed = await jobs.kill(job.id, "stopped", true);
+    assert.equal(killed.status, "killed");
+    assert.equal(killed.artifact.state, "missing");
+    assert.equal(killed.artifact.path, join(jobs.directory, "absent.png"));
+    const ended = events.filter(event => event.status !== "running");
+    assert.equal(ended.length, 1);
+    assert.equal(ended[0].toolStop, true);
+  } finally {
+    await jobs.dispose();
+    await rm(jobs.directory, {recursive:true, force:true});
   }
 });

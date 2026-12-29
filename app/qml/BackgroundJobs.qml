@@ -5,6 +5,8 @@ import QtQuick.Layouts
 Item {
     id: root
     property bool available: true
+    property var pendingDetails: null
+    readonly property bool detailsVisible: details.visible
     readonly property var jobs: backend.backgroundJobs
     visible: available && jobs.length > 0
     width: Math.max(Theme.control(25), countLabel.implicitWidth + 14)
@@ -13,8 +15,15 @@ Item {
     onVisibleChanged: if (!visible && jobsPopup.desiredOpen) jobsPopup.close()
     Connections {
         target: backend
-        function onViewAboutToChange() { if (jobsPopup.desiredOpen) jobsPopup.close() }
+        function onViewAboutToChange() {
+            root.pendingDetails = null
+            if (jobsPopup.desiredOpen) jobsPopup.close()
+            if (details.visible) details.close()
+        }
     }
+
+    BackgroundJobDetails { id: details }
+    function closeDetails() { details.close() }
 
     ActionButton {
         id: badge
@@ -48,6 +57,12 @@ Item {
         parent: root
         fullWidth: Theme.control(380)
         fullHeight: title.implicitHeight + jobsList.preferredHeight + panel.spacing + 2 * padding
+        exit: Transition { PauseAnimation { duration: root.pendingDetails ? 0 : 800 } }
+        onClosed: {
+            const job = root.pendingDetails
+            root.pendingDetails = null
+            if (job) details.showJob(job)
+        }
         contentItem: Item {
             clip: true
             ColumnLayout {
@@ -104,6 +119,16 @@ Item {
                                 color: Theme.muted
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.font(10)
+                            }
+                        }
+                        ActionButton {
+                            objectName: "viewBackgroundJobButton_" + task.modelData.id
+                            Layout.preferredHeight: Theme.control(28)
+                            text: I18n.t("任务详情")
+                            glyph: "terminal"; quiet: true
+                            onClicked: {
+                                root.pendingDetails = task.modelData
+                                jobsPopup.close()
                             }
                         }
                         ActionButton {

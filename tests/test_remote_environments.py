@@ -31,12 +31,49 @@ class RemoteEnvironmentSettingsTest(unittest.TestCase):
         self.assertEqual(self.registry.rows(), [])
         self.assertEqual(self.store.data['remoteEnvironments'], [])
 
+    def test_ssh_ports_survive_reload_and_identify_separate_connections(self):
+        hosts = ['user@server', 'user@server:22', 'user@server:2222', 'box:1', 'box:65535']
+        for i, host in enumerate(hosts):
+            self.registry.add(f'box-{i}', host, 'linux')
+        for host in ('box:0', 'box:65536', 'box:', 'box:2:3', 'box:-1', 'box:2 -oTest'):
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                self.registry.add('invalid', host, 'linux')
+        self.store.data['remoteEnvironments'].append({'name': 'bad', 'host': 'box:99999', 'platform': 'linux'})
+        loaded = RemoteEnvironments(self.store, self.changed)
+        self.assertEqual([row['host'] for row in loaded.configured()], hosts)
+        loaded.observe('chat', {**loaded.configured()[2], 'state': 'connected'})
+        self.assertEqual([row['host'] for row in loaded.rows() if row['state'] == 'connected'], ['user@server:2222'])
+
+    def test_download_progress_is_kept_while_connecting_only(self):
+        environment = self.registry.add('build', 'ssh-build', 'linux')
+        download = {'asset': 'codex-exec-server.tar.gz', 'cacheDir': 'C:/cache', 'received': 1024.0, 'total': 4096,
+                    'url': 'ignored', 'extra': True}
+        self.registry.observe('desktop', {**environment, 'state': 'connecting', 'download': download})
+        self.assertEqual(self.registry.rows()[0]['download'],
+                         {'asset': 'codex-exec-server.tar.gz', 'cacheDir': 'C:/cache', 'received': 1024, 'total': 4096})
+        self.registry.observe('desktop', {**environment, 'state': 'connecting', 'download': {**download, 'discarded': True}})
+        self.assertIs(self.registry.rows()[0]['download']['discarded'], True)
+        self.registry.observe('desktop', {**environment, 'state': 'connecting', 'download': {**download, 'discarded': 'yes'}})
+        self.assertNotIn('discarded', self.registry.rows()[0]['download'])
+        self.registry.observe('desktop', {**environment, 'state': 'connecting', 'download': {'received': 5}})
+        self.assertNotIn('download', self.registry.rows()[0])
+        self.registry.observe('desktop', {**environment, 'state': 'error', 'message': 'boom', 'download': download})
+        self.assertNotIn('download', self.registry.rows()[0])
+
     def test_rejects_options_and_conflicting_names(self):
         with self.assertRaises(ValueError):
             self.registry.add('build', '-oProxyCommand=example', 'linux')
         self.registry.add('build', 'build-a', 'linux')
         with self.assertRaises(ValueError):
             self.registry.add('build', 'build-b', 'windows')
+
+    def test_accepts_user_at_host_and_persists_identity_file(self):
+        row = self.registry.add('lan-box', 'umeko@192.168.10.46', 'linux', identity_file='/tmp/ssh-keys/id_ed25519')
+        self.assertEqual(row['host'], 'umeko@192.168.10.46')
+        self.assertEqual(row['identityFile'], '/tmp/ssh-keys/id_ed25519')
+        self.assertEqual(self.registry.configured()[0]['identityFile'], '/tmp/ssh-keys/id_ed25519')
+        updated = self.registry.add('lan-box', 'umeko@192.168.10.46', 'linux', identity_file='/tmp/ssh-keys/custom.pem')
+        self.assertEqual(updated['identityFile'], '/tmp/ssh-keys/custom.pem')
 
     def test_ssh_diagnostics_follow_the_selected_connection_and_clear_on_recovery(self):
         environment = self.registry.add('build', 'ssh-build', 'linux')

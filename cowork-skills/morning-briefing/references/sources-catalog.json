@@ -1,0 +1,219 @@
+{
+  "version": 1,
+  "title": "Umeko DAILY",
+  "goal": "跟踪 AI 前沿动态与 Umeko Desktop 近期更新带来的新功能，输出图文并茂、高信噪比、可溯源的每日早报。",
+  "keywords": {
+    "include": [],
+    "boost": [
+      "agent",
+      "LLM",
+      "Claude",
+      "Gemini",
+      "OpenAI",
+      "DeepSeek",
+      "Qwen",
+      "MCP",
+      "RAG",
+      "coding agent",
+      "multimodal",
+      "open-source",
+      "release",
+      "benchmark",
+      "reasoning",
+      "desktop",
+      "umeko"
+    ],
+    "exclude": [
+      "sponsored",
+      "hiring:",
+      "who is hiring"
+    ]
+  },
+  "categories": {
+    "umeko": "Umeko 更新",
+    "ai": "AI 前沿",
+    "opensource": "开源热榜",
+    "tech_zh": "中文科技",
+    "community": "社区讨论",
+    "general": "综合速览",
+    "deep_research": "深度专题",
+    "custom": "自定义"
+  },
+  "sources": [
+    {
+      "id": "prompt-ai-china",
+      "name": "国内 AI 热点与实测",
+      "kind": "prompt",
+      "prompt": "检索最近 48 小时国内科技媒体与开发者社区（机器之心、量子位、掘金、知乎等）关于国产大模型、AI Agent 实战与本地部署的高热度动态，提炼核心事实、关键数字与原始出处链接。",
+      "url": "",
+      "category": "ai",
+      "weight": 92,
+      "defaultEnabled": true,
+      "description": "一句话引导：检索国内科技媒体与开发者社区的 AI 大模型与 Agent 实战热点。"
+    },
+    {
+      "id": "prompt-ai-products",
+      "name": "AI 新产品与独立开发",
+      "kind": "prompt",
+      "prompt": "搜索最近 48 小时 Product Hunt、X 与技术社区中引发热议的新 AI 桌面工具、开源效率应用与独立开发者作品，重点关注有真实演示或用户反馈的项目。",
+      "url": "",
+      "category": "opensource",
+      "weight": 84,
+      "defaultEnabled": true,
+      "description": "一句话引导：追踪 Product Hunt 与技术社区热议的新 AI 工具与独立开发作品。"
+    },
+    {
+      "id": "prompt-industry-moves",
+      "name": "主流大模型厂商动向",
+      "kind": "prompt",
+      "prompt": "汇总最近 48 小时 OpenAI、Anthropic、Google DeepMind、DeepSeek、Qwen、Kimi 等主流大模型厂商的官方发布、API 定价变动与重要基准更新。",
+      "url": "",
+      "category": "ai",
+      "weight": 88,
+      "defaultEnabled": false,
+      "description": "一句话引导：追踪海内外主流大模型厂商官方发布与 API 动态。"
+    },
+    {
+      "id": "umeko-updates",
+      "name": "Umeko Desktop 官方更新",
+      "kind": "github_repo",
+      "repo": "umeiko/umeko-desktop",
+      "url": "https://github.com/umeiko/umeko-desktop",
+      "category": "umeko",
+      "weight": 100,
+      "defaultEnabled": true,
+      "description": "跟踪 umeiko/umeko-desktop 近期 Releases、已合并 PR 与提交，自动在 API 限流时回退到 GitHub Atom feed。"
+    },
+    {
+      "id": "ai-hn",
+      "name": "Hacker News · AI",
+      "kind": "hn_algolia",
+      "url": "https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=20&query=AI",
+      "query": "AI OR LLM OR agent",
+      "category": "ai",
+      "weight": 86,
+      "defaultEnabled": true,
+      "description": "通过 HN Algolia API 聚合近期 AI / LLM / Agent 热门讨论。"
+    },
+    {
+      "id": "ai-github",
+      "name": "GitHub · AI 热门项目",
+      "kind": "github_trending_ai",
+      "url": "https://api.github.com/search/repositories",
+      "category": "opensource",
+      "weight": 82,
+      "defaultEnabled": true,
+      "description": "GitHub Search API 筛选近期新建或活跃的高星 AI / LLM / Agent 开源仓库。"
+    },
+    {
+      "id": "ai-arxiv",
+      "name": "arXiv cs.AI 每日论文",
+      "kind": "rss",
+      "url": "https://export.arxiv.org/api/query?search_query=cat:cs.AI+OR+cat:cs.CL&sortBy=submittedDate&sortOrder=descending&max_results=12",
+      "category": "ai",
+      "weight": 78,
+      "defaultEnabled": true,
+      "description": "arXiv 人工智能分类（cs.AI）每日最新论文 RSS。"
+    },
+    {
+      "id": "ai-hf-blog",
+      "name": "Hugging Face 官方博客",
+      "kind": "rss",
+      "url": "https://huggingface.co/blog/feed.xml",
+      "category": "ai",
+      "weight": 84,
+      "defaultEnabled": true,
+      "description": "开源模型、推理工具、数据集与工程实践博客。"
+    },
+    {
+      "id": "ai-simonw",
+      "name": "Simon Willison 博客",
+      "kind": "rss",
+      "url": "https://simonwillison.net/atom/everything/",
+      "category": "ai",
+      "weight": 82,
+      "defaultEnabled": true,
+      "description": "一线 AI 工程实践、LLM 工具链与模型评测观察。"
+    },
+    {
+      "id": "zh-36kr",
+      "name": "36氪科技快讯",
+      "kind": "rss",
+      "url": "https://36kr.com/feed",
+      "category": "tech_zh",
+      "weight": 76,
+      "defaultEnabled": false,
+      "description": "国内科技创投与 AI 产业动态。"
+    },
+    {
+      "id": "zh-sspai",
+      "name": "少数派",
+      "kind": "rss",
+      "url": "https://sspai.com/feed",
+      "category": "tech_zh",
+      "weight": 74,
+      "defaultEnabled": false,
+      "description": "效率工具、桌面应用与数字化工作流精选。"
+    },
+    {
+      "id": "zh-ithome",
+      "name": "IT之家",
+      "kind": "rss",
+      "url": "https://www.ithome.com/rss/",
+      "category": "tech_zh",
+      "weight": 72,
+      "defaultEnabled": false,
+      "description": "软硬件、数码与科技行业快讯。"
+    },
+    {
+      "id": "zh-v2ex",
+      "name": "V2EX 热门",
+      "kind": "v2ex_hot",
+      "url": "https://www.v2ex.com/api/topics/hot.json",
+      "category": "community",
+      "weight": 70,
+      "defaultEnabled": false,
+      "description": "中文开发者社区当日热门话题。"
+    },
+    {
+      "id": "zh-60s",
+      "name": "60秒看世界",
+      "kind": "sixty_sec",
+      "url": "https://60s.viki.moe/v2/60s",
+      "category": "general",
+      "weight": 68,
+      "defaultEnabled": false,
+      "description": "每日 60 秒要闻速览。"
+    },
+    {
+      "id": "tech-lobsters",
+      "name": "Lobste.rs AI",
+      "kind": "rss",
+      "url": "https://lobste.rs/t/ai.rss",
+      "category": "opensource",
+      "weight": 78,
+      "defaultEnabled": false,
+      "description": "偏工程与系统视角的 AI 社区精选。"
+    },
+    {
+      "id": "tech-openai",
+      "name": "OpenAI 官方动态",
+      "kind": "rss",
+      "url": "https://openai.com/news/rss.xml",
+      "category": "ai",
+      "weight": 88,
+      "defaultEnabled": false,
+      "description": "OpenAI 官方新闻与产品发布。"
+    },
+    {
+      "id": "tech-anthropic",
+      "name": "Anthropic 动态",
+      "kind": "rss",
+      "url": "https://www.anthropic.com/news/rss.xml",
+      "category": "ai",
+      "weight": 88,
+      "defaultEnabled": false,
+      "description": "Anthropic 官方研究与产品公告。"
+    }
+  ]
+}

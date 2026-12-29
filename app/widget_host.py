@@ -15,7 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from .tool_visibility import catalog, NATIVE_ID
 from .plugin_sessions import OPERATIONS as SESSION_OPERATIONS, PluginSessions
-from .im_widget_channel import OPERATIONS as IM_OPERATIONS, WIDGET_ID as IM_WIDGET_ID
+from .workflow_chats import OPERATIONS as WORKFLOW_OPERATIONS, WorkflowChats
+from .im_widget_channel import DIRECT_WIDGET_ID, OPERATIONS as IM_OPERATIONS, WIDGET_ID as IM_WIDGET_ID
 from collections import OrderedDict
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
@@ -43,6 +44,8 @@ OPERATIONS = {
     **{name: ('tasks.read' if name in ('tasks.list', 'tasks.get', 'tasks.detail') else 'tasks.manage', None)
        for name in TASK_FIELDS},
     **{name: ('sessions.manage', None) for name in (*SESSION_OPERATIONS, *IM_OPERATIONS)},
+    'widgetTools.bind': ('sessions.manage', None),
+    **{name: ('workflows.run', None) for name in WORKFLOW_OPERATIONS},
     'scheduledTasks.profiles': ('sessions.manage', None),
     'scheduledTasks.openSession': ('sessions.manage', None),
     **{name: ('sessions.manage', None) for name in ('scheduledTasks.targets', 'scheduledTasks.trigger', 'scheduledTasks.status', 'scheduledTasks.openTarget')},
@@ -55,6 +58,10 @@ OPERATIONS = {
     'market.open': ('pi.read', None),
     'market.browse': ('pi.read', None),
     'market.importLocal': ('pi.read', None),
+    'market.importGit': ('pi.read', None),
+    'market.sources': ('pi.read', None),
+    'market.addSource': ('pi.manage', None),
+    'market.removeSource': ('pi.manage', None),
     'pi.status': ('pi.read', None),
     'pi.network': ('pi.read', None),
     'pi.preset': ('pi.manage',None),
@@ -70,9 +77,17 @@ OPERATIONS = {
     'pi.refresh': ('pi.manage', 'extensions.refresh'),
     'pi.enable': ('pi.manage', 'extensions.enable'),
     'pi.install': ('pi.manage', 'extensions.install'),
+    'pi.mcpCheck': ('pi.read', None),
+    'pi.mcpCancel': ('pi.read', None),
+    'pi.mcpAdd': ('pi.manage', None),
+    'pi.mcpRemove': ('pi.manage', None),
     'pi.remove': ('pi.manage', 'extensions.remove'),
     'pi.job': ('pi.read', None),
     'pi.cancel': ('pi.manage', None),
+    # Hook inspection is intentionally read-only. The backend filters the
+    # result to this Widget's own versioned source and strips approval state.
+    'hooks.list': ('pi.read', None),
+    'hooks.lastRuns': ('pi.read', None),
     'skills.list': ('skills.read', None),
     'skills.details': ('skills.read', None),
     'skills.job': ('skills.read', None),
@@ -116,7 +131,7 @@ DIRECT_SKILL_IMPORTS = frozenset(('skills.paste', 'skills.importLocal'))
 def requires_confirmation(name):
     if name.startswith('systemPrompt.'):
         return False  # Restore is confirmed in the built-in page before dispatch.
-    return OPERATIONS[name][0] in ('pi.manage', 'skills.manage') and name not in ('pi.cancel', 'market.enable') and name not in DIRECT_SKILL_IMPORTS
+    return OPERATIONS[name][0] in ('pi.manage', 'skills.manage') and name not in ('pi.cancel', 'market.enable', 'market.addSource', 'market.removeSource') and name not in DIRECT_SKILL_IMPORTS
 
 
 class WidgetHost(QObject):
@@ -129,6 +144,8 @@ class WidgetHost(QObject):
         self._workspaceReply.connect(self._deliver_workspace_reply)
         self._approval = {}
         self._pending = None
+        self._mcp_preview = None
+        self._mcp_check_request = None
         self.jobs = OrderedDict()
         self.requests = {}
         self.activity = {}
@@ -137,6 +154,7 @@ class WidgetHost(QObject):
         self._skills = None
         self._market = None
         self._sessions = None
+        self._workflows = None
         self._system_prompt = None
         self.activity_timer = QTimer(self)
         self.activity_timer.setSingleShot(True)
@@ -207,9 +225,16 @@ class WidgetHost(QObject):
             pool.write(record, {'type': 'checkpoint_lock', 'locked': self.workspace_locked(record.workspace)})
 
     def stop(self, identifier):
+        if identifier == 'pi-manager':
+            if self._mcp_check_request:
+                self.b.piManagement.cancel_mcp_test()
+                self._mcp_check_request = None
+            self._discard_mcp_preview()
         if self._sessions: self._sessions.stop(identifier)
-        if identifier == IM_WIDGET_ID:
-            self.m.global_agents.im_channel.stop()
+        if registry := getattr(self.m, 'widget_tools', None):
+            registry.set_bindings(identifier, set())
+            registry.set_bindings(identifier, set(), 'private')
+            self.m.global_agents.im_channel.stop_widget(identifier)
         for token in [token for token, lock in self.checkpoint_locks.items() if lock['widget'] == identifier]:
             self.release_checkpoint(identifier, token)
         if self._skills: self._skills.stop(identifier)
@@ -258,16 +283,33 @@ class WidgetHost(QObject):
         if not self.m.enabled(identifier) or not self.m.session_enabled(identifier):
             raise ValueError('Widget is not enabled')
         if request['operation'] in IM_OPERATIONS:
-            if identifier != IM_WIDGET_ID or request['page'] or not self.m.application(identifier):
+            registry = getattr(self.m, 'widget_tools', None)
+            channel = registry and any(tool['scope'] == 'channel' for tool in registry.declarations(identifier))
+            direct = identifier == DIRECT_WIDGET_ID and self.m.entries[identifier].get('builtin') is True
+            service = getattr(getattr(self.m, 'global_agents', None), 'im_channel', None)
+            trusted = getattr(service, 'is_trusted_direct_widget', lambda _: False)(identifier)
+            if direct:
+                authorized = request['operation'] in ('im.agents', 'im.link', 'im.startDirect', 'im.status', 'im.cancel', 'im.sent')
+            elif request['operation'] == 'im.link':
+                authorized = False
+            elif request['operation'] == 'im.startDirect':
+                authorized = trusted
+            else:
+                authorized = identifier == IM_WIDGET_ID or channel or trusted
+            if not authorized or request['page'] or not self.m.application(identifier):
                 raise ValueError('IM host operations require the authorized application Widget worker')
             return identifier
-        if request['operation'] in SESSION_OPERATIONS:
+        if request['operation'] == 'widgetTools.bind':
+            if request['page'] or not self.m.application(identifier):
+                raise ValueError('Tool bindings require an application Widget worker')
+            return identifier
+        if request['operation'] in SESSION_OPERATIONS or request['operation'] in WORKFLOW_OPERATIONS:
             if not self.m.application(identifier):
                 raise ValueError('Session service requires an application lifecycle Widget')
             return identifier
         if request['operation'] in ('scheduledTasks.trigger', 'scheduledTasks.status') and identifier == 'scheduled-tasks' and self.m.entries[identifier].get('builtin') and self.m.application(identifier):
             # This built-in service revalidates the captured persistent source
-            # and Agent Bus relation, independently of the displayed chat.
+            # and global agent identity, independently of the displayed chat.
             return identifier
         if request['operation'] in WORKSPACE_OPERATIONS and self.m.application(identifier):
             session = request['session']
@@ -289,7 +331,7 @@ class WidgetHost(QObject):
         self.requests.pop((request['widget'], request['id']), None)
         if self.m.workers.get(request['widget']) is not request['worker']:
             return
-        max_bytes = 2 * 1024 * 1024 if isinstance(request['operation'], str) and request['operation'] in WORKSPACE_OPERATIONS else 262144
+        max_bytes = 6 * 1024 * 1024 if request['operation'] == 'pi.mcpCheck' else 2 * 1024 * 1024 if isinstance(request['operation'], str) and request['operation'] in WORKSPACE_OPERATIONS else 262144
         try:
             raw = json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')
             if len(raw) > max_bytes:
@@ -329,7 +371,7 @@ class WidgetHost(QObject):
             operation, args = request['operation'], request['arguments']
             if operation not in self.capabilities['operations']:
                 raise ValueError('Host operation is not available; inspect hostCapabilities')
-            arg_limit = 1024 * 1024 if operation in WORKSPACE_OPERATIONS else 16384
+            arg_limit = 6 * 1024 * 1024 if operation == 'pi.mcpCheck' else 1024 * 1024 if operation in WORKSPACE_OPERATIONS else 16384
             if not isinstance(args, dict) or len(json.dumps(args, allow_nan=False).encode()) > arg_limit:
                 raise ValueError('Host arguments must be a JSON object within size limits')
             permission, _ = OPERATIONS[operation]
@@ -339,6 +381,18 @@ class WidgetHost(QObject):
                     raise ValueError('Widget permission is required: ' + permission)
             if getattr(self.b._view, 'cowork', '') and operation.startswith('pi.') and permission == 'pi.manage':
                 raise ValueError('请在 Coworker 编辑器中调整角色工具')
+            if operation in ('hooks.list', 'hooks.lastRuns'):
+                if args:
+                    raise ValueError('Hook inspection does not accept arguments')
+                manager = getattr(self.b, 'user_hooks', None)
+                view = getattr(manager, 'widget_view', None)
+                if not callable(view):
+                    raise ValueError('Hook inspection is unavailable')
+                result = view(identifier, operation)
+                if not isinstance(result, dict):
+                    raise ValueError('Hook inspection returned invalid data')
+                self._reply(request, {'ok': True, 'result': result})
+                return
             if operation in WORKSPACE_OPERATIONS:
                 executor = getattr(self.b, '_workspace_executor', None)
                 if executor is None:
@@ -395,18 +449,29 @@ class WidgetHost(QObject):
                     return
                 raise ValueError('Invalid Scheduled Tasks arguments')
             if operation in IM_OPERATIONS:
-                result = self.m.global_agents.im_channel.request(operation, args)
+                result = self.m.global_agents.im_channel.request(operation, args, identifier)
                 self._reply(request, {'ok': True, 'result': result})
+                return
+            if operation == 'widgetTools.bind':
+                result = self.m.widget_tools.bind(identifier, args)
+                self._reply(request, {'ok': True, 'result': result})
+                return
+            if operation in WORKFLOW_OPERATIONS:
+                if self._workflows is None: self._workflows = WorkflowChats(self)
+                self._workflows.request(request)
                 return
             if operation in SESSION_OPERATIONS:
                 if self._sessions is None: self._sessions = PluginSessions(self)
                 self._sessions.request(request)
                 return
-            fields = {'market.list': {'force'}, 'market.prepare': {'id'}, 'market.install': {'token'},
+            fields = {'market.list': {'force', 'sourceId'}, 'market.prepare': {'id', 'sourceId'}, 'market.install': {'token'},
                       'market.discard': {'token'}, 'market.uninstall': {'id'}, 'market.enable': {'id'},
-                      'market.open': {'id'}, 'market.browse': {'target','id'}, 'market.importLocal': set(),
+                      'market.open': {'id'}, 'market.browse': {'target', 'id', 'sourceId'}, 'market.importLocal': set(),
+                      'market.importGit': set(), 'market.sources': set(), 'market.addSource': {'url', 'name'}, 'market.removeSource': {'id'},
                       'pi.status': {'offset', 'limit', 'query', 'details', 'toolOffset'}, 'pi.inventory': set(), 'pi.toolVisibility': {'id','name','visible'}, 'pi.network': set(), 'pi.scan': set(), 'pi.refresh': set(),
                       'pi.enable': {'id', 'enabled'}, 'pi.install': {'source', 'project'},
+                      'pi.mcpCheck': {'text', 'project', 'name', 'replace', 'probe'}, 'pi.mcpAdd': {'id', 'replace'},
+                      'pi.mcpCancel': {'id'}, 'pi.mcpRemove': {'id'},
                       'pi.remove': {'id'}, 'pi.job': {'id'}, 'pi.cancel': {'id'}, 'pi.checkUpdate': {'id'}, 'pi.details': {'id'}, 'pi.activation': {'id','mode'},
                       'pi.preset': {'preset'},'pi.tool': {'name','enabled'},'pi.plugin': {'id','enabled'},'pi.tools': {'id','query','offset','limit'},
                       'skills.list': set(), 'skills.details': {'id'}, 'skills.job': {'id', 'offset', 'limit', 'wait'},
@@ -424,6 +489,15 @@ class WidgetHost(QObject):
                     raise ValueError('Open the built-in Widget market to use this operation')
                 if 'force' in args and type(args['force']) is not bool:
                     raise ValueError('force must be boolean')
+                if 'sourceId' in args and (not isinstance(args['sourceId'], str) or (args['sourceId'] and not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', args['sourceId']))):
+                    raise ValueError('A valid market source id is required')
+                if operation == 'market.addSource':
+                    if not isinstance(args.get('url'), str) or not args['url'].strip() or len(args['url']) > 4096:
+                        raise ValueError('A valid Git repository URL is required')
+                    if 'name' in args and (not isinstance(args['name'], str) or len(args['name']) > 80):
+                        raise ValueError('Invalid repository name')
+                if operation == 'market.removeSource' and (not isinstance(args.get('id'), str) or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', args['id'])):
+                    raise ValueError('A valid market source id is required')
                 if (operation in ('market.prepare', 'market.uninstall', 'market.enable', 'market.open') or operation=='market.browse' and args.get('target')=='readme') and (not isinstance(args.get('id'), str) or not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', args['id'])):
                     raise ValueError('A valid Widget id is required')
                 if operation=='market.browse' and (args.get('target') not in ('repository','readme') or args.get('target')=='repository' and 'id' in args):
@@ -461,6 +535,19 @@ class WidgetHost(QObject):
                     raise ValueError('A valid package source is required')
                 if type(args.get('project', False)) is not bool:
                     raise ValueError('project must be boolean')
+            if operation in ('pi.mcpCheck', 'pi.mcpCancel', 'pi.mcpAdd', 'pi.mcpRemove'):
+                if identifier != 'pi-manager' or not self.m.entries[identifier].get('builtin') or not request['page']:
+                    raise ValueError(self.b.piManagement.mcp_text('unavailable', details='pi-manager'))
+                if operation == 'pi.mcpCheck' and (not isinstance(args.get('text'), str) or not 0 < len(args['text']) <= 1000000
+                        or not isinstance(args.get('name', ''), str) or len(args.get('name', '')) > 4096
+                        or any(type(args.get(key, False)) is not bool for key in ('project', 'replace', 'probe'))):
+                    raise ValueError(self.b.piManagement.mcp_text('shape'))
+                if operation == 'pi.mcpAdd':
+                    preview = self._prepared_mcp(request)['preview']
+                    if type(args.get('replace', False)) is not bool or preview['conflicts'] and not args.get('replace'):
+                        raise ValueError(self.b.piManagement.mcp_text('changed'))
+                if operation in ('pi.mcpCancel', 'pi.mcpRemove') and (not isinstance(args.get('id'), str) or not 0 < len(args['id']) <= 256):
+                    raise ValueError(self.b.piManagement.mcp_text('shape'))
             if operation in DIRECT_SKILL_IMPORTS and type(args.get('project')) is not bool:
                 raise ValueError('An explicit destination scope is required')
             if operation == 'skills.import':
@@ -483,7 +570,10 @@ class WidgetHost(QObject):
             if operation=='skills.attach' and identifier=='skill-manager' and self.m.entries[identifier].get('builtin'):
                 self._execute(request);return
             if requires_confirmation(operation):
-                if self.b.busy or self.b.piManagement.busy or self.b.kernelBusy:
+                mcp_mutation = operation in ('pi.mcpAdd', 'pi.mcpRemove')
+                if (self.b.busy and not mcp_mutation) or self.b.piManagement.busy or self.b.kernelBusy:
+                    if mcp_mutation:
+                        raise ValueError(self.b.piManagement.mcp_text('busy'))
                     raise ValueError('Pi is busy; Agent installs must use umeko_desktop with pi.run and its native queued reload')
                 if self._pending or self.b.pendingApproval:
                     raise ValueError('Another confirmation is pending')
@@ -492,6 +582,21 @@ class WidgetHost(QObject):
                     'detail': operation + '\n' + json.dumps(args, ensure_ascii=False, indent=2)}
                 if operation.startswith('market.'):
                     approval.update(self._market_service().confirmation(request))
+                if operation == 'pi.mcpAdd':
+                    preview = self._prepared_mcp(request)['preview']
+                    review = {'mcpServers': preview['configs']}
+                    if preview['conflicts']:
+                        review = {'before': {row['name']: row['before'] for row in preview['conflicts']}, **review}
+                    notes = [row['message'] for row in preview['conflicts'] + preview['probes'] if row['message']]
+                    approval['detail'] = '\n'.join([preview['path'], *preview['issues'], *notes,
+                                                   json.dumps(review, ensure_ascii=False, indent=2)])
+                if operation == 'pi.mcpRemove':
+                    management = self.b.piManagement
+                    prepared = management.prepare_mcp_removal(args['id'])
+                    request['mcp_removal'] = prepared
+                    approval.update(title=management.mcp_text('remove-title'),
+                                    detail=management.mcp_text('remove-confirm', name=prepared['name'],
+                                                               path=prepared['path']))
                 self._pending = request
                 if permission == 'skills.manage' or identifier == 'skill-manager':
                     # Only the host surface receives these controls. The SDK has
@@ -655,6 +760,8 @@ class WidgetHost(QObject):
         if not allowed:
             if request['operation'].startswith('market.') and self._market:
                 self._market.declined(request)
+            if request['operation'] == 'pi.mcpAdd':
+                self._discard_mcp_preview()
             self._reply(request, {'ok': False, 'status': 'declined', 'error': 'User declined the Widget operation'})
             return
         try:
@@ -662,6 +769,8 @@ class WidgetHost(QObject):
         except (ValueError, TypeError, KeyError) as error:
             if request['operation'] == 'market.install' and self._market:
                 self._market.declined(request)
+            if request['operation'] == 'pi.mcpAdd':
+                self._discard_mcp_preview()
             self._reply(request, {'ok': False, 'error': str(error)})
 
     def _tool_target(self, args):
@@ -671,9 +780,95 @@ class WidgetHost(QObject):
         if not any(tool['name']==args['name'] and tool['editable'] for tool in row.get('tools',[])):
             raise ValueError('Tool does not belong to this loaded package')
 
+    def _prepared_mcp(self, request):
+        preview = self._mcp_preview
+        if not preview or preview['id'] != request['arguments'].get('id') or preview['worker'] is not request['worker'] or any(
+                preview['session'].get(key) != request['session'].get(key) for key in ('token', 'workspace')):
+            raise ValueError(self.b.piManagement.mcp_text('changed'))
+        return preview
+
+    def _discard_mcp_preview(self):
+        preview, self._mcp_preview = self._mcp_preview, None
+        if preview and preview['prepared'].get('stage'):
+            self.b.piManagement.discard_mcp(preview['prepared'])
+
+    def _cancel_mcp(self, request):
+        ticket = request['arguments']['id']
+        def same_owner(state):
+            return state and state['worker'] is request['worker'] and all(
+                state['session'].get(key) == request['session'].get(key) for key in ('token', 'workspace'))
+        checking = self._mcp_check_request
+        if same_owner(checking) and checking['id'] == ticket:
+            self.b.piManagement.cancel_mcp_test()
+            self._mcp_check_request = None
+        preview = self._mcp_preview
+        if same_owner(preview) and preview['ticket'] == ticket:
+            self._discard_mcp_preview()
+        self._reply(request, {'ok': True})
+
+    def _check_mcp(self, request):
+        if self.b.piManagement.busy or self._pending and self._pending['operation'] == 'pi.mcpAdd':
+            raise ValueError(self.b.piManagement.mcp_text('busy'))
+        self._discard_mcp_preview()
+        self._mcp_check_request = request
+        def checked(prepared, preview):
+            current = self._mcp_check_request is request
+            if current:
+                self._mcp_check_request = None
+            try:
+                self._owner(request)
+            except ValueError:
+                if prepared and prepared.get('stage'):
+                    self.b.piManagement.discard_mcp(prepared)
+                self._reply(request, {'ok': False, 'error': self.b.piManagement.mcp_text('changed')})
+                return
+            if not current:
+                if prepared and prepared.get('stage'):
+                    self.b.piManagement.discard_mcp(prepared)
+                self._reply(request, {'ok': False, 'code': 'cancelled', 'error': self.b.piManagement.mcp_text('cancelled')})
+                return
+            if not prepared:
+                self._reply(request, {'ok': False, **preview})
+                return
+            token = uuid.uuid4().hex
+            self._mcp_preview = {'id': token, 'ticket': request['id'], 'worker': request['worker'], 'session': request['session'],
+                                 'prepared': prepared, 'preview': preview}
+            preview = {**preview, 'id': token}
+            self._reply(request, {'ok': True, 'result': preview})
+        try:
+            self.b.piManagement.check_mcp(request['arguments'], checked, lambda rows: self._mcp_progress(request, rows))
+        except ValueError:
+            self._mcp_check_request = None
+            raise
+
+    def _mcp_progress(self, request, rows):
+        if (request['widget'], request['id']) not in self.requests:
+            return
+        try:
+            widget = self._owner(request)
+        except ValueError:
+            return
+        self.m.hostResponse.emit(widget, request['id'], {'progress': rows})
+
     def _execute(self, request):
         identifier = self._owner(request)  # Revalidate after the user spends time in confirmation.
         operation, args = request['operation'], request['arguments']
+        if operation == 'pi.mcpCheck':
+            self._check_mcp(request)
+            return
+        if operation == 'pi.mcpCancel':
+            self._cancel_mcp(request)
+            return
+        if operation == 'pi.mcpAdd':
+            preview = self._prepared_mcp(request)
+            prepared = {**preview['prepared'], 'replace': args.get('replace', False)}
+            self.b.piManagement.commit_mcp(prepared, lambda result: self._reply(request, result),
+                                           lambda rows: self._mcp_progress(request, rows))
+            self._mcp_preview = None
+            return
+        if operation == 'pi.mcpRemove':
+            self.b.piManagement.remove_mcp(request['mcp_removal'], lambda result: self._reply(request, result))
+            return
         if operation.startswith('market.'):
             self._market_service().start(request)
             return
@@ -803,6 +998,13 @@ class WidgetHost(QObject):
                 'inventoryFailed':getattr(self.b._view,'action','')=='load' and not self.b.busy and (getattr(self.b._view,'failed',False) or getattr(self.b._view,'cancelled',False)),
                 'agentBusy':self.b.busy or bool(getattr(self.b._view,'subagents_active',False)), 'workspace':request['session'].get('workspace',''),
                 'activationModes':modes,'extensionUpdate':management.extensionUpdate if current else {}}
+            if identifier == 'pi-manager' and hasattr(self.b, '_mcp_path'):
+                workspace = self.b._view.workspace
+                result['mcpInstall'] = {'globalPath': str(self.b._mcp_path('global')),
+                    'projectPath': str(self.b._mcp_path('project', workspace)) if workspace else '',
+                    'recovery': bool(self.b.store.data['agent'].get('safeMode'))}
+                if any(row.get('mcpState', '').startswith(('starting', 'connecting')) for row in all_rows):
+                    self.b.pollCapabilities()
             if detail_id:
                 doc=management.extensionDetails
                 result['details']=doc if doc.get('id')==detail_id and current else {}

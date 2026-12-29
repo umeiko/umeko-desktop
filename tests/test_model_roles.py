@@ -26,7 +26,6 @@ class ModelRoleTests(unittest.TestCase):
         self.manager = Manager(self.backend)
         self.service = GlobalAgents(self.manager)
         self.service.start()
-        self.service.allow_automatic_creation = True
         self.addCleanup(self.service.close)
 
     def test_create_inherits_a_model_group_and_validates_an_explicit_model(self):
@@ -36,15 +35,15 @@ class ModelRoleTests(unittest.TestCase):
             ("group", {}, GROUP_MODEL),
             ("chosen", {"model": "replacement"}, "replacement"),
         ]:
-            created = self.service.execute("agent_bus.create", {"requestKey": key, **args}, caller)
+            created = self.service.execute("create", {"requestKey": key, **args}, caller)
             self.assertEqual(created["model"], expected)
             self.assertEqual(self.service.ensure(created["id"]).model, expected)
         with self.assertRaises(ValueError):
-            self.service.execute("agent_bus.create", {"requestKey": "invalid", "model": "missing"}, caller)
+            self.service.execute("create", {"requestKey": "invalid", "model": "missing"}, caller)
 
     def test_quota_pause_preserves_the_record_and_resumes_the_same_conversation(self):
         caller = self.backend._view
-        created = self.service.execute("agent_bus.create", {"requestKey": "member"}, caller)
+        created = self.service.execute("create", {"requestKey": "member"}, caller)
         member = self.service.ensure(created["id"])
         member.messages = [{"role": "user", "text": "Earlier work"}]
         self.service.observe(member, {"type": "message", "quotaExhausted": True})
@@ -52,9 +51,9 @@ class ModelRoleTests(unittest.TestCase):
         self.assertEqual(self.service.activity(member.global_agent)["state"], "quota_paused")
         self.backend._command_pi.assert_not_called()
         with self.assertRaises(ValueError):
-            self.service.execute("agent_bus.set_model", {"targetId": created["targetId"],
+            self.service.execute("set_model", {"targetId": created["targetId"],
                                  "model": "replacement", "reasoningEffort": "high"}, caller)
-        self.service.execute("agent_bus.set_model", {"targetId": created["targetId"],
+        self.service.execute("set_model", {"targetId": created["targetId"],
                              "model": "replacement", "reasoningEffort": "low"}, caller)
         self.service.tick()
         self.backend._command_pi.assert_called_once_with("resume-model", member)

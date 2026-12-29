@@ -17,6 +17,7 @@ from PySide6.QtQuick import QQuickWindow
 class TrayFixture(QObject):
     quitRequested = Signal()
     notificationRequested = Signal(str)
+    remindersRequested = Signal()
 
     def __init__(self, window, icon, owner):
         super().__init__(owner)
@@ -34,6 +35,10 @@ class TrayFixture(QObject):
 
 class NotificationFixture(QObject):
     activated = Signal(str)
+    reminderActivated = Signal(str)
+
+    def reminders_due(self, items):
+        raise AssertionError('Login startup with an empty profile must not post a reminder')
 
     def __init__(self, window, tray, root, owner):
         super().__init__(owner)

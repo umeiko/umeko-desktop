@@ -22,6 +22,15 @@ store = Store()
 store.data["agent"]["agentDir"] = str(store.directory / "agent")
 store.data["providers"] = [{"id":"fixture", "name":"Fixture", "api":"openai", "baseUrl":"http://127.0.0.1:18181/v1", "key":"synthetic", "models":[{"upstream":"fixture", "alias":"fixture"}]}]
 store.data["providers"].append({"id":"other", "name":"Second supplier", "api":"openai", "baseUrl":"http://127.0.0.1:18182/v1", "key":"synthetic", "models":[{"upstream":"other-model", "alias":"other-model"}]})
+store.data["providers"].extend([
+    {"id": "chat-plugin", "name": "Chat plugin", "api": "plugin", "pluginId": "chat-plugin",
+     "pluginVersion": "1.0.0", "models": [{"upstream": "chat-model", "alias": "chat-model"}]},
+    {"id": "embedding-plugin", "name": "Embedding plugin", "api": "plugin", "pluginId": "embedding-plugin",
+     "pluginVersion": "1.0.0", "generationCapabilities": ["embedding"],
+     "models": [{"upstream": "embedding-model", "alias": "embedding-model"}]},
+    {"id": "image-plugin", "name": "Image plugin", "api": "plugin", "pluginId": "image-plugin",
+     "pluginVersion": "1.0.0", "generationCapabilities": ["image"], "generationModels": ["image-model"], "models": []},
+])
 store.save()
 app, engine, backend = create_application()
 window = engine.rootObjects()[0]
@@ -48,6 +57,18 @@ def reveal(target):
         value = flick.property("contentY") + position.y() - flick.height() / 2
         flick.setProperty("contentY", max(0, min(value, flick.property("contentHeight") - flick.height())))
         QTest.qWait(100)
+    table = item("proxyKeysTable")
+    if table is not None:
+        inner = table.property("contentItem")
+        ancestor = target.parentItem()
+        while ancestor is not None and ancestor != inner:
+            ancestor = ancestor.parentItem()
+        if ancestor is not None:
+            pos = target.mapToItem(inner, QPointF(0, 0))
+            max_x = max(0, inner.property("contentWidth") - inner.width())
+            if max_x > 0:
+                inner.setProperty("contentX", max(0, min(inner.property("contentX") + pos.x() - inner.width() / 2, max_x)))
+                QTest.qWait(80)
 
 
 def click(name):
@@ -82,20 +103,38 @@ try:
     assert item("proxyAddressPicker") is None, "Address configuration should be automatic"
     assert item("proxyOpenaiBaseUrl").property("text") == "http://127.0.0.1:8787/v1"
     assert item("mappingModelId_0") is None and item("mappingModelId_1") is None
+    assert item("mappingProvider_chat-plugin").isVisible()
+    assert item("mappingProvider_embedding-plugin"), "Embedding plugin is missing from model mappings"
+    assert item("mappingProvider_image-plugin") is None
+    click("mappingProvider_embedding-plugin")
+    assert item("mappingModelId_0").property("readOnly")
+    assert not item("mappingModelSettings_0").isVisible()
+    assert not item("mappingContext_0").isVisible()
+    alias = item("mappingAlias_0")
+    assert alias.property("text") == "embedding-model"
+    alias.setProperty("text", "proxy-embedding")
+    QMetaObject.invokeMethod(alias, "textEdited")
+    click("backToMappingProviders")
+    click("mappingProvider_chat-plugin")
+    assert item("mappingAlias_0").property("text") == "chat-model"
+    click("backToMappingProviders")
     reveal(item("mappingProvider_fixture"))
     capture("proxy-provider-groups")
     # An unsaved service edit and model mapping edit survive key administration.
     item("portInput").setProperty("text", "18999")
+    backend.selectModel("fixture", "fixture")
     click("mappingProvider_fixture")
     mapping = item("mappingContext_0_input")
     mapping.setProperty("text", "256K")
     QMetaObject.invokeMethod(mapping, "textEdited")
+    click("mappingModelHidden_0")
     assert item("mappingModelId_0").isVisible() and item("mappingModelId_1") is None
     click("backToMappingProviders"); click("mappingProvider_other")
-    assert item("mappingModelId_0") is None and item("mappingModelId_1").isVisible()
-    alias = item("mappingAlias_1"); alias.setProperty("text", "second-alias"); QMetaObject.invokeMethod(alias, "textEdited")
+    assert item("mappingModelId_0").isVisible() and item("mappingModelId_1") is None
+    alias = item("mappingAlias_0"); alias.setProperty("text", "second-alias"); QMetaObject.invokeMethod(alias, "textEdited")
     click("backToMappingProviders"); click("mappingProvider_fixture")
     mapping = item("mappingContext_0_input")
+    assert item("mappingModelHidden_0").property("checked")
     assert mapping.property("text") == "256K", "Switching suppliers lost an unsaved mapping"
     capture("proxy-provider-aliases")
     keys = []
@@ -162,7 +201,12 @@ try:
     assert not backend.config["server"]["lan"]
     click("saveMappingsButton")
     assert backend.config["providers"][0]["models"][0]["contextWindow"] == 262144
+    assert backend.config["providers"][0]["models"][0]["hidden"]
+    assert backend.config["selectedModel"] == "second-alias"
+    assert "fixture" not in {row["id"] for row in backend.gateway.models()}
     assert backend.config["providers"][1]["models"][0]["alias"] == "second-alias"
+    assert backend.gateway.embedding_models()[0]["id"] == "proxy-embedding"
+    assert "proxy-embedding" not in {row["id"] for row in backend.gateway.models()}
     with patch("app.controller.lan_addresses", return_value=["192.168.15.8"]):
         assert backend.saveServer(18999, True, True, True); QTest.qWait(100)
         assert item("proxyOpenaiBaseUrl").property("text") == "http://192.168.15.8:18999/v1"
@@ -180,7 +224,7 @@ try:
     assert item("manageInternalModelsButton") is None
     assert item("importCustomProviderButton") is not None
     assert not warnings, "\n".join(warnings)
-    print("API_PROXY_UI_OK: table, one-time copy, rename, rotation, disable, revoke, compact layout, draft preservation")
+    print("API_PROXY_UI_OK: key administration, compact layout, draft preservation, chat and embedding aliases")
 finally:
     backend.close()
     import shiboken6

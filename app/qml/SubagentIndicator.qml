@@ -14,7 +14,7 @@ ActionButton {
     onVisibleChanged: if (!visible) menu.close()
     contentItem: RowLayout {
         spacing: 5
-        SubagentAvatar { readonly property var agent: backend.subagents.activeAgents[0]; Layout.preferredWidth: Theme.icon(27); Layout.preferredHeight: Theme.icon(27); slot: agent?.avatarSlot || 0; character: agent?.character || "" }
+        SubagentAvatar { readonly property var agent: backend.subagents.firstActive?.fields; Layout.preferredWidth: Theme.icon(27); Layout.preferredHeight: Theme.icon(27); slot: agent?.avatarSlot || 0; character: agent?.character || "" }
         Text { font.family: Theme.fontFamily; id: count; text: backend.subagents.activeCount; color: Theme.ink; font.pixelSize: Theme.font(11, visible) }
         Glyph { name: "chevron-down"; Layout.preferredWidth: Theme.icon(10); Layout.preferredHeight: Theme.icon(10) }
     }
@@ -30,13 +30,15 @@ ActionButton {
                 id: list; objectName: "activeSubagentList"
                 width: menu.expandedWidth-menu.padding*2; height: menu.expandedHeight-menu.padding*2
                 opacity: menu.contentOpacity; clip: true; spacing: 4
-                model: backend.subagents.activeAgents; reuseItems: true; cacheBuffer: 100
+                model: backend.subagents.activeModel; reuseItems: true; cacheBuffer: 100
                 ScrollBar.vertical: ScrollBar {}
                 delegate: SubagentTile {
-                    required property var modelData
-                    objectName: "activeSubagent_" + modelData.id
-                    width: list.width; height: Theme.control(74); agent: modelData; showStatus: true
-                    onActivated: { menu.close(); backend.subagents.open(modelData.id) }
+                    required property QtObject agentEntry
+                    objectName: "activeSubagent_" + (agent?.id || "")
+                    width: list.width; height: Theme.control(74)
+                    agent: agentEntry ? agentEntry.fields : ({})
+                    showStatus: true
+                    onActivated: if (agent?.id) { menu.close(); backend.subagents.open(agent.id) }
                 }
             }
         }

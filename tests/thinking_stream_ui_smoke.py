@@ -37,6 +37,7 @@ def run_gui(args, server):
     class QuietTray(QObject):
         quitRequested = Signal()
         notificationRequested = Signal(str)
+        remindersRequested = Signal()
 
         def __init__(self, window, icon, parent):
             super().__init__(parent)
@@ -50,6 +51,10 @@ def run_gui(args, server):
 
     class QuietNotifications(QObject):
         activated = Signal(str)
+        reminderActivated = Signal(str)
+
+        def reminders_due(self, items):
+            pass
 
         def __init__(self, window, tray, root, parent):
             super().__init__(parent)
@@ -64,6 +69,7 @@ def run_gui(args, server):
         sent, requests = server.sent, server.requests
         os.environ['UMEKO_DATA_DIR'] = str(Path(sandbox) / 'profile')
         seed = Store()
+        seed.data['desktop']['composerSuggestions'] = False
         seed.data['agent']['agentDir'] = str(Path(sandbox) / 'agent')
         seed.data['agent']['safeMode'] = True
         seed.data['providers'] = [{'id': 'test-provider', 'name': 'Test provider', 'api': 'openai',

@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from app.gateway import Gateway, LocalServer
-from app.model_groups import GROUP_MODEL
+from app.model_groups import GROUP_MODEL, MAX_MEMBERS, configured_members, settings
 
 
 class ModelGroupTests(unittest.TestCase):
@@ -65,6 +65,16 @@ class ModelGroupTests(unittest.TestCase):
                                            **params}).encode())
         return urlopen(request, timeout=10)
 
+    def test_plain_chat_recovers_after_background_group_request(self):
+        diagnostics = self.gateway.diagnostics
+        report = diagnostics.compatibility({'id': 'primary'}, {}, [{'parameterRetry': True}])
+        with self.request(_umeko_auxiliary=True) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual(diagnostics.latest_compatibility('primary')['compatibilityReportId'], report)
+        with self.request() as response:
+            self.assertEqual(response.status, 200)
+        self.assertFalse(diagnostics.latest_compatibility('primary')['compatibilityReportId'])
+
     def test_quota_uses_each_provider_once_with_its_own_effort_and_key(self):
         self.replies["primary"] = (429, b'{"error":{"code":"insufficient_quota"}}')
         with self.request(_umeko_reasoning_effort="off") as response:
@@ -73,6 +83,34 @@ class ModelGroupTests(unittest.TestCase):
                          [("primary", "high", "Bearer primary-secret"), ("backup", "vendor-level", "Bearer backup-secret")])
         self.assertEqual(self.calls[0][0]["messages"], self.calls[1][0]["messages"])
         self.assertNotIn(GROUP_MODEL, [row["id"] for row in self.gateway.models()])
+
+    def test_hidden_model_is_not_addable_and_keeps_its_existing_group_route(self):
+        data = self.gateway.store.data
+        data["providers"][0]["models"][0]["hidden"] = True
+        group = settings(data)
+        self.assertEqual([row["model"] for row in group["choices"]], ["backup"])
+        self.assertTrue(group["members"][0]["available"])
+        with self.request() as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual([body["model"] for body, _ in self.calls], ["primary"])
+
+    def test_round_robin_rotates_requests_and_still_fails_over(self):
+        self.gateway.store.data["modelGroup"]["routing"] = "round-robin"
+        for _ in range(2):
+            with self.request() as response:
+                self.assertEqual(response.status, 200)
+        self.replies["primary"] = (429, b'{"error":{"code":"insufficient_quota"}}')
+        with self.request() as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual([body["model"] for body, _ in self.calls], ["primary", "backup", "primary", "backup"])
+
+    def test_model_group_can_include_more_than_sixteen_models(self):
+        data = self.gateway.store.data
+        primary = data["providers"][0]
+        primary["models"] = [{"alias": f"model-{i}", "upstream": f"model-{i}"} for i in range(MAX_MEMBERS)]
+        data["modelGroup"]["members"] = [{"provider": primary["id"], "model": model["alias"], "effort": "off"}
+                                          for model in primary["models"]]
+        self.assertEqual(sum(model is not None for _, _, model in configured_members(data)), 64)
 
     def test_invalid_request_does_not_attempt_another_provider(self):
         self.replies["primary"] = (400, b'{"error":{"code":"invalid_request","message":"Bad input"}}')

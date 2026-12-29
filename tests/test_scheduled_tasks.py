@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import date, datetime, time
 from pathlib import Path
 import json
@@ -17,6 +18,23 @@ def stamp(value):
 
 
 class CalendarTests(TestCase):
+    def test_single_timer_resolves_absolute_and_undated_local_times(self):
+        now = int(datetime.fromisoformat('2026-12-05T22:00:00+08:00').timestamp())
+        at = lambda **fields: Schedule.from_dict({'frequency': 'once', **fields},
+            now=now, system_zone='Asia/Shanghai')
+        self.assertEqual(at(delay_value=20, delay_unit='seconds').next_after(now), now + 20)
+        self.assertEqual(at(at='2026-12-06T08:00:00+08:00').next_after(now), now + 10 * 3600)
+        self.assertEqual(at(at='2026-12-06T00:00:00Z').next_after(now), now + 10 * 3600)
+        self.assertEqual(at(day='tomorrow', local_time='08:00').next_after(now), now + 10 * 3600)
+        self.assertEqual(at(local_time='21:00').next_after(now), now + 23 * 3600)
+        self.assertIsNone(at(day='today', local_time='21:00').next_after(now))
+        with self.assertRaisesRegex(ValueError, 'offset'):
+            at(at='2026-12-06T08:00:00')
+        with self.assertRaises(ValueError):
+            at(at='2026-12-06T08:00:00+08:00', local_time='08:00')
+        with self.assertRaises(ValueError):
+            at(day='today', first_date='2026-12-06', local_time='08:00')
+
     def test_relative_oneshot_uses_server_clock_and_never_fires_early(self):
         now = stamp('2026-11-13T09:00:00+00:00')
         for value, unit, seconds in ((5,'minutes',300), (0.5,'hours',1800), (0.25,'days',21600), (0.255,'minutes',16)):
@@ -67,6 +85,68 @@ class CalendarTests(TestCase):
         due = schedule.next_after(stamp('2026-11-01T00:00:00+00:00'))
         self.assertEqual(due, stamp('2026-11-01T05:30:00+00:00'))
         self.assertEqual(schedule.next_after(due), stamp('2026-11-02T06:30:00+00:00'))
+
+    def test_daily_weekly_monthly_calendar_schedules_and_short_month_clamping(self):
+        now = stamp('2026-12-10T16:00:00+08:00')  # Thursday
+        daily = Schedule.from_dict({'frequency': 'daily', 'local_time': '8:00'},
+                                   now=now, system_zone='Asia/Shanghai')
+        self.assertEqual(daily.zone, 'Asia/Shanghai')
+        self.assertEqual(daily.next_after(now), stamp('2026-12-11T08:00:00+08:00'))
+        self.assertEqual(daily.next_after(stamp('2026-12-10T07:59:59+08:00')),
+                         stamp('2026-12-10T08:00:00+08:00'))
+        self.assertEqual(Schedule.from_dict(daily.serialize()), daily)
+
+        weekly = Schedule.from_dict({'frequency': 'weekly', 'weekdays': ['fri', 'mon', 'mon'], 'local_time': '09:00'},
+                                    now=now, system_zone='Asia/Shanghai')
+        self.assertEqual(weekly.weekdays, ('mon', 'fri'))
+        first_weekly = weekly.next_after(now)
+        self.assertEqual(first_weekly, stamp('2026-12-11T09:00:00+08:00'))
+        self.assertEqual(weekly.next_after(first_weekly), stamp('2026-12-14T09:00:00+08:00'))
+        self.assertEqual(Schedule.from_dict(weekly.serialize()), weekly)
+
+        monthly = Schedule.from_dict({'frequency': 'monthly', 'day_of_month': 1, 'local_time': '08:00'},
+                                     now=now, system_zone='Asia/Shanghai')
+        jan_first = monthly.next_after(now)
+        self.assertEqual(jan_first, stamp('2027-01-01T08:00:00+08:00'))
+        self.assertEqual(monthly.next_after(jan_first), stamp('2027-02-01T08:00:00+08:00'))
+        self.assertEqual(monthly.next_after(stamp('2026-12-01T07:59:59+08:00')),
+                         stamp('2026-12-01T08:00:00+08:00'))
+        self.assertEqual(Schedule.from_dict(monthly.serialize()), monthly)
+
+        month_end = Schedule.from_dict({'frequency': 'monthly', 'day_of_month': 31, 'local_time': '08:00'},
+                                       now=now, system_zone='Asia/Shanghai')
+        feb_2026 = month_end.next_after(stamp('2026-01-31T08:00:00+08:00'))
+        self.assertEqual(feb_2026, stamp('2026-02-28T08:00:00+08:00'))
+        mar_2026 = month_end.next_after(feb_2026)
+        self.assertEqual(mar_2026, stamp('2026-03-31T08:00:00+08:00'))
+        self.assertEqual(month_end.next_after(mar_2026), stamp('2026-04-30T08:00:00+08:00'))
+        self.assertEqual(month_end.next_after(stamp('2028-01-31T08:00:00+08:00')),
+                         stamp('2028-02-29T08:00:00+08:00'))
+
+        delayed_monthly = Schedule.from_dict({'frequency': 'monthly', 'day_of_month': 1,
+                                              'first_date': '2027-03-15', 'local_time': '08:00'},
+                                             now=now, system_zone='Asia/Shanghai')
+        self.assertEqual(delayed_monthly.next_after(now), stamp('2027-04-01T08:00:00+08:00'))
+
+        dst_monthly = Schedule.from_dict({'frequency': 'monthly', 'day_of_month': 8, 'local_time': '02:30',
+                                          'zone': 'America/New_York'}, now=stamp('2026-03-01T00:00:00+00:00'))
+        self.assertEqual(dst_monthly.next_after(stamp('2026-03-08T00:00:00+00:00')),
+                         stamp('2026-03-08T07:30:00+00:00'))
+
+        for bad in (
+            {'frequency': 'weekly', 'weekdays': [], 'local_time': '08:00'},
+            {'frequency': 'weekly', 'weekdays': ['funday'], 'local_time': '08:00'},
+            {'frequency': 'weekly', 'local_time': '08:00'},
+            {'frequency': 'monthly', 'day_of_month': 0, 'local_time': '08:00'},
+            {'frequency': 'monthly', 'day_of_month': 32, 'local_time': '08:00'},
+            {'frequency': 'monthly', 'day_of_month': True, 'local_time': '08:00'},
+            {'frequency': 'monthly', 'local_time': '08:00'},
+            {'frequency': 'daily', 'day': 'tomorrow', 'local_time': '08:00'},
+            {'frequency': 'daily', 'day_of_month': 1, 'local_time': '08:00'},
+            {'frequency': 'monthly', 'day_of_month': 1, 'weekdays': ['mon'], 'local_time': '08:00'},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                Schedule.from_dict(bad, now=now, system_zone='Asia/Shanghai')
 
 
 class ScheduledTasksTests(TestCase):
@@ -224,6 +304,26 @@ class ScheduledTasksTests(TestCase):
         self.assertEqual(source['id'], 'native-one')
         with self.assertRaises(ValueError):self.scoped(owner)
 
+    def test_scheduled_sessions_follow_owner_and_future_occurrences(self):
+        draft = {'token': 'before-send', 'id': '', 'workspace': '/project'}
+        owner, _ = self.store.bind_session(draft)
+        first = self.scoped(owner, enabled=True)
+        second = self.scoped(owner, enabled=True)
+        self.assertEqual(self.store.scheduled_sessions(), set())
+        owner, _ = self.store.bind_session({**draft, 'id': 'native'})
+        self.scoped('session:disabled')
+        self.assertEqual(ScheduledTasks(self.database).scheduled_sessions(), {'native'})
+        self.store.delete(first, owner=owner)
+        self.assertEqual(self.store.scheduled_sessions(), {'native'})
+        self.store.set_enabled(second, False, self.due, owner=owner)
+        self.assertEqual(self.store.scheduled_sessions(), set())
+        self.store.save(name='Once', message='Wake up', owner='session:other',
+                        schedule=Schedule('once', date(2026, 11, 13), time(9), 'UTC'),
+                        enabled=True, now=self.due-60)
+        self.assertEqual(self.store.scheduled_sessions(), {'other'})
+        self.assertEqual(self.store.claim_due(self.due+1, eligible_since=self.due+1), [])
+        self.assertEqual(self.store.scheduled_sessions(), set())
+
     def test_interval_reenable_waits_a_full_period_and_backlog_is_bounded(self):
         task = self.scoped('one', enabled=True)
         first, = self.store.claim_due(self.due + 15, eligible_since=self.due)
@@ -266,7 +366,7 @@ class ScheduledTasksTests(TestCase):
 
     def test_legacy_unmarked_rows_are_migrated_without_becoming_reusable(self):
         legacy = self.database.with_name('legacy.sqlite3')
-        with sqlite3.connect(legacy) as db:
+        with closing(sqlite3.connect(legacy)) as db, db:
             db.execute('''CREATE TABLE schedules (id TEXT PRIMARY KEY, name TEXT NOT NULL,
                 message TEXT NOT NULL, profile TEXT NOT NULL, schedule TEXT NOT NULL,
                 enabled INTEGER NOT NULL, next_at INTEGER)''')

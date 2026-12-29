@@ -22,5 +22,6 @@
   {"id":"hourglass","label":"任务","glyph":"hourglass"},
   {"id":"clock","label":"定时","glyph":"clock"},
   {"id":"puzzle","label":"插件","glyph":"puzzle"},
-  {"id":"pi","label":"Pi 能力","glyph":"pi-widget"}
+  {"id":"pi","label":"Pi 能力","glyph":"pi-widget"},
+  {"id":"tools","label":"工具","glyph":"tools"}
 ]

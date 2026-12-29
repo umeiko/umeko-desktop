@@ -157,18 +157,65 @@ class PreferencesMixin:
         self.changed.emit()
         return True
 
+    def configure_speech_voice(self, config, generation_context_id=None):
+        from .generation import selection
+        from .multimodal_settings import is_irodori_provider, speech_voices
+
+        if not isinstance(config, dict) or set(config) - {'voice'}:
+            raise ValueError('语音配置仅支持 voice / Speech config only supports voice')
+        contexts = getattr(self.gateway, 'generation_contexts', None)
+        snapshot = bool(generation_context_id and contexts is not None)
+        if snapshot:
+            # request_data validates revocation and reconstructs the provider
+            # from the task's immutable selection plus current credentials.
+            provider, model, speech = selection(
+                contexts.request_data(generation_context_id, 'speech'), 'speech')
+        else:
+            provider, model, speech = selection(self.store.data, 'speech')
+        if not speech['toolEnabled']:
+            raise ValueError('语音生成工具已关闭 / Speech generation is disabled')
+        voices = list(speech_voices(provider).get(model, []))
+        current = speech['voice']
+        if current and not any(row['id'] == current for row in voices):
+            voices.append({'id': current, 'name': current})
+        provider_default = provider.get('api') == 'plugin' or is_irodori_provider(provider)
+        if 'voice' in config:
+            voice = config['voice']
+            if not isinstance(voice, str) or not (any(row['id'] == voice for row in voices) or (voice == '' and provider_default)):
+                raise ValueError('请选择当前模型的音色 ID / Select a voice ID for the current model')
+            if voice != current:
+                # Only save the voice so this can take effect during a running tool turn.
+                live = self.store.data['multimodal']['speech']
+                if not snapshot or (live.get('providerId') == provider['id'] and live.get('model') == model):
+                    previous = self.store.data['multimodal']
+                    self.store.data['multimodal'] = {**previous, 'speech': {**previous['speech'], 'voice': voice}}
+                    try:
+                        self.store.save()
+                    except (OSError, ValueError, RuntimeError):
+                        self.store.data['multimodal'] = previous
+                        raise
+                    self.changed.emit()
+                current = voice
+            if snapshot:
+                contexts.override_speech_voice(generation_context_id, voice, provider_id=provider['id'])
+        return {'provider': provider['name'], 'model': model, 'voice': current,
+                'voices': voices, 'providerDefaultAvailable': provider_default}
+
+    def _notify_deferred_apply(self, deferred):
+        if isinstance(deferred, int) and deferred > 0:
+            self.toast.emit('配置已保存，运行中的任务结束后将使用新设置。')
+
     @Slot(str, result=bool)
-    def saveMultimodalSettings(self, raw):
-        from .multimodal_settings import normalize, provider_models, validate
-        from .generation import capabilities
+    def saveMultimodalSettings(self, raw, *, background=False):
+        from .multimodal_settings import DEFAULTS, default_speech_voice, is_gemini_chat_provider, normalize, provider_models, speech_options, validate
+        from .generation import capabilities, generation_config, multimodal_tools_config
         old = self.store.data['multimodal']
         try:
-            if self._models_busy():
-                raise ValueError('请等待当前任务结束后修改多模态设置')
             patch = validate(json.loads(raw))
             value = normalize({kind: {**row, **patch.get(kind, {})} for kind, row in old.items()})
             for kind in patch:
                 row = value[kind]
+                selection_changed = (row['providerId'], row['model']) != (old[kind]['providerId'], old[kind]['model'])
                 if kind == 'transcription':
                     correction = (row['correctionProviderId'], row['correctionModel'])
                     if not correction[0]:
@@ -178,6 +225,17 @@ class PreferencesMixin:
                         raise ValueError('请选择已配置的聊天模型用于文本纠错')
                 if not row['providerId']:
                     row['model'] = ''
+                    if kind == 'transcription':
+                        if row.get('voiceInputEnabled') and 'voiceInputEnabled' in patch.get('transcription', {}):
+                            raise ValueError('请先选择语音转写模型后再开启语音输入')
+                        row['voiceInputEnabled'] = False
+                    if kind == 'speech':
+                        row['voice'] = ''
+                    continue
+                if kind == 'audioUnderstanding':
+                    if not any((m['providerId'], m['model']) == (row['providerId'], row['model'])
+                               for m in self.auxiliaryAudioModels):
+                        raise ValueError('请选择已配置且支持音频输入的模型')
                     continue
                 provider = self.gateway.provider(row['providerId'])
                 if not provider or kind not in capabilities(provider):
@@ -186,58 +244,127 @@ class PreferencesMixin:
                     raise ValueError('请输入模型 ID')
                 if kind == 'transcription' and row['model'] not in provider_models(provider, kind):
                     raise ValueError('请选择已配置的语音转写模型')
-                if provider.get('api') == 'image':
+                if kind == 'image' and (provider.get('api') == 'image' or is_gemini_chat_provider(provider)):
                     from .image_providers import parameters
-                    parameters(provider, row['model'], row)
-                if kind == 'speech' and provider.get('api') != 'plugin' and not row['voice']:
-                    raise ValueError('请输入供应商支持的音色 ID')
+                    try:
+                        parameters(provider, row['model'], row)
+                    except ValueError:
+                        if not selection_changed or {'size', 'quality', 'count', 'format'} & patch[kind].keys():
+                            raise
+                        row.update({key: DEFAULTS['image'][key] for key in ('size', 'quality', 'count', 'format')})
+                        parameters(provider, row['model'], row)
+                if kind == 'speech':
+                    if selection_changed and 'voice' not in patch[kind]:
+                        row['voice'] = default_speech_voice(provider, row['model'])
+                    value[kind] = speech_options(provider, row)
             if value == old:
                 return True
+            tools = (generation_config(self.store.data), multimodal_tools_config(self.store.data))
             self.store.data['multimodal'] = value
             self.store.save()
         except (ValueError, OSError, RuntimeError) as error:
             self.store.data['multimodal'] = old
+            if background:
+                raise
             self.toast.emit(str(error))
             return False
-        self._restart_pi()
+        if (generation_config(self.store.data), multimodal_tools_config(self.store.data)) != tools:
+            self._notify_deferred_apply(self._restart_pi())
+        elif any(old[kind].get(key) != field
+                 for kind, row in value.items() for key, field in row.items()
+                 if kind != 'transcription' or (key not in ('microphoneId', 'voiceInputEnabled')
+                                                 and not key.startswith('correction'))):
+            self._notify_deferred_apply(sum(1 for r in self._pool.records.values() if self._pool.protected(r)))
+        if hasattr(self, '_voice_input') and self._voice_input is not None:
+            self._voice_input.settings_changed()
         self.changed.emit()
-        self.toast.emit('多模态设置已保存')
         return True
 
     @Slot(str, result=bool)
     def saveDesktopSettings(self, raw):
-        from .desktop_preferences import validate_patch, normalize
-        from .webview import configuration
-        old = self.store.data['desktop']
+        from .desktop_preferences import validate_patch
         try:
             patch = validate_patch(json.loads(raw))
+        except ValueError as error:
+            self.toast.emit(str(error))
+            return False
+        return self._save_desktop_settings(patch)
+
+    def _save_desktop_settings(self, patch):
+        from .desktop_preferences import normalize
+        from .webview import configuration
+        old = self.store.data['desktop']
+        patch = dict(patch)
+        policy = patch.pop('agent', {}).get('compaction')
+        agent = self.store.data.get('agent', {})
+        previous = agent.get('compaction')
+        revoked = []
+        try:
             value = normalize({**old, **patch})
             if sys.platform == 'win32' and value['preferGitBash'] and {'preferGitBash', 'gitBashPath'} & patch.keys():
                 from .git_for_windows import find_git_bash
                 if not find_git_bash(value['gitBashPath']):
                     raise ValueError('找不到 Git for Windows 的 bash.exe。请将 Git Bash 加入 PATH，或填写 bash.exe 的完整路径。')
-            if value == old: return True
+            if policy is not None:
+                from .compaction_policy import DEFAULTS
+                agent['compaction'] = {**DEFAULTS, **(previous or {}), **policy}
+            if value == old and previous == agent.get('compaction'): return True
             self.store.data['desktop'] = value
+            if (old.get('browserUseEnabled') and not value['browserUseEnabled']
+                    or old['webDisplay'] != value['webDisplay'] and value['webDisplay'] == 'external'):
+                for meta in self.store.data.get('sessionMeta', {}).values():
+                    if 'browserUseSession' in meta:
+                        revoked.append((meta, meta.pop('browserUseSession')))
             self.store.save()
         except (ValueError, OSError, RuntimeError) as error:
+            for meta, grant in revoked:
+                meta['browserUseSession'] = grant
             self.store.data['desktop'] = old
+            if previous is None:
+                agent.pop('compaction', None)
+            else:
+                agent['compaction'] = previous
             self.toast.emit(str(error)); return False
-        if any(value[key] != old[key] for key in ('autoOpenSubmissions', 'webDisplay')):
+        if policy is not None and (pool := getattr(self, '_pool', None)):
+            for record in tuple(pool.records.values()):
+                if record.process:
+                    pool.write(record, {'type':'compaction_settings', 'settings':agent['compaction']})
+        web_changed = any(value[key] != old[key] for key in ('autoOpenSubmissions', 'webDisplay'))
+        if web_changed:
             self.documentPreview.refreshWebPolicy()
-            pool = getattr(self, '_pool', None)
-            if pool:
-                policy = configuration(value)
-                for record in tuple(pool.records.values()):
-                    if record.process:
-                        pool.write(record, {'type':'desktop_settings', 'webview':policy})
+        if web_changed or any(value[key] != old.get(key) for key in ('browserUseEnabled', 'browserUseReadOnly')):
+            self._publish_web_policy()
         if old['remoteWorkspaceEnabled'] != value['remoteWorkspaceEnabled']:
             self._remote_workspace_tools_changed()
+            self.localCapabilities.remote_workspace_changed(value['remoteWorkspaceEnabled'])
+        if (old.get('externalPiEnabled') != value.get('externalPiEnabled')
+                or old.get('externalPiPath') != value.get('externalPiPath')):
+            if hasattr(self, 'refreshExternalPi') and (
+                    old.get('externalPiPath') != value.get('externalPiPath') or value.get('externalPiEnabled')):
+                self.refreshExternalPi()
+            elif hasattr(self, 'externalPiChanged'):
+                self.externalPiChanged.emit()
+        if (old.get('taskCompletionSoundEnabled') and not value['taskCompletionSoundEnabled']
+                and (sound := getattr(self, '_task_completion_sound', None)) is not None and not sound.selecting):
+            sound.stop()
+        if old.get('soundVolume', 70) != value.get('soundVolume', 70):
+            vol = value.get('soundVolume', 70) / 100.0
+            if (sound := getattr(self, '_task_completion_sound', None)) is not None:
+                sound.set_volume(vol)
+            if (plugins := getattr(self, 'desktopPlugins', None)) is not None and getattr(plugins, 'pet', None) is not None:
+                plugins.pet._voice.set_volume(vol)
+                if bridge := getattr(plugins.pet, 'external_bridge', None):
+                    bridge.refresh()
         if sys.platform == 'win32':
             power_shell_changed = value['powerShellEnabled'] != old.get('powerShellEnabled', True)
             if power_shell_changed or any(value[key] != old[key] for key in ('preferGitBash', 'gitBashPath')):
                 self.windowsSandbox.publish()
             if power_shell_changed:
                 self._restart_pi()
+        if old.get('autoTitleEnabled', True) and not value['autoTitleEnabled']:
+            titles = getattr(self, '_titles', None)
+            if titles is not None:
+                titles.cancel_all()
         if (pool := getattr(self, '_pool', None)):
             limit = self.desktopSettings['subagentConcurrency']
             if pool.subagent_admission.limit != limit:
@@ -246,6 +373,15 @@ class PreferencesMixin:
         if old['webDisplay'] != value['webDisplay'] and value['webDisplay'] == 'embedded' and configuration().get('disabled'):
             self.toast.emit('重启 Umeko 后可使用内置网页预览')
         return True
+
+    def _publish_web_policy(self):
+        from .webview import configuration
+        if pool := getattr(self, '_pool', None):
+            self.agentResourcesChanged.emit()
+            policy = configuration(self.store.data['desktop'])
+            for record in tuple(pool.records.values()):
+                if record.process:
+                    pool.write(record, {'type':'desktop_settings', 'webview':policy})
 
     def _remote_network_settings_changed(self):
         from .remote_environments import network_config
@@ -351,6 +487,14 @@ class PreferencesMixin:
         self.appearanceChanged.emit()
         self._appearance_save.start()
 
+    @Slot(str)
+    def setIconStyle(self, style):
+        if style not in ('color', 'line') or style == self.iconStyle:
+            return
+        self.store.data['ui']['iconStyle'] = style
+        self.appearanceChanged.emit()
+        self._appearance_save.start()
+
     @Slot(str, str, str, result=bool)
     def setProviderProxy(self, identifier, mode, address):
         provider = self.gateway.provider(identifier) or {}
@@ -381,6 +525,12 @@ class PreferencesMixin:
             update_timeout=True,
             update_retries=True,
         )
+
+    @Slot(str, result="QVariantMap")
+    def providerNetworkConfig(self, identifier):
+        provider = self.gateway.provider(identifier) or {}
+        return {key: provider[key] for key in ("name", "proxy", "streamIdleTimeoutMs",
+                "streamMaxRetries", "requestMaxRetries") if key in provider}
 
     @Slot(str, str, str, str, result=bool)
     def setProviderTimeouts(self, identifier, stream_idle_timeout_sec, stream_max_retries, request_max_retries):

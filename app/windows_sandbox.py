@@ -26,7 +26,6 @@ RETRY_INTERVALS_MS = (1000, 3000, 10000, 30000)
 MISSING_ERROR = "Windows 沙箱组件缺失。请重新安装完整的 Windows 版本。"
 SETUP_ERROR = "未完成管理员级隔离安装。请在 Windows 提示中允许安装，或稍后重试。"
 SAVE_ERROR = "无法保存沙箱设置。请检查用户数据目录是否可写，然后重试。"
-AGENT_BUSY = "另一个 Agent 正在执行任务。请等任务结束后再开启沙箱。"
 ERROR_MESSAGES = {
     ARCHIVE_MISSING: "The sandbox Git Bash component is unavailable for this build. Use the PowerShell tool.",
     ARCHIVE_INVALID: "The sandbox Git Bash archive is damaged. Use PowerShell or try again.",
@@ -34,7 +33,6 @@ ERROR_MESSAGES = {
     MISSING_ERROR: "Windows sandbox components are missing. Reinstall the complete Windows package.",
     SETUP_ERROR: "Administrator isolation setup did not finish. Allow installation at the Windows prompt or try again later.",
     SAVE_ERROR: "Could not save the sandbox settings. Check that your user data folder is writable, then try again.",
-    AGENT_BUSY: "Another Agent is running a task. Wait for it to finish before turning on the sandbox.",
 }
 log = logging.getLogger(__name__)
 
@@ -73,7 +71,22 @@ class WindowsSandbox(QObject):
         self._retry = None
         self._progress_changed.connect(self._set_progress)
         self._prepared.connect(self._finish_preparation)
+        self._status_checked = False
         if self._supported and self.home.is_dir() and self.launcher.is_file():
+            scheduler = getattr(backend, '_startup_scheduler', None)
+            if scheduler is not None:
+                scheduler.schedule(2, 'windows_sandbox_status', self.ensure_status_checked)
+            else:
+                self.ensure_status_checked()
+
+    def ensure_status_checked(self):
+        if self._status_checked:
+            return
+        self._status_checked = True
+        scheduler = getattr(self.backend, '_startup_scheduler', None)
+        if scheduler is not None:
+            scheduler.cancel('windows_sandbox_status')
+        if self._supported and self.home.is_dir() and self.launcher.is_file() and self._process is None:
             self._launch("status")
 
     @Property("QVariantMap", notify=changed)
@@ -109,12 +122,13 @@ class WindowsSandbox(QObject):
         desktop = self.backend.store.data.get("desktop", {})
         prefer_git = desktop.get("preferGitBash") is True
         ordinary_bash = ""
-        if prefer_git and not state["enabled"]:
+        if not state["enabled"]:
             from .git_for_windows import find_git_bash
-            ordinary_bash = find_git_bash(desktop.get("gitBashPath", "")) or ""
+            ordinary_bash = find_git_bash(desktop.get("gitBashPath", "") if prefer_git else "") or ""
         return {"enabled": state["enabled"], "allowNetwork": state["allowNetwork"], "elevated": self._elevated,
                 "powerShellEnabled": desktop.get("powerShellEnabled") is not False,
                 "preferGitBash": prefer_git, "ordinaryBash": ordinary_bash,
+                "denyRead": str(self.home.parent.resolve() / "cowork/data-private"),
                 "launcher": str(self.launcher), "home": str(self.home), "temp": str(self.temp),
                 "gitRoot": state["gitRoot"], "gitReady": bool(self.git),
                 "preparing": self._preparing, "progress": self._progress,
@@ -127,10 +141,6 @@ class WindowsSandbox(QObject):
         payload = {"type": "windows_sandbox", "policy": self.policy()}
         for record in tuple(self.backend._pool.records.values()):
             if record.process is not None:
-                if getattr(record, "backend", "pi") == "dsh":
-                    if payload["policy"]["enabled"]:
-                        self.backend._pool.retire(record)
-                    continue
                 self.backend._pool.write(record, payload)
         self.changed.emit()
 
@@ -138,9 +148,7 @@ class WindowsSandbox(QObject):
         if not self._supported:
             raise ValueError("The Windows command sandbox is only available on Windows")
         if enabled:
-            if any(getattr(record, "backend", "pi") == "dsh" and record.busy
-                   for record in self.backend._pool.records.values()):
-                self._configuration_error(AGENT_BUSY)
+            self.ensure_status_checked()
             if not self.launcher.is_file():
                 self._configuration_error(MISSING_ERROR)
             try:
@@ -207,6 +215,7 @@ class WindowsSandbox(QObject):
     def prepare_for_command(self):
         if not self.state["enabled"]:
             return
+        self.ensure_status_checked()
         if self._retry is not None:
             if self._retry.isActive() and self._preparing:
                 return

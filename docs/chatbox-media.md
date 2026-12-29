@@ -1,4 +1,4 @@
-# Deliver images, files and webpages in chat
+# Deliver images, videos, files and webpages in chat
 
 Umeko provides Pi with the built-in `submit_to_chatbox` tool. It works with text-only and vision models alike: the image is shown to the user, and the model receives the path and text.
 
@@ -6,12 +6,15 @@ Umeko provides Pi with the built-in `submit_to_chatbox` tool. It works with text
 {
   "items": [
     {"path": "outputs/chart.png", "kind": "image", "title": "Results", "caption": "Generated chart"},
+    {"path": "outputs/briefing.mp4", "kind": "video", "title": "Video briefing"},
     {"path": "outputs/report.pdf", "kind": "file", "title": "Report"}
   ]
 }
 ```
 
-The tool accepts 1–12 entries per call: local files/directories or HTTP(S) URLs. Local sources accept absolute paths, `file:` URLs and paths relative to the current chat workspace. `kind` is optional and defaults to automatic image detection. Download remote images to a local file before submitting them. Missing files produce a tool error; when a batch has valid and invalid entries, the valid entries are delivered and the response lists failures.
+The tool accepts 1–12 files, directories or HTTP(S) URLs per call. Use absolute paths, `file:` URLs or paths relative to the current chat workspace. Omit `kind` for automatic detection. Save online images or videos to the workspace before submitting them for preview. HTTP(S) links open as webpages. In mixed batches, valid entries are delivered and the response lists failures.
+
+Video cards open the same borderless player as CoWorker artifacts. Playback starts on click, including when reopening older file cards. Supported extensions are MP4, MOV, WebM, MKV, AVI, MPEG, MPG, M4V, FLV, WMV and M2TS. Codec support varies by device. The player has a system player shortcut. Remote workspaces use a complete cached copy or fetch the file on click, subject to the existing 512 MiB download limit.
 
 PNG, JPEG, WebP, GIF and BMP files support inline static previews. Preview loading is asynchronous, limited to 20 MiB and 16 million pixels, and downsampled to at most 1600 × 1000. Larger images use the compact file card. Image metadata is cached, so a streaming reply reuses it for an image it has already inspected.
 
@@ -29,7 +32,7 @@ The built-in `image_gen` tool requires `prompt` and accepts optional `size`, `co
 
 Generated files are written to the current chat workspace. Output filenames must be plain file names; when a name is taken, the new file gets a suffix and the existing file is kept. Images appear as thumbnails and audio as file cards; the user clicks to open or play them. Tool results give the Agent paths and text. To look at a generated image, the Agent reads it separately, subject to the recent-image limit (default `3`).
 
-`video_gen` requires `prompt` and accepts optional `seconds` (a positive integer string), `size` (`WIDTHxHEIGHT`) and `output_filename` (MP4). Omitted duration and resolution come from the video settings; blank settings let the provider decide. The tool is available once a video model is configured and asks for permission on each call. The tool header shows queued/generating state and progress percent, also when collapsed. Stop discards the result and asks the provider to delete the job. Completed MP4 files appear as file cards, also after history reload, and open in the system player when clicked. A provider job that is still running when Umeko exits does not continue after restart.
+`video_gen` requires `prompt` and accepts optional `seconds` (a positive integer string), `size` (`WIDTHxHEIGHT`) and `output_filename` (MP4). Omitted duration and resolution come from the video settings; blank settings let the provider decide. The tool is available once a video model is configured and asks for permission on each call. The tool header shows queued/generating state and progress percent, also when collapsed. Stop discards the result and asks the provider to delete the job. Click a completed MP4 card to play it in Umeko, including after reloading history. A provider job that is still running when Umeko exits does not continue after restart.
 
 The OpenAI-compatible adapter uses `/images/generations` (base64 `b64_json` or URL response), `/audio/speech` (binary response), and the [Videos protocol](https://developers.openai.com/api/reference/resources/videos/methods/create): create `POST /videos` with `prompt`, `model`, optional string `seconds` and `size`; poll `GET /videos/{id}` for `status`, percentage `progress` and `error`; download `GET /videos/{id}/content`. Cancellation sends `DELETE /videos/{id}` once. Choose a compatible provider that offers this API; OpenAI itself has retired it. Provider plugins can support other task protocols by declaring `video` and implementing `generate_video(model, prompt, parameters, on_progress=None)`. Requests use the provider's networking and error handling.
 
@@ -51,13 +54,15 @@ The text result is JSON with `submitted` (`path`, resolved `kind`, `title`), `er
 
 ## Local document and code preview
 
-Markdown (`.md`, `.markdown`, `.mdown`), common source-code/configuration files, and text files (`.txt`, `.log`, `.csv`, `.tsv`, `.rst`) open in the same side pane. Explicit `kind: "markdown"`, `"code"`, or `"text"` can select a preview for an unrecognized filename. Directories and other binary document formats use ordinary cards. Markdown provides source/rendered switches. Local static HTML provides source/webpage switches when Qt WebView is available. The choice is saved globally, separately for Markdown and HTML, and survives restarts. Source and Markdown preview work without Qt WebView or the optional Linux WebEngine component. Static HTML is served through a loopback-only, per-document URL and can load relative static assets from its own directory; hidden files, directory listings, traversal and assets outside that directory are rejected. HTML above 4 MiB is shown as bounded source; each static asset can be up to 32 MiB. Switching back to source or closing the preview releases the browser.
+Markdown (`.md`, `.markdown`, `.mdown`), common source-code/configuration files, and text files (`.txt`, `.log`, `.csv`, `.tsv`, `.rst`) open in the same side pane. Explicit `kind: "markdown"`, `"code"`, or `"text"` can select a preview for an unrecognized filename. Directories and other binary document formats use ordinary cards. Markdown provides source/rendered switches. Local static HTML provides source/webpage switches when Qt WebView is available. The choice is saved globally, separately for Markdown and HTML, and survives restarts. Source and Markdown preview work without Qt WebView or the optional Linux WebEngine component. Static HTML is served through a loopback-only, per-document URL and can load relative static assets from its own directory; hidden files, directory listings, traversal and assets outside that directory are rejected. HTML files stream directly to the browser regardless of size. Other static assets can be up to 32 MiB each. Switching back to source or closing the preview releases the browser.
 
 Markdown renders headings, emphasis, tables, lists and fenced code using Qt's document renderer. Embedded local/remote resources are not loaded, and links open in the system browser when clicked. Code uses the app's syntax highlighter for supported languages; text stays selectable and copyable. The preview toolbar copies the original document source or opens the file with its system association. A new `submit_to_chatbox` event in the active chat opens the preview; clicking a delivered document card reopens it.
 
-The Python edition reads Markdown separately, up to 32 MiB. Large documents are parsed by the bundled Marked runtime in a cancellable background process, then displayed as virtualized Qt blocks: only visible blocks and a small scroll buffer have text controls. Long tables repeat their header every 24 rows; fenced code is divided into bounded chunks with highlighting on visible chunks. Source view is virtualized too. Cross-block selection and copy include content outside the viewport, and heading links jump to the corresponding block. Unchanged documents reuse a three-entry cache with an estimated 32 MiB budget. Closing or replacing a preview cancels obsolete parsing. If parsing is unavailable or exceeds 30 seconds, the entire loaded source remains viewable; only files beyond the 32 MiB read budget receive a partial-preview notice. Markdown images remain placeholders.
+Umeko reads Markdown separately, up to 32 MiB. Large documents are parsed by the bundled Marked runtime in a cancellable background process, then displayed as virtualized Qt blocks: only visible blocks and a small scroll buffer have text controls. Long tables repeat their header every 24 rows; fenced code is divided into bounded chunks with highlighting on visible chunks. Source view is virtualized too. Cross-block selection and copy include content outside the viewport, and heading links jump to the corresponding block. Unchanged documents reuse a three-entry cache with an estimated 32 MiB budget. Closing or replacing a preview cancels obsolete parsing. If parsing is unavailable or exceeds 30 seconds, the entire loaded source remains viewable; only files beyond the 32 MiB read budget receive a partial-preview notice. Markdown images remain placeholders.
 
-Other text/code previews read up to 256 KiB, approximately 48,000 characters, 1,000 source lines and 2,000 characters per line. Syntax highlighting applies up to 24,000 characters/500 lines and 1,000 characters per line. Partial previews show a notice; the original file stays unchanged. Binary data and missing/unreadable files show an error. UTF-8 and BOM-marked UTF-16 are supported. The C++ edition uses its own document preview limits.
+Large source files use selectable pages of up to 80 lines or 8,192 characters. Supported languages are highlighted as the pages come into view. Long lines wrap across page boundaries without adding characters to copied text. The decoded source view reads up to 16 MiB locally. Plain text and logs retain the 256 KiB, 48,000 character, 1,000 line and 2,000 character per line limits. Partial previews show a notice. The original file stays unchanged. Binary data and missing/unreadable files show an error. UTF-8 and BOM-marked UTF-16 are supported.
+
+The optional Rust library `umeko-core` indexes page boundaries and highlights visible source. Each page can use the preceding page to recognize multiline tokens. Python builds the same page index and uses Pygments for syntax colors when native support is unavailable. A native call failure or invalid result triggers fallback on the current request and disables the faulty library until restart. A span limit only affects the current block. Set `UMEKO_DISABLE_NATIVE_CORE=1` before launching to test the Python path.
 
 One read and the latest pending request are kept. Switching files discards stale results; closing the pane or switching sessions cancels pending delivery and releases the displayed document. Pi tool results and session history store only file references.
 
@@ -65,15 +70,15 @@ The web address bar and document pane share a draggable left divider. The width 
 
 ## 当前工具定义原文
 
-以下为当前注册的工具定义，两个版本相同。产物展示建议位于 `promptGuidelines`。
+以下为当前注册的工具定义。产物展示建议位于 `promptGuidelines`。
 
 ```json
 {
   "name": "submit_to_chatbox",
   "label": "展示产物与网页",
   "exposure": "direct",
-  "description": "Show artifacts directly in Umeko chat. Accept local files/folders as absolute paths, file URLs or workspace-relative paths, and HTTP(S) URLs. Images preview inline independently of model vision support. Markdown, source code and plain text open in the side pane. Markdown offers source/rendered views; local static HTML offers source/webpage views when the WebView component is available. The desktop remembers the user's view choice globally per file type. Large/complex files use bounded partial, simplified or source previews. Other files have cards for opening or revealing their folder. HTTP(S) URLs open the single-page side WebView; the same URL reloads it and a different URL replaces it. Users can click delivered cards to reopen previews. URL context actions open the system browser, copy the URL or attach it to chat. Download remote images before submitting them as inline images.",
-  "promptSnippet": "Use submit_to_chatbox to show generated artifacts, images, documents, code or webpages in Umeko.",
+  "description": "Show artifacts directly in Umeko chat. Accept local files/folders as absolute paths, file URLs or workspace-relative paths, and HTTP(S) URLs. Images preview inline independently of model vision support. Submit video files with kind video or auto. A click opens the built-in player. HTTP(S) links open as webpages. Markdown, source code and plain text open in the side pane. Markdown offers source/rendered views; local static HTML offers source/webpage views when the WebView component is available. The desktop remembers the user's view choice globally per file type. Large/complex files use bounded partial, simplified or source previews. Other files have cards for opening or revealing their folder. Webpage/HTML opening follows the user's embedded-view/system-browser preference; automatic opening can be disabled. Users can click delivered cards to reopen previews. URL context actions open the system browser, copy the URL or attach it to chat. Download remote images before submitting them as inline images.",
+  "promptSnippet": "Use submit_to_chatbox to show artifacts, audio, images, videos, documents, code or webpages in Umeko. Local audio plays inline. Submit video files by path for click-to-play preview.",
   "promptGuidelines": [
     "For a better user experience, after creating or updating a user-facing artifact, prefer submitting its local path with submit_to_chatbox rather than only mentioning its path. Also use it when the user asks to see an image or receive a generated/downloaded file. Markdown, code and text are previewed in the side pane; images render independently of model vision support. Large-file previews may be truncated or simplified; the original file remains available."
   ],
@@ -105,6 +110,14 @@ The web address bar and document pane share a draggable left divider. The width 
                 {
                   "type": "string",
                   "const": "image"
+                },
+                {
+                  "type": "string",
+                  "const": "audio"
+                },
+                {
+                  "type": "string",
+                  "const": "video"
                 },
                 {
                   "type": "string",
@@ -146,15 +159,15 @@ The web address bar and document pane share a draggable left divider. The width 
 }
 ```
 
-## 缺少 Linux 组件时的返回原文
+## 缺少 Linux 组件时的返回示例
 
-在 Linux 上提交网页且缺少组件时，下列对象作为返回 JSON 的 `webview` 字段出现，只在这次工具返回中提供。示例中的 `/path/to/umeko/components` 会替换为用户的组件目录。组件链接指向固定版本的独立资源 Release。本地文档预览无需该组件。
+在 Linux 上提交网页且缺少组件时，下列对象作为返回 JSON 的 `webview` 字段出现，只在这次工具返回中提供。示例中的 `/path/to/umeko/components` 会替换为用户的组件目录。组件链接与校验信息来自 [WebEngine 组件清单](../runtime/webview-component.json)。本地文档预览无需该组件。
 
 ```json
 {
   "status": "component_required",
-  "releaseUrl": "https://github.com/umeiko/umeko-desktop-cpp/releases/tag/qt-webengine-6.10.2-linux-x64-v1",
-  "downloadUrl": "https://github.com/umeiko/umeko-desktop-cpp/releases/download/qt-webengine-6.10.2-linux-x64-v1/Umeko-qt-webengine-6.10.2-linux-x64-v1.zip",
+  "releaseUrl": "<组件清单中的 releaseUrl>",
+  "downloadUrl": "<组件清单中的 url>",
   "filename": "Umeko-qt-webengine-6.10.2-linux-x64-v1.zip",
   "bytes": 114536308,
   "sha256": "e892f306a5956a784100cabcd5ea25cf3c2b782f177842b22d115b4fa3029ffe",

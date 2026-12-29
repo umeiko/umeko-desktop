@@ -1,0 +1,217 @@
+"""Chat attachments in remote projects.
+
+A remote project's working directory on this computer is an empty mirror, so a
+local path in the prompt names nothing the model can read on the server.
+
+* Local files (button, drag and drop, paste; main chat, side chat, sub-agents)
+  are uploaded to ``<server home>/.local/share/umeko/attachments/<session>/``
+  and the prompt names the server path. The upload runs on a worker thread;
+  the composer shows the entry as uploading and sending waits for it.
+* Selected text is written to the same server folder, never into the project.
+* Files that already live on the server (file tree, version control, change
+  review) are attached by their server path without a download.
+
+Local projects never reach this module.
+"""
+from __future__ import annotations
+
+import os
+import uuid
+from pathlib import Path
+
+from PySide6.QtCore import QObject
+
+from . import remote_paths
+from .remote_requests import RemoteRequests
+
+# The model's remote ``read`` tool fetches a whole file with one fs/readFile
+# reply (runtime/remote-workspace-tools.mjs); its base64 must fit the 32 MiB
+# WebSocket frame (runtime/remote-transport.mjs maxPayload), which fails from
+# about 24 MiB and is then replayed. 20 MiB stays below that. Raise this limit
+# once the read tool reads large files in bounded blocks.
+UPLOAD_LIMIT_BYTES = 20 * 1024 * 1024
+UPLOAD_LIMIT_TEXT = '附件超过 20 MiB，无法上传到服务器'
+UPLOADING_TEXT = '附件正在上传到服务器，上传完成后再发送'
+FOLDER_TEXT = '远程项目暂不能附加本机文件夹'
+UPLOAD_FAILED_TEXT = '附件上传到服务器失败：'
+MAX_ATTACHMENTS = 20
+
+
+def uploading(items) -> bool:
+    return any(item.get('uploading') for item in items or ())
+
+
+def _session_folder_id(record) -> str:
+    value = str(getattr(record, 'id', '') or '')
+    if not value or value.startswith('pending-'):
+        value = str(getattr(record, 'key', '') or '')
+    return value or 'draft'
+
+
+def _upload_timeout(size: int) -> float:
+    # The transfer writes 256 KiB pieces with one round trip each; allow about
+    # 100 KiB/s plus a fixed minute for connecting and the final hash check.
+    return 60.0 + 10.0 * (size // (1024 * 1024) + 1)
+
+
+class RemoteAttachments(QObject):
+    def __init__(self, controller):
+        super().__init__(controller)
+        self.b = controller
+        self._requests = RemoteRequests(self)
+        self._requests.finished.connect(self._finished)
+        self._uploads: dict[str, tuple] = {}
+
+    # ----- helpers -----------------------------------------------------------
+    def remote_for(self, workspace):
+        return self.b._remote_project_for_workspace(workspace) if workspace else None
+
+    def _service_call(self, remote, op, timeout=60.0, **values):
+        return self.b._remote_service.call('workspaceOp', {
+            'name': remote['environment'], 'op': op, 'cwd': remote['remotePath'], **values}, timeout=timeout)
+
+    def _target(self, remote, session_id, name):
+        """A new subfolder per entry, so equal file names never overwrite each other."""
+        platform = remote.get('platform', 'linux')
+        folder = self.b._workspace_executor.attachments_dir(remote, session_id)
+        return remote_paths.join(remote_paths.join(folder, uuid.uuid4().hex[:12], platform), name, platform)
+
+    # ----- local files -------------------------------------------------------
+    def stage(self, record, holder, notify) -> None:
+        """Upload the local file entries just added to ``holder()`` (a remote record's list).
+
+        Call after the existing code appended entries. Each new local entry
+        becomes an uploading placeholder; folders and files above the limit are
+        removed with a message. Nothing here waits for the server.
+        """
+        remote = self.remote_for(getattr(record, 'workspace', ''))
+        if not remote:
+            return
+        items = holder()
+        changed = False
+        for item in list(items):
+            if not item.get('localFile') or item.get('source'):
+                continue  # web links, server files and restored entries stay as they are
+            local = str(item.get('path') or '')
+            if item.get('kind') == 'folder':
+                items.remove(item); changed = True
+                self.b.toast.emit(FOLDER_TEXT)
+                continue
+            if any(other is not item and other.get('localPath') == local for other in items):
+                items.remove(item); changed = True
+                continue
+            try:
+                size = os.path.getsize(local)
+            except OSError:
+                items.remove(item); changed = True
+                self.b.toast.emit('无法读取附件')
+                continue
+            if size > UPLOAD_LIMIT_BYTES:
+                items.remove(item); changed = True
+                self.b.toast.emit(UPLOAD_LIMIT_TEXT)
+                continue
+            item.update(uploading=True, source='local', localPath=local)
+            changed = True
+            name = Path(local).name
+            session_id = _session_folder_id(record)
+
+            def upload(remote=remote, local=local, name=name, size=size, session_id=session_id):
+                target = self._target(remote, session_id, name)
+                result = self._service_call(remote, 'upload', timeout=_upload_timeout(size), path=target, localPath=local)
+                return {**result, 'serverPath': target} if result.get('ok') else result
+
+            request = self._requests.submit('attachment-upload:' + item['id'], record.key, upload)
+            self._uploads[request] = (record, holder, notify, item['id'], remote)
+        if changed:
+            notify()
+
+    def _finished(self, kind, request_id, session_key, result):
+        job = self._uploads.pop(request_id, None)
+        if job is None:
+            return
+        record, holder, notify, item_id, remote = job
+        if session_key != record.key:
+            return
+        items = holder()
+        item = next((row for row in items if row.get('id') == item_id), None)
+        if item is None:
+            return  # removed by the user, or the session moved on
+        if result.get('ok'):
+            server = result['serverPath']
+            item.pop('uploading', None)
+            item.pop('localFile', None)
+            item.update(path=server, localPath=item.get('localPath', ''), **remote_paths.source_fields(remote, server))
+        else:
+            items.remove(item)
+            if record is self.b._view:
+                self.b.toast.emit(UPLOAD_FAILED_TEXT + str(result.get('error') or '')[:240])
+        notify()
+
+    # ----- files already on the server --------------------------------------
+    def attach_server_file(self, record, relative) -> bool:
+        """Add a project file on the server to ``record``'s composer by its server path."""
+        remote = self.remote_for(getattr(record, 'workspace', ''))
+        if not remote or not isinstance(relative, str):
+            return False
+        platform = remote.get('platform', 'linux')
+        try:
+            server = remote_paths.resolve_in_workspace(remote['remotePath'], relative, platform)
+        except ValueError:
+            return False
+        if not remote_paths.rel_path_under(remote['remotePath'], server):
+            return False  # outside the project, or the project folder itself
+        if record.busy and record.phase != 'running':
+            self.b.toast.emit('Pi 加载完成后可添加附件')
+            return False
+        if any(item.get('path') == server for item in record.attachments):
+            return True
+        if len(record.attachments) >= MAX_ATTACHMENTS:
+            self.b.toast.emit('一次最多添加 20 个附件')
+            return False
+        record.attachments.append({'id': uuid.uuid4().hex, 'name': remote_paths.base_name(server), 'path': server,
+                                   'kind': 'file', **remote_paths.source_fields(remote, server)})
+        if record is self.b._view:
+            self.b.attachmentsChanged.emit()
+        return True
+
+    # ----- selected text -----------------------------------------------------
+    def selection_writer(self, workspace, record):
+        """Return ``write(text) -> item`` for a worker thread: server folder for remote projects."""
+        remote = self.remote_for(workspace)
+        if not remote:
+            from .selection_attachment import write_selection
+            return lambda text: write_selection(workspace, text)
+        session_id = _session_folder_id(record)
+
+        def write(text):
+            from .selection_attachment import selection_stem
+            if not text.strip():
+                return None
+            name = selection_stem(text) + '.md'
+            target = self._target(remote, session_id, name)
+            result = self._service_call(remote, 'writeFile', path=target, content=text)
+            if not result.get('ok'):
+                raise OSError(str(result.get('error') or '无法写入服务器'))
+            return {'id': name, 'name': name, 'path': target, 'kind': 'file', **remote_paths.source_fields(remote, target)}
+        return write
+
+    def discard(self, item) -> None:
+        """Remove an unused selection file (worker thread). Never touches a local path for a server entry."""
+        if item.get('source') == 'remote':
+            remote = {'environment': item.get('environment', ''), 'remotePath': remote_paths.dirname(item['path'], item.get('platform'))}
+            if remote['environment']:
+                self._service_call(remote, 'remove', path=item['path'], recursive=False, force=True)
+            return
+        Path(item['path']).unlink(missing_ok=True)
+
+    def close(self):
+        self._requests.close()
+
+
+def service(controller) -> RemoteAttachments:
+    """The controller's single instance, created on first use."""
+    current = getattr(controller, '_remote_attachment_service', None)
+    if current is None:
+        current = RemoteAttachments(controller)
+        controller._remote_attachment_service = current
+    return current

@@ -11,9 +11,15 @@ Widget 扩展 Umeko 的桌面界面和当前会话，例如文件管理器、版
 
 ## 开发与使用
 
+### 网页浏览器
+
+内置会话 Widget `web-browser` 使用侧栏的内置网页预览。通过 `widgets.open` 传入 `id: "web-browser"` 打开浏览器，或用 `submit_to_chatbox` 提交 HTTP(S) 网址。启用自动预览时，不同网页分别打开为标签页，重复地址会定位到已有标签，再次打开当前地址会刷新。用户可以在地址栏导航，点 ＋ 新建，点标签上的 × 关闭。每个面板最多打开 16 个标签，关闭面板或切换会话时释放。网页打开方式和自动预览开关见 [设置](settings.md)。
+
 ### 官方桌面小宠物
 
-`desktop-pet` 是默认启用、默认隐藏的官方应用级 Widget。到“设置 → Agent → 插件管理 → 桌面小宠物”打开显示或导入形象；Agent 使用 `widgets.docs {"id":"desktop-pet"}` 获取管理和制作动画形象的完整文档，之后通过 `widgets.call` 调用 `show`、`hide`、`configure`、`importAppearance`、`selectAppearance` 等方法。形象支持透明 WebP / GIF / PNG 或 `umeko-pet` ZIP，独立于聊天角色配置。
+`desktop-pet` 是默认启用并显示的官方应用级 Widget。到“设置 → Agent → 插件管理 → 桌面伴侣”调整显示、导入形象或导出伴侣制作 Skill。Agent 使用 `widgets.docs {"id":"desktop-pet"}` 获取管理和制作 1.0 帧动画 / 2.0 Live2D(2.5D) 动画形象的完整文档，再通过 `widgets.call` 调用 `show`、`hide`、`configure`、`importAppearance`、`selectAppearance` 等方法。形象支持 1.0 透明 WebP / GIF / PNG（或 `version: 1` ZIP）与 2.0 Live2D/2.5D 皮套 ZIP（`version: 2`），独立于聊天角色配置。
+
+通过 `status` 查看说话开关、声线、音高和间隔，通过 `configure` 调整。全局任务完成提示音在 Umeko Desktop 设置中管理。[内置设置文档](settings.md#桌面小宠物说话)
 
 后台观察每 1–2 秒读取活动摘要，所有动作至少保持 3 秒。它只读取活动摘要，不调用模型、不扫描聊天历史、不向上下文推送通知。隐藏时卸载动画解码器，停用 Widget 时停止观察。该官方 Widget 使用宿主内置适配器，这项访问权限仅供它使用。
 
@@ -42,21 +48,34 @@ python -m umeko_plugin_sdk pack my-widget my-widget.zip
 
 在“设置 → Agent → 插件管理”导入 ZIP，启用当前会话，再从聊天右下角的插件按钮打开。源码仓库中可直接参考 `umeko-plugins/file-tree` 和 `umeko-plugins/git-viewer`；安装版使用导出包中的示例，在自己的工作目录中开发。
 
-所有 Widget 管理和通信使用 `umeko_desktop` 的 `widgets.*` 操作；`plugins.import`、`plugins.login`、`plugins.resource` 等属于 Provider 插件。每个 Widget ZIP 必须包含 20 字以内的单行 `summary`、`agent.document` 指向的完整非空 Markdown，以及 `agent.methods` 公开方法清单；文档最多 64 KiB。缺少这些材料时安装会被拒绝。
+Widget 管理和通用通信使用 `umeko_desktop` 的 `widgets.*` 操作；`plugins.import`、`plugins.login`、`plugins.resource` 等属于 Provider 插件。每个 Widget ZIP 必须包含 20 字以内的单行 `summary`、`agent.document` 指向的完整非空 Markdown，以及 `agent.methods` 公开方法清单；文档最多 64 KiB。缺少这些材料时安装会被拒绝。
 
-Widget 清单可选 `icon`：填写 `"terminal"`、`"folder"`、`"branch"`、`"code"`、`"pet"` 等内置名称，或 `{"path":"assets/icon.svg"}` 使用包内图标。插件管理的“内置图标”可以预览并复制清单配置；SDK 的 `umeko_plugin_sdk/icons.json` 列出全部 21 个选项。未填写时使用通用插件图标。自带图标最多 512 KiB，支持 SVG/PNG/WebP/JPEG。
+Widget 清单可选 `icon`：填写 `"terminal"`、`"folder"`、`"branch"`、`"code"`、`"pet"` 等内置名称，或 `{"path":"assets/icon.svg"}` 使用包内图标。插件管理的“内置图标”可以预览并复制清单配置；SDK 的 `umeko_plugin_sdk/icons.json` 列出所有选项。未填写时使用通用插件图标。自带图标最多 512 KiB，支持 SVG/PNG/WebP/JPEG。
 
 清单可选 `agent.prompt`：简短的静态提示词（UTF-8，最多 8 KiB）。缺省、空串或全空白不注入，旧包保持现状；不会自动注入简介或完整文档。仅在 Widget 全局启用且在发起请求的聊天中激活时注入；应用级 Widget 在全局启用时注入，页面是否打开不影响它。配置变化在下一次请求生效，来源可在「系统提示词 → Widgets → Widget 名称 → 提示词」中查看和管理。文本是字面值，不做模板、文件或环境变量展开。开发时只放必要的触发与用法提示，完整说明仍放在 `agent.document`。
 
 ## Agent 如何发现、管理和调用 Widget
 
-先调用 `help`，参数 `{"topic":"widget"}`，获取本指南和已激活的 Widget；或调用 `widgets.list`，参数 `{"activeOnly":true}`。列表包含简介、激活/打开状态、文档路径和公开方法名。再调用 `widgets.docs`，参数 `{"id":"目标 ID"}`，获取完整文档与参数 schema。
+Widget 可在 `agent.tools` 中把公开方法注册为 Pi 的直接工具。例如 `"widget_lookup": {"method":"lookup","scope":"session"}` 复用 `agent.methods.lookup` 的说明和参数定义。当前会话启用 Widget 后，Agent 可直接调用该工具并获得实际结果。应用级 Widget 收到原调用会话的身份，切换前台时仍可处理；会话级 Widget 仅处理当前显示会话的调用。内置定时任务工具为 `scheduled_task`。
+
+应用级 Widget 可用 `agent.tools` 把 `agent.methods` 中的公开方法声明为全局智能体的直接工具。每条声明指定 `method` 和 `scope`，名称使用 `widget_` 或 `send_to_` 前缀，例如 `"widget_history": {"method":"history","scope":"binding"}`。选择全局智能体和设置数据权限由 Widget 自己管理，应用级 worker 通过 `widgetTools.bind` 提交当前已授权的智能体 ID 列表。工具调用带有宿主确认的 `request_session.boundAgent`，Widget 应按它限制数据访问。
+
+`scope: "channel"` 的方法只在该 Widget 发起的外部群聊回合内可用。宿主把当前回合 ID 放入 `request_session.channelTurn`，Widget 据此定位自己的来源群。授予或撤销绑定后，宿主在下一回合更新工具列表，并在执行和交付结果时检查权限。此能力要求应用级生命周期和 `sessions.manage`。
+
+用 `im.startShared` 发起的回合会进入绑定智能体的私聊历史。同一智能体在不同群的回合会排队，`im.steer` 继续通过回合 ID 定位追加消息。`scope: "private"` 的工具仅在全局智能体的私聊回合可用，需单独调用 `widgetTools.bind` 并传入 `{"scope":"private","agents":[...]}`。
+
+直接调用与任务匹配的已注册 Widget 工具。需要发现 Widget 时，可调用 `widgets.list`（`activeOnly:true`）。需要完整用法时，可调用 `widgets.docs`（`{"id":"目标 ID"}`）。两个接口都通过 `directTools` 返回当前调用会话可用的独立工具名。
 
 | 操作 | 参数与含义 |
 | --- | --- |
-| `widgets.import` | `path`：导入本机 ZIP，后台验证和安装 |
+| `widgets.import` | `path`：导入本机 ZIP，后台验证和安装（更新已启用的自定义 Widget 时保留启用状态并自动重载） |
 | `widgets.enable` | `id`、`enabled`：全局启用或停用 |
 | `widgets.activate` | `id`、`enabled`：在当前聊天激活或停用 |
+| `widgets.status` | 可选 `id`，查询运行态、热重载开关、`uiRevision`、自定义包目录与最新校验/后台/QML 报错 |
+| `widgets.hotReload` | `id`、`enabled`：为自定义 Widget 开启或关闭文件监听热重载（内置 Widget 禁止） |
+| `widgets.reload` | `id`、可选 `mode`（`auto`/`ui`/`full`）：立即热重载自定义 Widget；`ui` 仅刷新界面不重启后台 |
+| `widgets.export` | `id`、`path`：将已安装的自定义 Widget 导出为可直接重导入的标准化 ZIP（跳过 `__pycache__`/`.git` 并拒绝符号链接） |
+| `widgets.scaffold` | `path`、`id`、可选 `name`/`ui`（`qml` 或 `html`）/`lifecycle`：在空目录生成可热重载自定义 Widget 模板 |
 | `widgets.open` / `widgets.close` | 前者传 `id` 打开页面；后者关闭当前 Widget 页面 |
 | `widgets.config` | `id`、完整 `config` 对象，后台校验保存 |
 | `widgets.uninstall` | `id`，卸载用户安装的包 |
@@ -74,6 +93,8 @@ Widget 清单可选 `icon`：填写 `"terminal"`、`"folder"`、`"branch"`、`"c
 会话级 Widget 调用绑定当前显示的主会话。应用级插件也接受后台运行的其他聊天发起的调用，每次调用的参数、工作区、结果和更新都绑定发起它的聊天，只有该聊天能查询其结果。已激活的 Widget 会在调用时按需启动；`widgets.open` 用于有页面的插件。
 
 用户附加 `terminal-ID-...` 终端引用时，Widget 包 ID 是 `terminal`。先读取 `widgets.docs`（`id: "terminal"`），再用 `widgets.call` 的 `read`、`run`、`write`、`interrupt` 操作这个已有终端。可访问的是用户附加到本聊天的终端；命令及输出显示在同一终端中。`run` 返回提交状态；命令的输出和结束用 `read` 查看。
+
+应用级 Widget 的工具可声明 `scope: "global"`。服务启用后向普通聊天和全局智能体开放，包括桌面助手及群聊回合，无需逐个绑定。请注意群聊参与者也可能通过智能体访问这一工具。Pi、协同角色和沙箱的限制仍然生效。
 
 ## Widget 如何向 Agent 提供信息
 
@@ -129,7 +150,8 @@ def create_plugin(context):
 | `sdk.session` / `context.session` | 当前会话 `id`、实例 `token`、标题、工作区、忙碌状态；宿主随会话变化同步 |
 | `session.read` 权限 | 额外提供最近 8 条消息的角色和文本，每条最多 2000 字符 |
 | `sdk.config` / `context.config` | 按插件 schema 验证后的配置 |
-| `sdk.colors`、`sdk.scale`、`sdk.language`、`sdk.active` | 页面主题、字号缩放、当前界面语言（`zh` / `en`）和当前是否可交互 |
+| `sdk.colors`、`sdk.theme`、`sdk.scale`、`sdk.language`、`sdk.active` | 页面主题色板与完整主题 token（含字体、字号/图标/控件缩放辅助方法）、当前界面语言（`zh` / `en`）和当前是否可交互 |
+| `sdk.uiRevision`、`sdk.hotReload`、`sdk.assetUrl(rel)`、`sdk.reload()` | 自定义 Widget 热重载版本、热重载状态、带版本缓存破坏的包内静态资源 URL 与手动重载方法（内置 Widget 禁止热重载） |
 | `sdk.chatMessageComponent` | 聊天侧栏页面的宿主消息组件，复用主聊天的 Markdown、代码高亮、思考和工具过程渲染。Loader 加载后设置 `message`（含 `activity`）、`messageIndex`、`assistantName`、`portrait`、`replyPortrait`（可选）、`busy`、`last`；由 Widget 提供有界消息数据。 |
 | `context.resolve_workspace(relative)` | 在授权工作区内解析文件路径，要求 `workspace.read` |
 | `context.state_dir` | 按插件和会话划分的持久状态目录 |
@@ -170,7 +192,7 @@ Agent 可调用插件公开方法传入结构化数据。插件通过 `context.p
 
 `reasoningEffort` 是可选的思考档位。配置值优先；未配置时继承 `ui.reasoningEffort`，两者均未配置时使用 `off`。通用值为 `off`、`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra`，也可填写所选模型直接支持的自定义档位；其他值会报错。宿主按所选模型支持的档位对齐：`off` 或模型直接支持的值保持不变；其他通用值选择最接近的受支持通用档位，距离相同时选择较低档位；没有可匹配档位时使用 `off`。因此，配置的档位不一定是模型最终使用的档位。配置列表每行也返回 `reasoningEffort`；未配置时返回空字符串，表示继承桌面默认。
 
-已有配置可在应用运行时修改，无需退出应用：用户在“设置 → Agent → 插件会话模型”中选择模型和思考强度，或由 Agent 调用 `pluginSessions.setModel`（仅 Python 版）修改模型、供应商或思考档位。思考下拉框随所选模型列出实际支持的档位，并提供 `off`；未配置时显示“沿用桌面”。切换模型后保留配置档位，宿主在下一次输入时对齐实际使用值。先用 `settings.get` 读取 `pluginSessionProfiles`，用 `models.list` 查询可用的桌面模型别名：
+已有配置可在应用运行时修改，无需退出应用：用户在“设置 → Agent → 插件会话模型”中选择模型和思考强度，或由 Agent 调用 `pluginSessions.setModel` 修改模型、供应商或思考档位。思考下拉框随所选模型列出实际支持的档位，并提供 `off`；未配置时显示“沿用桌面”。切换模型后保留配置档位，宿主在下一次输入时对齐实际使用值。先用 `settings.get` 读取 `pluginSessionProfiles`，用 `models.list` 查询可用的桌面模型别名：
 
 ```json
 {"operation":"pluginSessions.setModel","arguments":{"plugin":"session-task-service","profile":"tasks","model":"test-model","provider":"Test provider","reasoningEffort":"high"}}
@@ -243,3 +265,36 @@ finally:
 通信使用宿主生成的请求 ID、插件声明的参数 schema 和当前会话绑定。完整接口说明应放在包内的 Agent 文档中，供模型按需读取。
 
 `sdk.queuedMessagesComponent` 复用主聊天的 `QueuedMessages` 组件。Loader 加载后设置 `controller`（`queuedMessages` 数组与 `steerQueued(id)`、`removeQueued(id)`、`editQueued(id)`、`copy(text)` 方法），可设置 `objectPrefix`、`primaryActionText`、`editEnabled`、`showSourceNames` 和 `heightLimit`。组件通过 `implicitHeight` 提供队列高度；禁用编辑时点击行触发 `inspected(message)`，供 Widget 展示只读完整消息。默认行为与主聊天一致。
+
+## 普通工作流会话
+
+应用级 Widget 可以声明 `workflows.run`。在后台线程中调用 `context.sessions.start_workflow(key, run, title, text)`，以本 Widget 和稳定的 key 关联一条普通会话。run 取每次输入独立的 UUID 十六进制串。返回的 state 代表执行状态，在 `context.sessions.workflow_status(run)` 得到 completed 之前不要提交下一步。遇到 cancelled、failed 或不明确的结果时停止并让用户查看原会话。
+
+宿主选择当前桌面模型和工作目录。首次运行使用清单的 name，英文环境优先使用 nameEn，目录名只支持单个安全路径段。新会话在项目列表可见，已有会话继续使用原目录和历史。用户可以照常聊天、审批和停止。后台执行不切换前台会话。用户在 Widget 页面主动查看时，调用 `sdk.requestHost("workflows.open", {key:key})`。接口不接受任意会话 ID、目录、模型或权限覆盖，原有插件专属会话仍遵守其独立配置。
+
+## 自定义 Widget 热重载、界面自由度与共享
+
+- **内置 Widget 严格不可变**：官方内置 Widget 在后端管理器与打包层均受保护，禁止被外部 ZIP/Git 覆盖、禁止开启热重载、禁止通过开发接口编辑、重载、导出或卸载。
+- **实时热重载与无锁监听**：在「插件管理」或侧栏面板标题栏为自定义 Widget 开启「开发热重载」，或由 Agent 调用 `widgets.hotReload` 启用。宿主以 250ms 防抖的无锁递归快照监听自定义包目录（在 Windows 上不锁定文件夹，自动感知新增子目录与删改文件）：
+  - **纯界面修改**（`.qml`、`.js`、`.css`、`.html`、图片/字体或非清单 `.json`）：清空 QML 组件缓存并原地刷新页面（含相对导入的子组件 `.qml`/`.js`），**不重启** Python 后台进程、**不重置** `enabled` 状态。
+  - **后台或清单修改**（`manifest.json`、`config.json`、`config.schema.json`、`.py`、`AGENT.md`）：重新校验清单后仅平滑重启该 Widget 进程、刷新工具声明并重载界面，**保持原启用状态**。通过 ZIP/Git 更新已启用的自定义 Widget 同样保留启用状态。
+  - **容错与自动恢复**：若热重载后出现 QML 语法错、清单校验错或 Python 启动异常，Widget 面板内显示可读错误卡片与「重载」按钮，绝不影响主窗口与其他会话；修复并保存文件后自动恢复渲染。Agent 可通过 `widgets.status` 读取 `error`/`manifestError`/`workerError`/`uiError`。
+- **更高前端自由度**：
+  - 自定义 QML 页面除多文件相对组件与 JS 模块外，还可使用完整的 `sdk.theme`（`base`/`dark`/`fontFamily`/`monoFont`/`colors`/`font()`/`icon()`/`control()`）及 `sdk.assetUrl(relativePath)`。
+  - 自定义 Widget 也支持将 `page` 设为包内 `.html`/`.htm` 页面（如 `web/index.html`），通过仅绑定回环地址且带随机令牌的本地桥接脚本 `/_umeko/sdk.js`（暴露 `window.umeko.call/saveConfig/getState/onEvent/reload` 与 `--umeko-*` CSS 变量）与 Python 后台双向通信，并支持 HTML/CSS/JS 热重载。
+  - 使用 `python -m umeko_plugin_sdk init <dir> --id <id> [--ui qml|html]` 或 `widgets.scaffold` 可一键生成可热重载模板；SDK 导出包也附带 `examples/custom-starter`。
+- **一键导出 ZIP 与自定义 Git 市场源**：
+  - 在「插件管理」点击「导出 ZIP」或调用 `widgets.export` 可将任意已安装自定义 Widget 打包为标准化 ZIP（自动跳过 `__pycache__`、`*.pyc`、`.git`、`.DS_Store`，严格拒绝符号链接与目录联接），可直接重导入分享。
+  - 在内置「Widget 市场」中点击「仓库源」可添加、管理、移除自定义 Git 仓库源（支持 `widgets/<id>/manifest.json` 多插件仓库与根目录 `manifest.json` 单插件仓库，复用纯数据 Git 安全拉取并拒绝本机/元数据 SSRF 与不安全协议），也支持直接从 Git URL 安装。
+
+## 桌宠形象语音包
+
+帧动画和 2.0 形象都可在 pet.json 增加以下字段。
+
+```json
+"voice": {"format":"umeko-pet-voice","version":1,"manifest":"voice/manifest.json","fallback":"default"}
+```
+
+清单的 items 数组每项包含唯一 id、category、相对清单的 file（Ogg/Opus 或 PCM WAV）、cn、jp、sample_rate（8000–192000）、duration_sec（大于 0 且不超过 120）和每秒 60 帧的 envelope。每帧 open 为 0 到 1，form 为 -1 到 1。每段录音使用独立文件。带语音的包最多 256 项，压缩前后均不超过 128 MiB。
+
+默认跟随当前形象。设置页导入会切换形象并在可见且启用声音时播放 greet_boot，Agent 的 importAppearance 仍需另行调用 selectAppearance。动态回复保留原文，录音仅表达反应。

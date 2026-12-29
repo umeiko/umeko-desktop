@@ -21,9 +21,18 @@ class RuntimeReaderTests(unittest.TestCase):
             retry.write_text('const errorMessage = message.errorMessage;',encoding='utf-8')
             (release/'manifest.json').write_text(json.dumps({'package':PACKAGE,'projection':2}),encoding='utf-8')
             bridge=Path(__file__).resolve().parents[1]/'runtime/bridge.mjs'
+            for relative in (
+                'node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js',
+                'node_modules/@gotgenes/pi-subagents/src/session/builtin-extensions.ts',
+            ):
+                adapter = release / relative
+                adapter.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(bridge.parent / relative, adapter)
             success=subprocess.CompletedProcess([],0,'{"ok":true}','')
             with patch('app.pi_runtime.patch_subagent_admission'), patch('app.pi_runtime.node_executable',return_value='node'),patch('app.pi_runtime.node_environment',return_value={}),patch('app.windows_job.run_managed',return_value=success) as run:
                 verify_runtime(release,bridge)
+                for dependency in ('diff', 'iconv-lite', 'safer-buffer', 'jschardet'):
+                    self.assertTrue((release / 'node_modules' / dependency / 'package.json').is_file(), dependency)
                 before={str(p):p.stat().st_mtime_ns for p in release.rglob('*') if p.is_file()}
                 with patch('app.pi_runtime.shutil.copy2',side_effect=AssertionError('Prepared adapters must remain immutable')):
                     verify_runtime(release,bridge)
@@ -80,13 +89,20 @@ class RuntimePathTests(unittest.TestCase):
         retry.write_text("const errorMessage = message.errorMessage;")
         (release_io / "manifest.json").write_text(json.dumps({"package":PACKAGE, "projection":2}))
         source_io.mkdir(parents=True)
-        for name in ("async-compaction.mjs", "tool-visibility.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
+        for name in ("compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "context-tokens.mjs", "session-archive-files.mjs", "session-archive-index.mjs", "tool-spill.mjs", "session-archive.mjs", "session-fork.mjs", "tool-visibility.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "batch.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
             (source_io / name).write_text("fixture")
+        (source_io / "computer-use.mjs").write_text("fixture")
+        (source_io / "user-hooks.mjs").write_text("hook adapter")
+        (source_io / "browser-use.mjs").write_text("fixture")
         (source_io / "session-capabilities.mjs").write_text("fixture")
+        (source_io / "desktop-output.mjs").write_text("spool helper")
         (source_io / "skills.mjs").write_text("fixture")
+        (source_io / "database-mcp.mjs").write_text("fixture")
+        (source_io / "skills/database").mkdir(parents=True)
+        (source_io / "skills/database/SKILL.md").write_text("fixture")
         (source_io / "coordinator-skills.mjs").write_text("fixture")
         (source_io / "generation.mjs").write_text("fixture")
-        for name in ("cowork-tools.mjs", "cowork-local.mjs", "cowork-subagents.mjs"):
+        for name in ("cowork-tools.mjs", "cowork-local.mjs", "quick-ocr.mjs", "cowork-subagents.mjs", "study-pdf.mjs", "pi-web-network.mjs"):
             (source_io / name).write_text("fixture")
         (source_io / "http-retry-boundary.mjs").write_text("fixture")
         (source_io / "side-chat.mjs").write_text("fixture")
@@ -98,17 +114,25 @@ class RuntimePathTests(unittest.TestCase):
         (source_io / "markdown-preview.mjs").write_text("fixture")
         (source_io / "umeko-docs").mkdir()
         (source_io / "umeko-docs/guide.md").write_text("deep docs")
+        (source_io / "umeko-docs/hooks.md").write_text("hook guide")
+        (source_io / "umeko-docs/hooks.schema.json").write_text("{}")
         with patch("app.pi_runtime.patch_subagent_admission"), patch("app.pi_runtime.node_executable", return_value="node.exe"), patch("app.pi_runtime.node_environment", return_value={}), patch("app.windows_job.run_managed", return_value=subprocess.CompletedProcess([], 0, '{"ok":true}', '')) as run:
             verify_runtime(filesystem_path(release), source / "bridge.mjs")
         self.assertEqual(run.call_args.args[0][1], str(release / "bridge.mjs"))
         self.assertEqual((release_io / "umeko-docs/guide.md").read_text(), "deep docs")
+        self.assertEqual((release_io / "user-hooks.mjs").read_text(), "hook adapter")
+        self.assertEqual((release_io / "umeko-docs/hooks.md").read_text(), "hook guide")
+        self.assertEqual((release_io / "umeko-docs/hooks.schema.json").read_text(), "{}")
         self.assertEqual((release_io / "async-compaction.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "tool-visibility.mjs").read_text(), "fixture")
+        self.assertEqual((release_io / "computer-use.mjs").read_text(), "fixture")
+        self.assertEqual((release_io / "browser-use.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "session-capabilities.mjs").read_text(), "fixture")
+        self.assertEqual((release_io / "desktop-output.mjs").read_text(), "spool helper")
         self.assertEqual((release_io / "coordinator-skills.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "markdown-preview.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "generation.mjs").read_text(), "fixture")
-        for name in ("cowork-tools.mjs", "cowork-local.mjs", "cowork-subagents.mjs"):
+        for name in ("cowork-tools.mjs", "cowork-local.mjs", "quick-ocr.mjs", "cowork-subagents.mjs", "study-pdf.mjs", "pi-web-network.mjs"):
             self.assertEqual((release_io / name).read_text(), "fixture")
         self.assertEqual((release_io / "system-prompt.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "update-cleanup.mjs").read_text(), "fixture")

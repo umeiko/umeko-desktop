@@ -1,25 +1,27 @@
 # Install & update {#install-update}
 
-## Choose an edition {#choose-an-edition}
+## Download the app {#choose-an-edition}
 
-| Edition | Download | Notes |
-| --- | --- | --- |
-| Python / Qt | [Stable Releases](https://github.com/umeiko/umeko-desktop/releases/latest) | The repository hosting this guide; a complete Qt desktop app |
-| C++ / Qt | [Stable Releases](https://github.com/umeiko/umeko-desktop-cpp/releases/latest) | A native C++ host sharing the interface and most features |
-
-Choose the asset matching your OS and CPU. The editions use different profile and credential formats, so install them in separate directories.
+Choose the asset that matches your operating system and CPU from [Umeko Desktop Releases](https://github.com/umeiko/umeko-desktop/releases/latest).
 
 ## Install on your platform {#install-on-your-platform}
 
 | Platform | Steps |
 | --- | --- |
-| Windows x64 | Extract the complete ZIP into a writable directory and run `Umeko.exe` or `UmekoCpp.exe` from it. The program needs the other files in that directory. |
+| Windows x64 installer | Run the MSI with administrator privileges and open Umeko from the Start menu. To update, quit Umeko and run the new MSI. Uninstall via Installed apps in Windows Settings. |
+| Windows x64 portable | Extract the complete ZIP into a writable directory and run `Umeko.exe` from it. Keep the accompanying files in place. In-app updates are supported. |
 | macOS Apple Silicon / Intel | Open the matching DMG and drag the app into Applications, or use a complete ZIP. Packages are not notarized; first launch may need confirmation in system Privacy & Security settings. |
-| Linux x64 | Extract the complete `tar.gz` and run `Umeko` or `UmekoCpp` in a graphical desktop. Keep its libraries, plugins and runtimes together. |
+| Linux x64 | Extract the complete `tar.gz` and run `Umeko` in a graphical desktop. Keep its libraries, plugins and runtimes together. |
 
 Linux needs desktop Qt platform dependencies and a working keyring. See [Troubleshooting](../troubleshooting#linux-input-methods) for input methods. Packaged apps include Pi, Node.js/npm, search binaries and the matching runtimes.
 
+## Set up the CLI {#install-cli}
+
+Open **Settings → Agent → Umeko Desktop** and click **Add CLI to PATH** in the **CLI and ACP** card. Then reopen your terminal. The Windows launcher is `Umeko-cli.exe`. On macOS and Linux, run `umeko`. See [the setup screenshot and platform commands](../guide/cli-acp#add-cli-to-path).
+
 ## Update inside the app {#update-inside-the-app}
+
+The Windows MSI edition notifies you when an update is available. Download the new MSI from the release page, quit Umeko, and run the installer. Your settings and sessions stay outside the installation folder. The steps below apply to Windows portable, macOS and Linux.
 
 1. Open **Settings → About**, check for a stable release and download it. The downloader follows the system proxy and checks the size and SHA-256.
 2. After verification, click **Install new version** and confirm **Stop and install**. All agents stop, the main window closes, and the separate installer takes over.
@@ -29,7 +31,7 @@ The application directory and its parent need to be writable, with room for down
 
 ## Release and Preview channels {#release-and-preview-channels}
 
-The Python edition offers **Release** and **Preview** under **Settings → About → Update channel**. You can switch in packaged Windows, macOS and Linux apps and in source checkouts managed by this feature. Update ordinary source checkouts with Git; the app shows a hint there.
+Umeko offers **Release** and **Preview** under **Settings → About → Update channel**. You can switch in packaged Windows, macOS and Linux apps and in source checkouts managed by this feature. Update ordinary source checkouts with Git; the app shows a hint there.
 
 Release uses published stable packages. Preview runs the latest official `main`, including unreleased changes, and is less stable. Before the first switch, wait for tasks to finish, exit the app, and back up the profile described below and your project files. Both channels share one set of settings. Preview may write settings an older Release cannot read; restore your backup when you need the old configuration back.
 
@@ -47,11 +49,8 @@ During preparation and updates, each network setting applies to its own tool. Th
 
 ## Data and backups {#data-and-backups}
 
-| Edition | Default profile |
-| --- | --- |
-| Python / Qt | `~/.umeko/desktop` |
-| C++ / Qt | `~/.umeko/desktop-cpp` |
+The default user data directory is `~/.umeko/desktop`.
 
 `~` means your home directory. **Settings → Appearance → User data directory** opens the actual location; startup options or environment overrides can change it. Wait for tasks to finish and exit the app before backing up the profile and project files.
 
-Account keys use OS-protected storage. After copying a profile to another machine, sign in or enter the keys again. Keep separate profiles for the two editions.
+Account keys use OS-protected storage. After copying a profile to another machine, sign in or enter the keys again.

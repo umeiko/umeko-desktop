@@ -137,6 +137,13 @@ try:
     assert backend.subagents.selected["id"] == "preview-0"
     assert backend.subagents.messageCount == 2
     assert find("subagentPromptInput").isVisible()
+    assert find("sendSubagentButton").property("glyph") == "stop"
+    click("subagentModelSelector")
+    popup = window.findChild(QObject, "subagentModelPopup")
+    wait(lambda: popup.property("opened") and not popup.property("animating"), "Subagent model picker did not open")
+    assert not popup.property("allowModelGroup")
+    QTest.keyClick(window, Qt.Key_Escape)
+    wait(lambda: not popup.property("visible"), "Subagent model picker did not close")
     assert find("subagentConversation").property("count") == 2
     assert backend.messageCount == 2
     with patch.object(backend, "_command_pi", return_value=True) as command:

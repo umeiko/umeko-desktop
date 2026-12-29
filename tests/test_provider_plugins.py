@@ -62,6 +62,8 @@ class ProviderPluginTests(unittest.TestCase):
         # Import lifecycle tests install only their synthetic package fixture.
         with patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
             self.controller = Controller(ROOT)
+        # The startup greeting must not acquire the fixture account during edits.
+        self.controller.desktopPlugins.pet.configure({"soulHooksEnabled": False}, persist=False)
         self.manager = self.controller.providerPlugins
         self.notices = []
         self.controller.toast.connect(self.notices.append)
@@ -82,6 +84,16 @@ class ProviderPluginTests(unittest.TestCase):
             time.sleep(.005)
         self.app.processEvents()
         self.assertNotIn(provider_id, self.manager.busy)
+        # Login and refresh can finish before discovery releases the account.
+        # Model edits and further refreshes are rejected while it is in use.
+        def probing():
+            return any(key[1] == provider_id for key in self.controller._reasoning_discovery.jobs)
+
+        deadline = time.monotonic() + 10
+        while probing() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.005)
+        self.assertFalse(probing(), "Fixture model discovery did not finish")
 
     def login(self, provider_id, username="fixture-user", password="fixture-password"):
         self.manager.login(provider_id, json.dumps({"username": username, "password": password}))
@@ -111,6 +123,24 @@ class ProviderPluginTests(unittest.TestCase):
                 package = next(row for row in self.manager.packages if row["version"] == manifest["version"])
                 self.assertEqual(package["description"], expected)
                 self.assertFalse(self.marker.exists(), "Reading metadata must not activate the plugin")
+
+    def test_renaming_updates_published_owner_and_preserves_existing_model_route(self):
+        provider_id = self.install()
+        self.login(provider_id)
+        record = self.manager._record(provider_id)
+        self.assertTrue(self.manager.addAccount(record["pluginId"], record["pluginVersion"]))
+        second = self.manager.chatRows[-1]
+        self.assertNotEqual(second["name"], record["name"])
+        alias = record["models"][0]["alias"]
+        self.assertTrue(self.manager.renameAccount(provider_id, "Fixture Production"))
+        self.assertEqual(self.manager._record(provider_id)["models"][0]["alias"], alias)
+        self.assertEqual(self.controller.gateway.models()[0]["owned_by"], "Fixture Production")
+
+    def test_redaction_keeps_explicitly_public_auth_fields(self):
+        provider_id = self.install()
+        self.login(provider_id)
+        text = self.manager._public_message(provider_id, "fixture-user fixture-password fixture-access-token")
+        self.assertEqual(text, "fixture-user *** ***")
 
     def test_history_with_removed_model_continues_through_imported_provider(self):
         provider_id = self.install()
@@ -206,7 +236,7 @@ class ProviderPluginTests(unittest.TestCase):
         self.login(provider_id)
         models = copy.deepcopy(self.manager.rows[0]["models"])
         models[0].update(alias="custom-alias", contextWindow=65536, contextWindowAuto=False, vision=True, visionAuto=False)
-        self.assertTrue(self.manager.saveModels(provider_id, json.dumps(models)))
+        self.assertTrue(self.manager.saveModels(provider_id, json.dumps(models)), self.notices)
         self.manager.refreshModels(provider_id)
         self.wait(provider_id)
         row = self.manager.rows[0]["models"][0]
@@ -223,6 +253,48 @@ class ProviderPluginTests(unittest.TestCase):
         self.wait(provider_id)
         self.assertEqual(self.manager.rows[0]["models"], [])
         self.assertEqual(self.controller.config["selectedModel"], "")
+
+    def test_managed_image_upgrade_preserves_account_and_saved_instructions(self):
+        manifest_path = self.folder / 'manifest.json'
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        manifest.update(id='haidass-image-q8', version='0.1.3', generationCapabilities=['image'])
+        manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+        source = self.folder / 'scripts/provider.py'
+        source.write_text(source.read_text(encoding='utf-8').replace('"id":"k3"', '"id":"haidass-image-q8"'),
+                          encoding='utf-8')
+        pack_package(self.folder, self.archive)
+        url = QUrl.fromLocalFile(str(self.archive)).toString()
+        identifier = self.manager._import_zip(url, 'image', local_capability='image-q8')
+        self.assertTrue(identifier, self.notices)
+        self.login(identifier)
+        self.assertTrue(self.controller.saveImagePromptInstructions(identifier, 'My prompt template'))
+        self.assertTrue(self.controller.saveMultimodalSettings(json.dumps({
+            'image': {'providerId': identifier, 'model': 'haidass-image-q8'},
+        })))
+        before = self.manager._record(identifier)
+        credentials = self.manager._secrets(identifier).get('credentials')
+
+        manifest.update(version='0.2.0', imagePromptInstructions='Use English prompts')
+        manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
+        pack_package(self.folder, self.archive)
+        deployment = self.controller.localCapabilities._deployment
+        providers = deployment.provider_rows({'provider-image-q8': {
+            'version': '0.2.0', 'capability': 'provider-package', 'state': 'installed',
+        }})
+        self.assertEqual(next(row for row in providers if row['id'] == 'image-q8')['state'], 'upgrade')
+        request = {'capability': 'image-q8', 'version': '0.2.0', 'packagePath': str(self.archive)}
+        with patch.object(self.controller.store, 'save', side_effect=OSError('fixture write error')):
+            with self.assertRaises(ValueError):
+                deployment.begin(request)
+        self.assertEqual(self.manager._record(identifier), before)
+        self.assertEqual(deployment.begin(request), identifier)
+        self.wait(identifier)
+        self.assertEqual(deployment.finish(identifier, request)['providerId'], identifier)
+        self.assertEqual(self.manager._record(identifier)['pluginVersion'], '0.2.0')
+        self.assertEqual(self.manager._record(identifier)['imagePromptInstructions'], 'My prompt template')
+        self.assertEqual(self.manager._secrets(identifier).get('credentials'), credentials)
+        self.assertEqual(len(self.manager.rows), 1)
+        self.assertTrue(self.manager._package_path(before).is_dir())
 
     def test_generation_zip_accounts_keep_models_separate_and_run_all_three_methods(self):
         url = QUrl.fromLocalFile(str(self.archive)).toString()
@@ -262,10 +334,13 @@ class ProviderPluginTests(unittest.TestCase):
         self.login(identifier)
         self.assertEqual(self.controller.gateway.models(), [])
         self.assertEqual(self.manager.chatRows, [])
+        self.assertTrue(self.controller.saveImagePromptInstructions(legacy, 'Another image account'))
+        self.assertNotIn('image', self.manager._record(legacy).get('generationModelLists', {}))
         for kind, mime in [('image', 'image/png'), ('speech', 'audio/mpeg'), ('video', 'video/mp4')]:
             with self.subTest(kind=kind):
                 model = kind + '-fixture'
-                self.assertTrue(self.manager.saveGenerationModels(identifier, kind, json.dumps([model])), self.notices)
+                config = {'models': [model], 'imagePromptInstructions': 'Describe the lighting'} if kind == 'image' else [model]
+                self.assertTrue(self.manager.saveGenerationModels(identifier, kind, json.dumps(config)), self.notices)
                 self.assertTrue(self.controller.saveMultimodalSettings(json.dumps({
                     kind: {'providerId': identifier, 'model': model},
                 })), self.notices)
@@ -276,6 +351,7 @@ class ProviderPluginTests(unittest.TestCase):
         self.wait(identifier)
         account = next(row for row in self.controller.multimodalProviders if row['id'] == identifier)
         self.assertEqual(account['models']['speech'], ['speech-fixture'])
+        self.assertEqual(account['imagePromptInstructions'], 'Describe the lighting')
         self.assertTrue(self.manager.saveGenerationModels(identifier, 'video', '[]'))
         self.assertEqual(self.controller.multimodalPreferences['video']['providerId'], '')
         self.assertEqual(self.controller.multimodalPreferences['image']['providerId'], identifier)
@@ -345,6 +421,50 @@ class ProviderPluginTests(unittest.TestCase):
         self.assertEqual(received, expected)
         self.assertEqual(messages, original)
 
+    def test_pause_conflict_does_not_pause_earlier_accounts(self):
+        first, other = self.install(), self.install()
+        owner = self.manager.pause_local((other,), owner=object())
+        try:
+            with self.assertRaises(ProviderError):
+                self.manager.pause_local((first, other), owner=object())
+            self.assertNotIn(first, self.manager._paused_local)
+            self.assertNotIn(first, self.manager._pause_owners)
+            self.assertIs(self.manager._pause_owners[other], owner)
+        finally:
+            self.manager.resume_local((other,), owner=owner)
+
+    def test_local_stop_releases_only_the_requested_client_and_allows_reuse(self):
+        first, other = self.install(), self.install()
+        self.login(first)
+        self.login(other, username="second-user")
+        other_client = self.manager.clients[other]
+        session = self.manager._secrets(first).get("session")
+        self.assertEqual(self.manager.local_activity(first), "loaded")
+        with self.manager._lease(first) as active:
+            self.assertEqual(self.manager.local_activity(first), "running")
+            with self.assertRaises(ProviderError):
+                self.manager.pause_local((first,))
+            self.manager.interrupt_local((first,))
+            self.assertTrue(active.context.cancelled.is_set())
+            self.assertEqual(self.manager.local_activity(first), "stopping")
+            with self.assertRaises(ProviderError), self.manager._lease(first):
+                self.fail("A stopping provider accepted a new request")
+        self.assertNotIn(first, self.manager.clients)
+        self.assertIs(self.manager.clients[other], other_client)
+        self.assertFalse(other_client.context.cancelled.is_set())
+        with self.manager._lease(first) as reused:
+            self.assertIsNot(reused, active)
+            self.assertFalse(reused.context.cancelled.is_set())
+        self.manager.pause_local((first,))
+        self.manager.close_paused_clients((first,))
+        self.assertTrue(reused.context.cancelled.is_set())
+        with self.assertRaises(ProviderError), self.manager._lease(first):
+            self.fail("A paused provider accepted a new request")
+        self.manager.resume_local((first,))
+        self.assertEqual(self.manager._secrets(first).get("session"), session)
+        with self.manager._lease(first) as reloaded:
+            self.assertIsNot(reloaded, reused)
+
     def test_instance_isolation_busy_guard_and_config_invalidation(self):
         first, second = self.install(), self.install()
         self.login(first)
@@ -377,6 +497,23 @@ class ProviderPluginTests(unittest.TestCase):
         self.manager.refreshModels(provider_id)
         self.wait(provider_id)
         self.assertEqual(self.manager.rows[0]["models"][0]["contextWindow"], 65536)
+
+    def test_refresh_retains_hidden_model_and_repairs_selected_model(self):
+        provider_id = self.install()
+        self.login(provider_id)
+        self.manager.clients[provider_id].models.append({"id": "fallback"})
+        self.manager.refreshModels(provider_id)
+        self.wait(provider_id)
+        self.controller.selectModel(provider_id, "k3")
+        models = copy.deepcopy(self.manager.rows[0]["models"])
+        models[0]["hidden"] = True
+        self.assertTrue(self.manager.saveModels(provider_id, json.dumps(models)), self.notices)
+        self.assertEqual(self.controller.config["selectedModel"], "fallback")
+        self.assertEqual(self.controller._view.model, "fallback")
+        self.manager.refreshModels(provider_id)
+        self.wait(provider_id)
+        self.assertTrue(self.manager.rows[0]["models"][0]["hidden"])
+        self.assertEqual([row["id"] for row in self.controller.gateway.models()], ["fallback"])
 
     def test_changed_code_requires_new_version_and_bad_archives_are_rejected(self):
         self.install()

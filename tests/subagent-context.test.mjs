@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createSubagentExtension} from '../runtime/subagents.mjs';
 
 const setup = async () => {
-  const events=[], calls=[], sessions=new Map();
+  const events=[], calls=[], sessions=new Map(), handlers=new Map();
   const make=id=>({messages:[{role:'user',content:'History '+id}], model:{id:'model-'+id}, isStreaming:false,getSteeringMessages:()=>[],getFollowUpMessages:()=>[],clearQueue:()=>({steering:[],followUp:[]}),
     sessionManager:{getSessionFile:()=>'',getSessionId:()=>id,getCwd:()=>'/tmp'},getActiveToolNames:()=>[],
     getContextUsage:()=>({tokens:id==='a'?1200:3200,contextWindow:10000,percent:id==='a'?12:32}),
@@ -11,10 +11,22 @@ const setup = async () => {
     subscribe:()=>()=>{},compact:async()=>{calls.push(id);},dispose:async()=>{}});
   const adapter=createSubagentExtension({emit:e=>events.push(e),loadPackage:async()=>({getService:()=>null,factory:()=>{}}),
     restoreSession:async row=>{const session=make(row.id);sessions.set(row.id,session);return session;}});
-  await adapter.extension({events:{on:()=>()=>{}},on(){},appendEntry(){}});
+  await adapter.extension({events:{on:(type, handler)=>{handlers.set(type,handler);return()=>handlers.delete(type);}},on(){},appendEntry(){}});
   adapter.hydrate(['a','b','busy'].map(id=>({type:'custom',customType:'umeko-subagent',data:{version:1,tool:{id:'subagent:'+id,name:'subagent',subagent:{id,status:'completed',outputFile:'/native/'+id}}}})));
-  return {adapter,events,calls,sessions};
+  return {adapter,events,calls,sessions,handlers};
 };
+test('the read-only count follows loaded sessions and drops a disposed child', async () => {
+  const {adapter,handlers}=await setup();
+  const counts = {running:0, queued:0, completed:0, error:0, stopped:0};
+  try {
+    assert.deepEqual(adapter.loadedSessionCounts(), counts);
+    await adapter.command({action:'watch',id:'a'});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(adapter.loadedSessionCounts(), {...counts,completed:1});
+    handlers.get('subagents:child:disposed')({sessionId:'a'});
+    assert.deepEqual(adapter.loadedSessionCounts(), counts);
+  } finally { adapter.dispose(); }
+});
 test('context usage and compaction remain bound to the selected child, never its parent or sibling', async()=>{
   const {adapter,events,calls,sessions}=await setup();
   try {

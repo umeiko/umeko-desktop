@@ -32,17 +32,17 @@ Skill 的目录为 `<workspace>/.pi/skills/<name>/SKILL.md` 与 `<agentDir>/skil
 
 ## 安装与查看扩展 {#install-and-inspect-extensions}
 
-**Widgets → 插件管理** 可查看本地 Pi 扩展的说明、工具、主页、源码链接并检查更新。安装时粘贴 `pi install npm:包名`、Git 来源或本地路径，由宿主确认。
+**Widgets → 工具与MCP** 可查看本地 Pi 扩展的说明、工具、主页、源码链接并检查更新。安装时粘贴 `pi install npm:包名`、Git 来源或本地路径，由宿主确认。
 
 扩展可选择全局启用、本对话启用或本对话暂时禁用。工具可见性在任务与子代理结束后修改，下次运行生效。隐藏工具只影响模型能看到哪些工具；插件和 shell 仍以你的用户权限在本机运行，请只安装可信的扩展。
 
 ## 连接 MCP {#connect-mcp}
 
-在 **设置 → Agent → Pi** 中配置 MCP，粘贴 `pi mcp add …` 或命名的 `mcpServers` JSON，选择全局或当前项目。MCP 扩展需要先启用；远程服务可能还要求自己的凭据。
+1. 打开聊天界面右下角的 Widget 菜单，选择 **工具与MCP**。
+2. 在面板顶部点击 **添加 MCP**，粘贴供应商提供的 `mcpServers` JSON、单个服务器配置或 `pi mcp add …` 命令。
+3. 选择 **全局 · 所有项目** 或 **当前项目**，按需点击 **测试**。确认作用范围后点击 **添加**。
 
-[![Pi 设置中的 MCP 配置入口](/images/mcp-zh.png)](/images/mcp-zh.png)
-
-*在 Pi 配置中搜索 MCP，找到服务器设置与添加入口。*
+已配置的服务器可在同一面板查看连接状态。远程服务器可能需要登录。打开本地项目后可选项目范围。
 
 ## 让 Agent 自己管理 {#ask-the-agent-to-manage-it}
 
