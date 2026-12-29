@@ -126,3 +126,42 @@ def capture_workflows(backend, window, workspace, local, capture, find, wait_for
         with patch.dict(db._disk, capabilities=['documents_v1']):
             db.changed.emit()
             capture('database')
+
+
+def capture_channels(backend, window, local, capture, find, wait_for, settings, chat, catalog_dir):
+    from app.pet_catalog import parse_catalog_v2
+
+    chat()
+    manager = backend.desktopPlugins
+    manager.global_agents.handle('create', {'name': local('我的工作助手', 'My work assistant')})
+    manager.setEnabled('im-bot', True)
+    settings(9)
+    wait_for(lambda: find('imBotPage', True) and find('imBotPage').property('selected') == 0,
+             'Load the isolated IMBot panel')
+    bot = find('imBotPage')
+    # Do not start connections, generate pairing codes, or enter credentials.
+    for channel in ('weixin', 'feishu', 'qqbot', 'custom'):
+        bot.setProperty('channel', channel)
+        wait_for(lambda: bot.property('channel') == channel, 'Select IM channel ' + channel)
+        capture('im-' + channel)
+    chat()
+    manager.setEnabled('im-bot', False)
+    settings(8)
+    wait_for(lambda: find('petCompanionSettings', True), 'Load pet settings')
+    capture('companion')
+    catalog = parse_catalog_v2(catalog_dir / 'catalog.json')
+    pet = manager.pet
+    pet.recommendedCategories = catalog['categories']
+    pet.recommendedCollections = catalog['collections']
+    pet.recommendedCatalog = catalog['pets']
+    pet.recommendedCharacters = catalog['mainCharacters']
+    for row in catalog['pets']:
+        preview = (catalog_dir / row['preview']).resolve(strict=True)
+        pet.recommendedPreviews['pet:' + row['id']] = preview.as_uri()
+    pet.skinCatalogChanged.emit()
+    pet.openSkinCatalog('pet')
+    wait_for(lambda: find('skinCatalogGrid', True) and find('skinCatalogGrid').property('count') > 0,
+             'Display skin store entries')
+    capture('skin-store')
+    window.findChild(QObject, 'skinCatalogDialog').close()
+    chat()

@@ -1,10 +1,10 @@
 {
-  "sourceCommit": "df45ff00ab781ed26bc3bf2f1ae7fc344f35e13e",
+  "sourceCommit": "1d68505d9bec7b18c3d34ba826f0dd5902fe593f",
   "applicationVersion": "0.10.1",
   "edition": "Python / Qt",
   "language": "en",
   "theme": "docs-white",
-  "capturedAt": "2026-12-29T11:03:12.100839+00:00",
+  "capturedAt": "2026-12-29T11:15:37.875833+00:00",
   "viewport": [
     1440,
     960
@@ -29,7 +29,7 @@
     },
     {
       "file": "subagents-en.png",
-      "sha256": "e99c3708eb39e47a30a6c48fe4fbdf6a1c53a8047c821a18865cb943160e6558"
+      "sha256": "5c30adc2c1dd6884d2f687591bcee5c6c7705de0280a2567cf7d3d5f4eceeaef"
     },
     {
       "file": "skills-en.png",
@@ -85,11 +85,11 @@
     },
     {
       "file": "about-en.png",
-      "sha256": "813bb376a97c3db5b9705931f4d45a3dc3d76e051ccfb7c9afb0e0826b10d776"
+      "sha256": "49e911dc4e6703b08d396d10fbbdcb25f58e4754098249ad7d3ad1c385ba8672"
     },
     {
       "file": "browser-en.png",
-      "sha256": "38b5acc422346f523f4a7ba20b0d41ac865832876cf7bd062b08ceb67094b579"
+      "sha256": "b6fd44818a94ae3523a196932f76c9582cb72120be1f050d47692399462664e0"
     },
     {
       "file": "computer-use-en.png",
@@ -113,15 +113,39 @@
     },
     {
       "file": "cowork-en.png",
-      "sha256": "cf69591ee8ad31e04451d00ae9465969cdc64a4b7f5e986babc488078754a5d9"
+      "sha256": "4aee5623314fa183a04642ca8d2ca287c2c5e68276794f2399bb7bc6528b4c35"
     },
     {
       "file": "briefing-en.png",
-      "sha256": "194a8f66d0913f4a52c914bb3875b1a5d033f679739e3b7f70f486ccbc8ea340"
+      "sha256": "e300a437ed8dbd8569edc84c6586901a1b344951eeadab8868ced1418c15b5d7"
     },
     {
       "file": "database-en.png",
-      "sha256": "d15674e5951d07958a4153fb893cb104e71df4b87829fc3e74f3bdc37093c7a5"
+      "sha256": "aa20ef303b77ddfd26a99b1c203703fa3c0ded9451f3011c845b2fb5d31afec2"
+    },
+    {
+      "file": "im-weixin-en.png",
+      "sha256": "4ff15281480911bbad1529226ab7a3cf9bcb3b0f7481fd4d74e44a922dee3549"
+    },
+    {
+      "file": "im-feishu-en.png",
+      "sha256": "3338cf3fc03e3f1fa9ad1914c0c1c3454952447c139f4df8e223c34631cc0ea3"
+    },
+    {
+      "file": "im-qqbot-en.png",
+      "sha256": "f22e6329c97ea5bba6b825c20c92e07e3af59e53e422e151176bb0a655cef6a8"
+    },
+    {
+      "file": "im-custom-en.png",
+      "sha256": "10fb384ed281f6e98806e1228a600c3bf861ea5898fb8236217375728cc1bf59"
+    },
+    {
+      "file": "companion-en.png",
+      "sha256": "c94537870169df44fdb9ae762025f41d962359d1643eec242b99afc1e6d55d0c"
+    },
+    {
+      "file": "skin-store-en.png",
+      "sha256": "184298f405d4694e831b2b606245a3f3d902dbb9b6a1d91bccd2372b6e054c17"
     }
   ]
 }

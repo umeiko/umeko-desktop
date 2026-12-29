@@ -16,7 +16,7 @@ Sea-salt blue is a color theme that works with any main character. Open **Appear
 
 Lemon Yellow pairs a yellow palette and green accents with its own chat wallpaper. A custom wallpaper takes precedence. To restore the theme artwork, go to **Appearance → Chat wallpaper → Configure wallpaper**, choose **Restore defaults**, and apply.
 
-Assign subagent slots under Main Character. Super Agents choose a character during creation or editing. Kazuhiko Nukumizu is available as a subagent character. Choose Desktop Companion on the same page for your pet’s appearance. Configure its voice and persona in [Pet & Companion](./widgets#desktop-pet).
+Assign subagent slots under Main Character. Super Agents choose a character during creation or editing. Kazuhiko Nukumizu is available as a subagent character. Choose Desktop Companion on the same page for your pet’s appearance. Configure its voice and persona in [Pet & Companion](./desktop-pet).
 
 [![Theme cards, icon style and chat wallpaper](/images/themes-en.png)](/images/themes-en.png)
 

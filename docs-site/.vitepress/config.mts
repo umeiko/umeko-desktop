@@ -28,11 +28,19 @@ function sidebar(en = false): DefaultTheme.SidebarItem[] {
       item('guide/automation', '网页与电脑操作', 'Browser & computer use'),
       item('guide/remote', '远程工作区', 'Remote workspaces')
     ] },
+    { text: en ? 'Messaging' : '消息接入', items: [
+      item('messaging/overview', '接入与收发检查', 'Setup & delivery'),
+      item('messaging/weixin', '微信', 'Weixin / WeChat'),
+      item('messaging/feishu', '飞书', 'Feishu'),
+      item('messaging/qq', 'QQ', 'QQ'),
+      item('messaging/custom', '自定义渠道', 'Custom channels')
+    ] },
     { text: en ? 'Configure Umeko' : '能力与设置', items: [
       item('guide/local-capabilities', '本地能力管理', 'Local capabilities'),
       item('guide/memory', '长期记忆与 QuoteMem', 'Memory & QuoteMem'),
       item('guide/skills', 'Skills、扩展与 MCP', 'Skills, extensions & MCP'),
-      item('guide/widgets', 'Widgets 与桌面宠物', 'Widgets & desktop pets'),
+      item('guide/widgets', 'Widgets 与全局智能体', 'Widgets & Super Agent'),
+      item('guide/desktop-pet', '桌面宠物与皮肤商店', 'Desktop pets & Skin Store'),
       item('guide/appearance', '主题、角色与外观', 'Themes & characters'),
       item('guide/cli-acp', 'CLI 与 ACP', 'CLI & ACP'),
       item('guide/api-proxy', 'API 代理服务', 'API proxy')
@@ -77,6 +85,8 @@ export default defineConfig({
         nav: [
           { text: '使用指南', link: '/start/quick-start' },
           { text: '协同办公', link: '/guide/cowork' },
+          { text: '消息接入', link: '/messaging/overview' },
+          { text: '桌面宠物', link: '/guide/desktop-pet' },
           { text: '常见问题', link: '/faq' },
           { text: '开发者', link: '/reference/development' }
         ],
@@ -97,6 +107,8 @@ export default defineConfig({
         nav: [
           { text: 'Guide', link: '/en/start/quick-start' },
           { text: 'Cowork', link: '/en/guide/cowork' },
+          { text: 'Messaging', link: '/en/messaging/overview' },
+          { text: 'Pets', link: '/en/guide/desktop-pet' },
           { text: 'FAQ', link: '/en/faq' },
           { text: 'Developers', link: '/en/reference/development' }
         ],

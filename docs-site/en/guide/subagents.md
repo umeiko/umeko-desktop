@@ -37,7 +37,7 @@ Ask the main agent to use `models.list` to verify names after a model change. Ch
 
 Give each helper a clear scope, expected output and file-editing policy. Concurrent edits to the same files can conflict. Assign independent areas and let the main agent perform final validation.
 
-When both the visible desktop pet and Super Agent are enabled, the automatically linked floating assistant takes one Super Agent slot. For scheduled summaries and private messages, see [Widgets](./widgets).
+When both the visible desktop pet and Super Agent are enabled, the automatically linked floating assistant takes one Super Agent slot. See [scheduled summaries](./widgets#review-and-schedule), [messaging](../messaging/overview) and [desktop pets](./desktop-pet).
 
 ## Isolate edits in a Git worktree {#worktrees}
 

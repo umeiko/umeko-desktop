@@ -17,9 +17,9 @@ scenes:
 topics:
   - [Work in a project, Read files in chat and delegate tasks. Review the changes before moving on., [[Conversations, guide/conversations], [Subagents, guide/subagents], [Previews, guide/artifacts]]]
   - [Get office work done, Choose a role and bring your own sources. Reconcile orders or prepare a briefing., [[Cowork, guide/cowork], [Sample orders, guide/database#example], [Briefings, guide/cowork#briefing]]]
-  - [Use apps and websites, Compare web pages or control local apps. Work on a remote host over SSH., [[Computer use, guide/automation], [Remote workspaces, guide/remote], [CLI & ACP, guide/cli-acp]]]
+  - [Connect devices and apps, Send tasks from your phone or use desktop apps and remote hosts., [[Messaging, messaging/overview], [Computer use, guide/automation], [Remote workspaces, guide/remote], [CLI & ACP, guide/cli-acp]]]
   - [Set up models, Connect a provider and install local engines. Try voice input and long-term memory., [[Providers, guide/providers], [Local capabilities, guide/local-capabilities], [Media, guide/media], [Memory, guide/memory]]]
-  - [Customize Umeko, Choose tools and desktop plugins. Change the theme or develop an extension., [[Skills & MCP, guide/skills], [Widgets, guide/widgets], [Appearance, guide/appearance], [SDKs, reference/development]]]
+  - [Customize Umeko, Choose tools and desktop plugins. Change the theme or develop an extension., [[Skills & MCP, guide/skills], [Widgets, guide/widgets], [Pets, guide/desktop-pet], [Appearance, guide/appearance], [SDKs, reference/development]]]
   - [Get help, Check connections and update issues. Collect the details needed for a bug report., [[FAQ, faq], [Troubleshooting, troubleshooting], [Contribute, reference/contributing]]]
 ---
 

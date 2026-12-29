@@ -1,15 +1,15 @@
 # IMBot
 
-Enable IMBot and Super Agent in **Settings → Agent → Widgets**. Create a Super Agent with a working model, open IMBot at the bottom-right of chat and choose an agent for each channel. Weixin, Feishu, QQ and one custom adapter can stay online together. Each channel pairs with one private account.
+Open **Settings → IMBot**, click **Super Agent** and create an agent with a working model. Enable IMBot and choose the agent for each channel. Weixin, Feishu, QQ and one custom adapter can stay online together. Each channel pairs with one private account. See the [setup and delivery guide](https://umeiko.github.io/umeko-desktop/en/messaging/overview.html).
 
 ## Connect
 
-- **Weixin** — Click **Connect Weixin**, scan with your Weixin account and confirm on your phone. Enter the verification code in the sidebar if prompted. Message ClawBot from that account.
+- **Weixin** — Click **Connect Weixin**, scan with your Weixin account and confirm on your phone. Enter the verification code in the IMBot panel if prompted. Message ClawBot from that account.
 - **Feishu** — Create an internal app on the [Feishu Open Platform](https://open.feishu.cn/app). Add a bot and grant permissions to read private messages, send as the app and transfer images and files. Enter the App ID and App Secret in IMBot. Keep it connected while selecting a persistent connection in Events & Callbacks. Subscribe to `im.message.receive_v1`, publish the app and include your account in its availability scope. This connector uses mainland Feishu.
 - **QQ** — Enable direct chats for your bot on the [QQ Open Platform](https://q.qq.com/qqbot/openclaw/index.html). Enter the bot’s AppID and AppSecret and click **Connect bot**. Add your account as a tester if you use the sandbox.
 - **Custom** — Choose a trusted local `.mjs` file, enter any required credentials and click **Trust and load adapter**. **The code and its dependencies run with your local permissions and can access your files and credentials.** Review them before loading. If the entry file changes, disconnect and load it again.
 
-For Feishu, QQ and custom channels, send the sidebar code alone in a private message to the bot. The code expires in five minutes. Generate another if needed. Keep it private. The first account to send the code gets access to the selected agent. Wait for **Online** before sending a request. Only the paired account’s direct messages are accepted. Group chats and unsolicited messages are unsupported.
+For Feishu, QQ and custom channels, send the IMBot panel code alone in a private message to the bot. The code expires in five minutes. Generate another if needed. Keep it private. The first account to send the code gets access to the selected agent. Wait for **Online** before sending a request. Only the paired account’s direct messages are accepted. Group chats and unsolicited messages are unsupported.
 
 ## Messages and files
 
@@ -19,7 +19,7 @@ Only `IM_reply` delivers content to the original sender. Ordinary assistant text
 
 Incoming text is limited to 1,000 characters. Each message or reply can include up to eight attachments totaling 32 MiB. QQ replies are limited to 20 MiB per file. Platform limits on file types, sizes, reply windows and counts still apply. Received files stay under `global-agents/workspaces/<agent ID>/received-<turn ID>` in the Umeko profile. Vision models can see images directly. Other files are read as needed. Only regular files in the agent’s workspace can be sent.
 
-Closing the sidebar keeps IMBot running. Pause to switch agents. Disconnect removes that channel’s local credentials and pairing while keeping history and attachments. Manage platform authorizations separately. Avoid running another client for the same bot. Protect `desktop-plugins/state/im-bot/application/<channel>.json` in the Umeko profile. These files contain login credentials.
+Closing the IMBot panel keeps IMBot running. Pause to switch agents. Disconnect removes that channel’s local credentials and pairing while keeping history and attachments. Manage platform authorizations separately. Avoid running another client for the same bot. Protect `desktop-plugins/state/im-bot/application/<channel>.json` in the Umeko profile. These files contain login credentials.
 
 IMBot uses the bundled Node.js runtime, Tencent’s openclaw-weixin transport, Feishu’s official SDK and the official QQ WebSocket gateway. No OpenClaw installation or settings are required. See OpenClaw’s [Feishu](https://docs.openclaw.ai/channels/feishu) and [QQ Bot](https://docs.openclaw.ai/channels/qqbot) guides for platform background.
 

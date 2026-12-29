@@ -1,4 +1,4 @@
-# Widgets & desktop pets {#widgets-desktop-pets}
+# Widgets & Super Agent {#widgets-desktop-pets}
 
 A Widget is an Umeko desktop plugin: a side page, a headless service or a constrained window. Widgets, Pi extensions and provider plugins each have their own SDK and ZIP format.
 
@@ -34,34 +34,13 @@ A new Skill is enabled for its creator. The agent can also select existing Skill
 
 Changes trigger an automatic reload. You can also ask the agent to reload its Pi session or compact its current context while preserving outstanding tasks.
 
-## Connect Weixin, Feishu, QQ and custom bots with IMBot {#imbot}
+## Messaging {#imbot}
 
-IMBot is off by default. Enable Super Agent in **Settings → Plugins (Widgets)** and create an agent with a working model in its panel. Open **Settings → IMBot**, enable messaging and choose the agent on each channel. Four channels can stay online together, each paired with one private account.
-
-- **Weixin** — Click **Connect Weixin**, scan with your Weixin account and confirm on your phone. Enter the verification code in the sidebar if prompted. Message ClawBot from that account.
-- **Feishu** — Create an internal app on the [Feishu Open Platform](https://open.feishu.cn/app). Enable bot capabilities, private messaging and image and file permissions. Enter the App ID and App Secret in IMBot and connect. Keep the connection open while selecting a persistent connection in Events & Callbacks. Subscribe to `im.message.receive_v1`, publish the app and include your account in its availability scope. IMBot supports mainland Feishu.
-- **QQ** — Enable direct chats for your bot on the [QQ Open Platform](https://q.qq.com/qqbot/openclaw/index.html). Connect using the AppID and AppSecret. Add your account as a tester if using the sandbox.
-- **Custom** — Choose a trusted local `.mjs` adapter. Code and dependencies run with your local permissions and can access files and credentials. Export `apiVersion = 1` and `connect`, pass authenticated direct messages to `receive` and return a `send` method. Export the SDK in Widget settings and see `examples/im-bot/README.en.md` and the accompanying `examples/mailbox.mjs` example.
-
-For Feishu, QQ and custom channels, send the sidebar pairing code alone in a private message to the bot. It expires in five minutes. Keep it private. Only the first account to send the correct code gets access to the agent. Wait for **Online** before sending requests. Only paired direct chats are accepted. Groups and unsolicited messages are unsupported.
-
-Direct messages share the chosen agent’s main desktop conversation, context and working directory. Choose separate agents for people who need separate histories. Messages queue when the agent is busy. Blue `IM_weixin`, `IM_feishu`, `IM_qqbot` and `IM_custom` labels identify the source in Super Agent. Only greetings, progress and results sent via `IM_reply` reach the original sender. Try “Turn this document into an outline and send me the Markdown file.”
-
-Incoming text is limited to 1,000 characters. Each message or reply can include up to eight attachments totaling 32 MiB. QQ replies are limited to 20 MiB per file. Platform limits still apply. Messages and attachments may be sent to your model provider.
-
-IMBot includes Tencent’s [openclaw-weixin](https://github.com/Tencent/openclaw-weixin) transport, Feishu’s official SDK and QQ WebSocket support. It works without an OpenClaw installation. For platform details, see OpenClaw’s [Feishu](https://docs.openclaw.ai/channels/feishu) and [QQ Bot](https://docs.openclaw.ai/channels/qqbot) guides.
-
-Try asking “What are my other sessions doing?” The Super Agent lists the sessions visible in this desktop instance and summarizes which ones are busy or idle without waking them. An idle session may still have unfinished work.
-
-Closing the sidebar keeps IMBot running. Pause to switch agents. Disconnect removes the local login and preserves conversation history.
+Follow the [messaging guide](../messaging/overview) to connect Weixin, Feishu, QQ or a custom bot. Try asking “Which of my other sessions are busy?” The Super Agent can check their status without waking them.
 
 ## Desktop pet {#desktop-pet}
 
-The built-in pet starts visible and stays on top by default. Hiding the pet leaves background task monitoring active. Disable Desktop Companion in plugin settings to stop monitoring. After tasks lasting over 90 seconds, the floating assistant may call its configured model to prepare a brief.
-
-Open **Settings → Pet & Companion** to adjust visibility, size, voice and persona. Change the pet independently under **Settings → Appearance → Appearances & Skins**. Frame animation v1 accepts transparent WebP, GIF, PNG or multi-action ZIP packs. Live2D v2 uses a compatible skin ZIP.
-
-When the pet is visible and Super Agent is enabled, Umeko links the floating assistant automatically. Drag the pet, use its context menu, set a reminder or attach a sample file. If you enable persona memory, clearing the assistant’s chat leaves those memories intact. Manage them separately in persona settings.
+[See Anna Yanami in motion, browse the Skin Store and set up your floating assistant](./desktop-pet).
 
 ## Let an agent use a Widget {#let-an-agent-use-a-widget}
 

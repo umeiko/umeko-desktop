@@ -2,10 +2,10 @@ name: Documentation
 
 on:
   pull_request:
-    paths: ['docs-site/**', 'scripts/capture-documentation.py', 'scripts/capture_workflows.py', 'scripts/capture-readme.py', '.github/workflows/docs.yml']
+    paths: ['docs-site/**', 'scripts/capture-documentation.py', 'scripts/capture_workflows.py', 'scripts/capture-companion.py', 'scripts/capture-readme.py', '.github/workflows/docs.yml']
   push:
     branches: [main]
-    paths: ['docs-site/**', 'scripts/capture-documentation.py', 'scripts/capture_workflows.py', 'scripts/capture-readme.py', '.github/workflows/docs.yml']
+    paths: ['docs-site/**', 'scripts/capture-documentation.py', 'scripts/capture_workflows.py', 'scripts/capture-companion.py', 'scripts/capture-readme.py', '.github/workflows/docs.yml']
   workflow_dispatch:
     inputs:
       deploy:

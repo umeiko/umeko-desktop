@@ -23,8 +23,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--language', choices=('zh', 'en'), required=True)
-parser.add_argument('--section', choices=('all', 'core', 'workflows'), default='all')
+parser.add_argument('--section', choices=('all', 'core', 'workflows', 'channels'), default='all')
+parser.add_argument('--pet-catalog', type=Path, help='Local umeko-desktop-pets checkout with catalog.json and preview/')
 args = parser.parse_args()
+if args.section in ('all', 'channels') and not args.pet_catalog:
+    parser.error('--pet-catalog is required for the offline skin store capture')
 english = args.language == 'en'
 def local(zh, en): return en if english else zh
 
@@ -269,6 +272,10 @@ try:
         from capture_workflows import capture_workflows
         chat()
         capture_workflows(backend, window, workspace, local, capture, find, wait_for, settings, chat, scroll_settings_to)
+
+    if args.section in ('all', 'channels'):
+        from capture_workflows import capture_channels
+        capture_channels(backend, window, local, capture, find, wait_for, settings, chat, args.pet_catalog)
 
     manifest = {'sourceCommit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
         'applicationVersion':VERSION,'edition':'Python / Qt','language':args.language,'theme':'docs-white',

@@ -42,9 +42,15 @@ Local search uses `Intl.Segmenter` for Chinese and mixed-language text and needs
 Prepare the [source environment](../docs/user-guide.md#run-from-source), including the matching Pi runtime, provider and Widget resources and the native capability manager. Run these commands at the repository root. On Windows, use `.venv/Scripts/python.exe` instead.
 
 ```bash
-.venv/bin/python scripts/capture-documentation.py --language zh
-.venv/bin/python scripts/capture-documentation.py --language en
+git clone --filter=blob:none --sparse https://github.com/umeiko/umeko-desktop-pets.git ../umeko-desktop-pets
+git -C ../umeko-desktop-pets sparse-checkout set preview
+git -C ../umeko-desktop-pets checkout --detach 5c3fa59565be6d21e81c34af039a8bf44c73429b
+.venv/bin/python scripts/capture-documentation.py --language zh --pet-catalog ../umeko-desktop-pets
+.venv/bin/python scripts/capture-documentation.py --language en --pet-catalog ../umeko-desktop-pets
+.venv/bin/python scripts/capture-companion.py
 ```
+
+The Skin Store capture uses the local catalog and preview files. To refresh only messaging, companion settings and the store, pass `--section channels` and `--pet-catalog`. Use the same catalog revision for both languages. The companion recorder uses the built-in Yanami QML control and FFmpeg with `libwebp_anim` to capture a four-second loop and its still frame. The guide shows the still by default when reduced motion is enabled.
 
 Use `--section core` to refresh general screenshots or `--section workflows` for Cowork, the demo database, browser, remote settings and local capabilities. A partial run merges with a manifest only at the same source commit. Run both languages without a section after changing revisions. To keep the project path in file previews stable, set `UMEKO_CAPTURE_DIR` to an existing disposable directory with no `zh` or `en` subdirectory. The script creates and removes only its own language folder there.
 

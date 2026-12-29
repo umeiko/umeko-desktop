@@ -28,6 +28,13 @@ assert.ok(zh.includes('index.md') && zh.includes('start/quick-start.md'))
 const sharedScenes = new Set()
 const sceneFiles = new Set()
 
+// The companion demo is selected by Vue after hydration, outside the static link walk.
+const demo = await readFile(join(dist, 'examples/yanami-live.webp'))
+assert.equal(demo.toString('ascii', 8, 12), 'WEBP')
+assert.ok(demo.includes('ANIM') && demo.includes('ANMF'), 'Expected an animated desktop pet preview')
+const still = await readFile(join(dist, 'examples/yanami-still.png'))
+assert.deepEqual([still.readUInt32BE(16), still.readUInt32BE(20)], [320, 320])
+
 const captures = []
 let captureRevision
 for (const language of ['zh', 'en']) {

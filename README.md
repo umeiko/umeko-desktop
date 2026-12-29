@@ -66,9 +66,19 @@ Expand the tool calls to check which files the agent read. While it works, **Ent
 | Reuse context and routine tasks | Explore [QuoteMem memory](https://umeiko.github.io/umeko-desktop/en/guide/memory.html), [automation](https://umeiko.github.io/umeko-desktop/en/guide/automation.html) and [Skills, extensions and MCP](https://umeiko.github.io/umeko-desktop/en/guide/skills.html). |
 | Use a terminal or editor | Try the experimental [CLI and ACP adapter](https://umeiko.github.io/umeko-desktop/en/guide/cli-acp.html). With the same profile, you can resume a desktop session from the terminal. |
 | Connect another client | Enable the [API proxy](https://umeiko.github.io/umeko-desktop/en/guide/api-proxy.html), map a model alias and issue a separate key for the client. |
-| Personalize the desktop | Choose a [theme or character](https://umeiko.github.io/umeko-desktop/en/guide/appearance.html) or turn on a [desktop pet](https://umeiko.github.io/umeko-desktop/en/guide/widgets.html). |
+| Message Umeko from your phone | [Connect Weixin, Feishu, QQ or a custom channel](https://umeiko.github.io/umeko-desktop/en/messaging/overview.html) and check that a reply reaches the same chat. |
+| Personalize the desktop | Choose a [theme or character](https://umeiko.github.io/umeko-desktop/en/guide/appearance.html) or turn on a [desktop pet](https://umeiko.github.io/umeko-desktop/en/guide/desktop-pet.html). |
 
 Conversations and attachment copies are stored locally. Requests can send project content to the model and tools you choose. Review **Settings → Permissions & Tools** and install extensions and provider plugins only from trusted sources. See [local data and recovery](docs/user-guide.md#local-data).
+
+## Meet your desktop pet
+
+Double-click Anna Yanami to chat or attach a file. [Browse the Skin Store](https://umeiko.github.io/umeko-desktop/en/guide/desktop-pet.html#store) to switch to a cat, a dog or another character. You can keep your main chat character.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs-site/public/examples/yanami-still.png">
+  <img src="docs-site/public/examples/yanami-live.webp" width="192" height="192" alt="Anna Yanami in Umeko, idle and reacting to a tap">
+</picture>
 
 ## Run from source
 

@@ -20,6 +20,13 @@
   --vp-c-text-1: #e2e8f3;
 }
 .VPNavBarTitle .logo { width: 30px; height: 30px; object-fit: contain; }
+/* Leave room for the full set of guide links before the mobile menu takes over. */
+@media (min-width: 768px) and (max-width: 1099px) {
+  .VPNavBar .VPNavBarMenuLink { padding-inline: 7px; }
+  .VPNavBar .VPNavBarSearch { padding-left: 16px; }
+  .VPNavBar .DocSearch-Button .DocSearch-Button-Keys { display: none; }
+  .VPNavBar .DocSearch-Button .DocSearch-Button-Placeholder { padding-right: 0; }
+}
 .vp-doc { line-height: 1.85; }
 .vp-doc img { border: 1px solid var(--vp-c-divider); border-radius: 12px; }
 .vp-doc a > img { cursor: zoom-in; height: auto; }

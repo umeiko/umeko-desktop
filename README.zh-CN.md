@@ -66,9 +66,19 @@ Umeko 把 [Pi Coding Agent](https://github.com/earendil-works/pi) 带到 Windows
 | 记住偏好、处理重复任务 | 了解 [QuoteMem 长期记忆](https://umeiko.github.io/umeko-desktop/guide/memory.html)、[自动化](https://umeiko.github.io/umeko-desktop/guide/automation.html)以及 [Skills、扩展与 MCP](https://umeiko.github.io/umeko-desktop/guide/skills.html)。 |
 | 在终端或编辑器里继续工作 | 试用 [CLI 与 ACP](https://umeiko.github.io/umeko-desktop/guide/cli-acp.html)。使用同一份配置时，可以在终端接着桌面会话聊。 |
 | 让其他客户端调用模型 | 启用 [API 代理服务](https://umeiko.github.io/umeko-desktop/guide/api-proxy.html)，设置模型别名，为客户端单独创建密钥。 |
-| 个性化桌面 | 更换[主题和角色](https://umeiko.github.io/umeko-desktop/guide/appearance.html)，或开启[桌面宠物](https://umeiko.github.io/umeko-desktop/guide/widgets.html)。 |
+| 从手机发任务 | [接入微信、飞书、QQ 或自定义渠道](https://umeiko.github.io/umeko-desktop/messaging/overview.html)，绑定全局智能体，检查私聊收发。 |
+| 个性化桌面 | 更换[主题和角色](https://umeiko.github.io/umeko-desktop/guide/appearance.html)，或开启[桌面宠物](https://umeiko.github.io/umeko-desktop/guide/desktop-pet.html)。 |
 
 聊天记录和附件副本保存在本机。发起请求时，项目内容可能会发送给你选择的模型和工具。请在「设置 → 权限与工具」检查权限，只安装来源可信的扩展和供应商插件。[了解本地数据与恢复](docs/user-guide.md#local-data)
+
+## 桌面宠物与皮肤商店
+
+双击八奈见杏菜就能聊天、发附件。想在桌面养只布偶猫或拉布拉多？去[皮肤商店](https://umeiko.github.io/umeko-desktop/guide/desktop-pet.html#store)挑一个，主聊天里的角色可以保持不变。
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs-site/public/examples/yanami-still.png">
+  <img src="docs-site/public/examples/yanami-live.webp" width="192" height="192" alt="Umeko 内置桌宠八奈见杏菜的待机与点按反应">
+</picture>
 
 ## 从源码运行
 
