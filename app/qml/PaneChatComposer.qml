@@ -31,14 +31,14 @@ Rectangle {
     signal modelRequested()
     signal voiceSetupRequested()
     readonly property bool voiceActive: voiceButton.activeHere
-    readonly property string voiceStatus: voiceActive ? I18n.t(voiceButton.voice.statusText) : ""
+    readonly property string voiceStatus: voiceButton.statusText
     readonly property real attachmentHeight: attachments.length ? Theme.control(45) + attachmentBar.height - Theme.control(36) : 0
     readonly property real footerGap: 8
     readonly property bool stacked: sendControls.x - modelControls.x - footerGap
         < (modelButton.visible ? modelButton.x + modelButton.minimumWidth : modelControls.implicitWidth)
     readonly property bool uploadingAttachments: attachments.some(item => !!item.uploading)
-    readonly property bool hasDraft: input.text.trim().length > 0 || attachments.length > 0
-    readonly property bool canSubmit: canSend && !uploadingAttachments && hasDraft
+    readonly property bool hasDraft: voiceActive || input.text.trim().length > 0 || attachments.length > 0
+    readonly property bool canSubmit: canSend && !uploadingAttachments && hasDraft && !voiceButton.sendPending
     readonly property bool showStop: root.stoppable && !(root.canSend && root.hasDraft)
     implicitHeight: Theme.control(118) + attachmentHeight + (stacked ? sendControls.height + footerGap : 0)
     height: implicitHeight
@@ -51,7 +51,8 @@ Rectangle {
         if (atEnd) input.cursorPosition = input.text.length
     }
     function submit(priority) {
-        if ((canSubmit || (priority && canPrioritizeQueued)) && !input.inputMethodComposing)
+        if ((canSubmit || (priority && canPrioritizeQueued)) && !input.inputMethodComposing
+                && !voiceButton.deferSend(priority))
             sendRequested(input.text, !!priority)
     }
 
@@ -112,6 +113,7 @@ Rectangle {
             id: voiceButton
             editor: input
             destination: root.voiceDestination
+            onSendReady: priority => root.submit(priority)
             setupLabel: I18n.t("语音转写")
             onSetupRequested: root.voiceSetupRequested()
         }

@@ -10,11 +10,12 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot, Qt
 from shiboken6 import isValid
 
+from .text_limits import clip_text
 from .chat_model import ChatModel
 from .model_groups import GROUP_MODEL, composer_selection, select_route
 from .conversation_state import ConversationState
 from .subagent_roster import ENTRY_ROLE, ActiveSubagentRoster, SubagentRoster
-from .transcripts import preview, tool_view
+from .transcripts import desktop_mcp, preview, tool_view
 
 
 ACTIVE = {"queued", "running"}
@@ -718,7 +719,7 @@ class Subagents(QObject):
             self._publish()
             return
         if kind == "user_start":
-            message = {"role": "user", "text": event.get("text", "")[-131072:], "timestamp": event.get("timestamp")}
+            message = {"role": "user", "text": clip_text(event.get("text", ""), 131072, tail=True), "timestamp": event.get("timestamp")}
             if self.messages and self.messages[-1].get("role") == "user" and event.get("timestamp") is not None and self.messages[-1].get("timestamp") == event["timestamp"]:
                 self.messages[-1].update(message)
             else:
@@ -738,12 +739,12 @@ class Subagents(QObject):
                 value = message.get(key, "") + event.get("text", "")
                 if len(value) > 131072:
                     self.truncated = True
-                message[key] = value[-131072:]
+                message[key] = clip_text(value, 131072, tail=True)
             elif kind == "message":
                 message.update({key: event[key] for key in ("text", "thinking", "error", "errorMessage", "stopReason", "timestamp") if key in event})
                 for key in ("text", "thinking"):
                     if len(message.get(key, "")) > 131072:
-                        message[key] = message[key][-131072:]
+                        message[key] = clip_text(message[key], 131072, tail=True)
                         self.truncated = True
             else:
                 tools = message.setdefault("tools", [])
@@ -752,6 +753,8 @@ class Subagents(QObject):
                     tool = tool_view(event["id"], event["name"], event.get("args", {}), self.owner.workspace)
                     tools.append(tool)
                 tool["state"] = event["state"]
+                if event["name"].startswith("mcp__") and isinstance(event.get("mcp"), dict):
+                    tool["mcp"] = desktop_mcp(event["mcp"])
                 for key in ("result", "media"):
                     if event.get(key) is not None:
                         tool[key] = event[key]

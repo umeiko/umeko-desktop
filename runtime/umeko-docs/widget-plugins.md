@@ -17,7 +17,7 @@ Widget 扩展 Umeko 的桌面界面和当前会话，例如文件管理器、版
 
 ### 官方桌面小宠物
 
-`desktop-pet` 是默认启用并显示的官方应用级 Widget。到“设置 → Agent → 插件管理 → 桌面伴侣”调整显示、导入形象或导出伴侣制作 Skill。Agent 使用 `widgets.docs {"id":"desktop-pet"}` 获取管理和制作 1.0 帧动画 / 2.0 Live2D(2.5D) 动画形象的完整文档，再通过 `widgets.call` 调用 `show`、`hide`、`configure`、`importAppearance`、`selectAppearance` 等方法。形象支持 1.0 透明 WebP / GIF / PNG（或 `version: 1` ZIP）与 2.0 Live2D/2.5D 皮套 ZIP（`version: 2`），独立于聊天角色配置。
+`desktop-pet` 是默认启用并显示的官方应用级 Widget。到“设置 → 桌宠与陪伴”调整显示、导入形象或导出伴侣制作 Skill。Agent 使用 `widgets.docs {"id":"desktop-pet"}` 获取管理和制作 1.0 帧动画 / 2.0 Live2D(2.5D) 动画形象的完整文档，再通过 `widgets.call` 调用 `show`、`hide`、`configure`、`importAppearance`、`selectAppearance` 等方法。形象支持 1.0 透明 WebP / GIF / PNG（或 `version: 1` ZIP）与 2.0 Live2D/2.5D 皮套 ZIP（`version: 2`），独立于聊天角色配置。
 
 通过 `status` 查看说话开关、声线、音高和间隔，通过 `configure` 调整。全局任务完成提示音在 Umeko Desktop 设置中管理。[内置设置文档](settings.md#桌面小宠物说话)
 
@@ -27,7 +27,7 @@ Widget 可以用 `settingsPage` 声明包内的 QML 设置页，根项同样声�
 
 设置页可用 `sdk.saveConfig(object)` 保存完整配置，返回请求 ID，通过 `sdk.configSaved(id,value)` 接收成功或失败；保存成功后 `sdk.config` 更新。清单可选 `liveConfig:true`：宿主先校验并保存配置，再更新运行中 worker 的 `context.config`，发送 `Plugin.on_event("config.changed",config)`，进程和临时状态保持不变。未声明时保存配置会重启服务。耗时的 `handle` 结束后才处理配置帧。
 
-从“设置 → Agent → 插件管理 → 导出 SDK 和示例”取得当前版本的 SDK、协议和完整示例。先阅读导出包的 `README.md`，以其中接口为准。典型结构：
+从“设置 → 插件 (Widgets) → 导出 SDK 和示例”取得当前版本的 SDK、协议和完整示例。先阅读导出包的 `README.md`，以其中接口为准。典型结构：
 
 ```text
 my-widget/
@@ -46,7 +46,7 @@ python -m umeko_plugin_sdk validate my-widget
 python -m umeko_plugin_sdk pack my-widget my-widget.zip
 ```
 
-在“设置 → Agent → 插件管理”导入 ZIP，启用当前会话，再从聊天右下角的插件按钮打开。源码仓库中可直接参考 `umeko-plugins/file-tree` 和 `umeko-plugins/git-viewer`；安装版使用导出包中的示例，在自己的工作目录中开发。
+在“设置 → 插件 (Widgets)”导入 ZIP，启用当前会话，再从聊天右下角的插件按钮打开。源码仓库中可直接参考 `umeko-plugins/file-tree` 和 `umeko-plugins/git-viewer`；安装版使用导出包中的示例，在自己的工作目录中开发。
 
 Widget 管理和通用通信使用 `umeko_desktop` 的 `widgets.*` 操作；`plugins.import`、`plugins.login`、`plugins.resource` 等属于 Provider 插件。每个 Widget ZIP 必须包含 20 字以内的单行 `summary`、`agent.document` 指向的完整非空 Markdown，以及 `agent.methods` 公开方法清单；文档最多 64 KiB。缺少这些材料时安装会被拒绝。
 
@@ -194,7 +194,7 @@ Agent 可调用插件公开方法传入结构化数据。插件通过 `context.p
 
 `reasoningEffort` 是可选的思考档位。配置值优先；未配置时继承 `ui.reasoningEffort`，两者均未配置时使用 `off`。通用值为 `off`、`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra`，也可填写所选模型直接支持的自定义档位；其他值会报错。宿主按所选模型支持的档位对齐：`off` 或模型直接支持的值保持不变；其他通用值选择最接近的受支持通用档位，距离相同时选择较低档位；没有可匹配档位时使用 `off`。因此，配置的档位不一定是模型最终使用的档位。配置列表每行也返回 `reasoningEffort`；未配置时返回空字符串，表示继承桌面默认。
 
-已有配置可在应用运行时修改，无需退出应用：用户在“设置 → Agent → 插件会话模型”中选择模型和思考强度，或由 Agent 调用 `pluginSessions.setModel` 修改模型、供应商或思考档位。思考下拉框随所选模型列出实际支持的档位，并提供 `off`；未配置时显示“沿用桌面”。切换模型后保留配置档位，宿主在下一次输入时对齐实际使用值。先用 `settings.get` 读取 `pluginSessionProfiles`，用 `models.list` 查询可用的桌面模型别名：
+已有配置可在应用运行时修改，无需退出应用：用户在“设置 → 权限与工具 → 插件会话模型”中选择模型和思考强度，或由 Agent 调用 `pluginSessions.setModel` 修改模型、供应商或思考档位。思考下拉框随所选模型列出实际支持的档位，并提供 `off`；未配置时显示“沿用桌面”。切换模型后保留配置档位，宿主在下一次输入时对齐实际使用值。先用 `settings.get` 读取 `pluginSessionProfiles`，用 `models.list` 查询可用的桌面模型别名：
 
 ```json
 {"operation":"pluginSessions.setModel","arguments":{"plugin":"session-task-service","profile":"tasks","model":"test-model","provider":"Test provider","reasoningEffort":"high"}}

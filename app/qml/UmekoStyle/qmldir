@@ -4,4 +4,7 @@ CheckBox 2.15 CheckBox.qml
 RadioButton 2.15 RadioButton.qml
 singleton SurfaceStyle 2.15 SurfaceStyle.qml
 SelectionIndicator 2.15 SelectionIndicator.qml
+TextField 2.15 TextField.qml
+TextArea 2.15 TextArea.qml
+SpinBox 2.15 SpinBox.qml
 import QtQuick.Controls.Basic auto

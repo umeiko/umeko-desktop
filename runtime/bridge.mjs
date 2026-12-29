@@ -1,4 +1,4 @@
-import { desktopEventWriter } from "./desktop-output.mjs";
+import { boundedState, desktopEventWriter } from "./desktop-output.mjs";
 import { createMcpToolName, mcpNamespace } from "@earendil-works/pi-mcp";
 import { registerSessionResourceCleanup, uuidv7 } from "@earendil-works/pi-ai";
 import { excludedSessionTools, toolSelection, collectToolCatalog } from "./session-capabilities.mjs";
@@ -37,7 +37,8 @@ import { createSandboxPreparation, resolveOrdinaryBash, prepareSandboxSearch, re
   windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
 import { DATABASE_SERVER_NAME, LazyDatabaseMcpTransport } from "./database-mcp.mjs";
-import { isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
+import { clipText, toolPreview } from "./tool-spill.mjs";
+import { databaseTraceResult, desktopMcp, isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
@@ -56,7 +57,7 @@ import { briefingEnvironment, coworkTools, probeCoworkWeb } from "./cowork-tools
 import { installPiWebNetwork } from "./pi-web-network.mjs";
 import { createGenerationExtension } from "./generation.mjs";
 import { createMultimodalToolsExtension } from "./multimodal-tools.mjs";
-import { createSystemPromptController } from "./system-prompt.mjs";
+import { createSystemPromptController, desktopPromptExtension, restoredInstructions } from "./system-prompt.mjs";
 import { createCoordinatorSkills, manageCoordinator, activeCoordinatorState } from "./coordinator-skills.mjs";
 import { applyRecoveryBudget, recoverContext } from "./context-recovery.mjs";
 import { registerPolicy, policyFor, compactionExtension } from "./compaction-policy.mjs";
@@ -675,7 +676,7 @@ const backgroundJobs = createBackgroundJobsExtension({ canStart: () => !checkpoi
   onBackgroundChange(sessionId, job) {
     if (closing || runtime?.session.sessionManager.getSessionId() !== sessionId) return;
     const { id, command, cwd, status, startedAt, stopping, exitCode, signal, reason, error, sandboxFailure } = job;
-    const summary = { id, command: command.slice(0, 1000), cwd, status, startedAt };
+    const summary = { id, command: clipText(command, 1000), cwd, status, startedAt };
     if (status === "running") {
       if (!activeBackgroundJobs.has(id)) backgroundOwners.set(id, generationTaskContext.getStore());
       activeBackgroundJobs.set(id, { ...summary, stopping });
@@ -1131,7 +1132,7 @@ async function bindSession(session) {
           !Number.isSafeInteger(contentIndex) || contentIndex < 0) return;
       if (preparingToolCalls.size >= 32 && !preparingToolCalls.has(contentIndex)) return;
       const block = toolCall ?? partial?.content?.[contentIndex];
-      const id = typeof block?.id === "string" ? block.id.slice(0, 256) : "";
+      const id = typeof block?.id === "string" ? clipText(block.id, 256) : "";
       const name = typeof block?.name === "string" && /^[\w.:-]{1,128}$/.test(block.name) ? block.name : "";
       const previous = preparingToolCalls.get(contentIndex);
       if (previous?.id === id && previous?.name === name) return;
@@ -1248,7 +1249,7 @@ async function bindSession(session) {
     if ((event.type === "tool_execution_start" || event.type === "tool_execution_end") &&
         event.toolName === "mcp__umeko_database__ask") {
       const structured = event.type === "tool_execution_end"
-        ? (event.result?.structuredContent?.structuredContent ?? event.result?.structuredContent)
+        ? databaseTraceResult(event.result?.structuredContent)
         : undefined;
       emit({ type: "database_trace", sessionId: session.sessionManager.getSessionId(), phase: event.type === "tool_execution_start" ? "start" : "end",
         id: event.toolCallId, args: event.args, result: structured,
@@ -1260,8 +1261,9 @@ async function bindSession(session) {
       args: event.toolName === ANALYZE_IMAGE ? {...event.args,model:auxiliaryVision.label(),provider:auxiliaryVision.provider()} : event.args,
       result: event.type === "tool_execution_end"
         ? event.toolName === APPLY_PATCH && event.isError && hasRemoteWorkspace(config?.remoteWorkspace)
-          ? APPLY_PATCH_REMOTE_DISABLED : textOf(event.result?.content).slice(0,8192)
+          ? APPLY_PATCH_REMOTE_DISABLED : toolPreview(event.result?.content)
         : undefined,
+      mcp: event.type === "tool_execution_end" && isMcpTool(event.toolName) ? event.result?.details?.umekoMcp : undefined,
       media: event.type === "tool_execution_end" ? chatboxItems(event.toolName, {...event.result, isError: event.isError}) : undefined,
       video: event.toolName === "video_gen" ? event.partialResult?.details?.video : undefined,
       generationPending: event.type === "tool_execution_update" &&
@@ -1478,7 +1480,15 @@ function outputContinuationExtension(pi) {
     if (typeof block?.name === "string" && block.name) entry.name = block.name;
     if (typeof delta === "string" && delta) {
       entry.rawBytes += Buffer.byteLength(delta, "utf8");
-      if (entry.rawPrefix.length < 4096) entry.rawPrefix += delta.slice(0, 4096 - entry.rawPrefix.length);
+      // Keep a contiguous parser prefix. Once clipped, never fill the gap
+      // with later deltas or turn a partial path into a complete one.
+      if (!entry.prefixFull) {
+        entry.rawPrefix += delta;
+        if (entry.rawPrefix.length > 4096) {
+          entry.rawPrefix = clipText(entry.rawPrefix, 4096);
+          entry.prefixFull = true;
+        }
+      }
     }
     if (!entry.path && entry.name) entry.path = extractWritePath(entry.name, block?.arguments, entry.rawPrefix);
     streamedWrites.set(contentIndex, entry);
@@ -1604,6 +1614,7 @@ async function restoreSubagentSession(child, context, customTools) {
     ...(remoteProject && !isolatedPlugin && !scoped ? remoteProject.loaderOptions({ globalContextFile: localGlobalContextFile(config.agentDir), base: childSkills }) : {}),
     extensionFactories: [
       compactionExtension,
+      desktopPromptExtension(process.platform === "win32" && !remoteProject ? getPowerShellConfig : undefined),
       ...(scoped?.extensionFactories || []),
       ...(restoredMcpTools.length ? [{
         name: "child-mcp", hidden: true, replaceable: false, factory: childMcpFactory(config, restoredMcpTools),
@@ -1636,8 +1647,10 @@ async function restoreSubagentSession(child, context, customTools) {
         }),
       }] : []),
     ],
-    systemPrompt:storedPrompt || `You are the ${child.type} subagent embedded in Umeko Desktop. Continue the task in this existing conversation. ${readonly ? "Inspect and report only; do not modify files." : ""}`,
-    appendSystemPrompt:!scoped && storedPrompt?.includes(SUBAGENT_COMPLETION_HINT) ? [] : [SUBAGENT_COMPLETION_HINT],
+    systemPromptOverride: () => undefined,
+    appendSystemPrompt: restoredInstructions(scoped ? scoped.systemPromptOverride() : storedPrompt,
+      `You are the ${child.type} subagent embedded in Umeko Desktop. Continue the task in this existing conversation. ${readonly ? "Inspect and report only. Do not modify files." : ""}`,
+      SUBAGENT_COMPLETION_HINT),
     extensionsOverride:base=>({...base,extensions:base.extensions.filter(extension=>!String(extension.path || "").includes("pi-subagents"))})});
   await loader.reload();
   const canDeliver = !profile && runtime.session.getActiveToolNames().includes(CHATBOX_TOOL);
@@ -1668,6 +1681,12 @@ const isolatedLoaderOptions = {
   // Pi discovers SYSTEM.md before applying the override. Skip discovery as well.
   systemPrompt: "", systemPromptOverride: () => undefined,
 };
+
+function sessionWidgetPrompts(input) {
+  const sources = input.widgetPrompts || [];
+  if (!input.pluginSessionPolicy || input.pluginSessionPolicy.allowedTools.includes(UMEKO_TOOL)) return sources;
+  return sources.filter(source => !/\b(?:umeko_desktop|widgets\.(?:call|docs|list|result))\b/.test(source?.text));
+}
 
 function isolatePluginContext(input) {
   delete input.remoteWorkspace;
@@ -1834,15 +1853,15 @@ async function init(input, testExtensions = []) {
       "Known other members (names are display labels, use their IDs): " + JSON.stringify(input.sessionGroup),
     ].join(" ") : "";
     const sidePrompt = sideWorker ? SIDE_IDENTITY : "";
-    const allowShellPrompt = !isolatedPlugin || input.pluginSessionPolicy.allowedTools.some(name => ["bash", "powershell"].includes(name));
-    const shellPrompt = allowShellPrompt && process.platform === "win32" ? [
+    const allowShellPrompt = !input.pluginSessionPolicy || input.pluginSessionPolicy.allowedTools.some(name => ["bash", "powershell"].includes(name));
+    const shellPrompt = allowShellPrompt && !isRemoteWorkspace && process.platform === "win32" ? [
       "The local operating system is Windows.",
       settings.getShellPath() ? "The bash tool uses the shell selected in settings." : "The bash tool needs Git Bash or a compatible bash.exe.",
       shellHints("bash"), shellHints("powershell"),
     ].join(" ") : "";
     const promptController = await createSystemPromptController({ cwd, agentDir,
       stateDir: input.systemPromptStateDir || join(input.agentDir, "umeko-system-prompts"),
-      enabled: config.systemPromptEnabled === true, widgetPrompts: config.widgetPrompts || [],
+      enabled: config.systemPromptEnabled === true, widgetPrompts: sessionWidgetPrompts(config),
       appendSources: [
         { id: "desktop-pi", name: "Pi 操作说明", text: piPrompt },
         { id: "desktop-control", name: "桌面能力说明", text: controlPrompt },
@@ -1880,6 +1899,7 @@ async function init(input, testExtensions = []) {
           hasRemoteWorkspace(input.remoteWorkspace) ? APPLY_PATCH_REMOTE_DISABLED : "", input.agent?.instructions || ""],
         extensionFactories: [
           compactionExtension,
+          desktopPromptExtension(process.platform === "win32" && !isRemoteWorkspace ? getPowerShellConfig : undefined),
           ...(archive ? [createArchiveExtension(archive, Type)] : []),
           ...testExtensions,
           ...(sideWorker ? [{name: "side-chat", hidden: true, replaceable: false, factory: pi => pi.registerTool({
@@ -2256,7 +2276,7 @@ async function sessionMetadata(directory) {
 async function forkSession(entryId, options) {
   writeEvent.flush?.();
   const manager = runtime.session.sessionManager;
-  const sourceTitle = manager.getSessionName() || textOf(runtime.session.messages.find(m => m.role === "user")?.content).slice(0, 28) || "新会话";
+  const sourceTitle = manager.getSessionName() || clipText(textOf(runtime.session.messages.find(m => m.role === "user")?.content), 28) || "新会话";
   const title = sourceTitle.replace(/^(?:\(Fork\d+\)\s*)+/i, "");
   const sessions = await sessionMetadata(config.sessionDir);
   let number = 1;
@@ -2308,7 +2328,14 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
     return [first];
   });
   const characters = candidates.reduce((sum, e) => sum + (typeof e.message?.content === "string" ? e.message.content.length : (Array.isArray(e.message?.content) ? e.message.content : []).reduce((n, block) => n + (block.text || block.thinking || "").length, 0)) + (e.message?.output?.length || 0), 0);
-  const paged = candidates.length > 256 || characters > 1024 * 1024;
+  let historySize = characters;
+  if (candidates.length <= 256) {
+    for (const result of results.values()) {
+      if (historySize > 1024 * 1024) break;
+      if (result.details?.umekoMcp) historySize += Buffer.byteLength(JSON.stringify(result.details.umekoMcp));
+    }
+  }
+  const paged = candidates.length > 256 || historySize > 1024 * 1024;
   const selected = config.globalCoordinator ? candidates.slice(-64) : paged ? candidates.slice(-128) : candidates;
   const messages = projectSubagents(branch, selected.map(e => {
     if (e.customType === "umeko-batch") return {role:"assistant", text:e.data.text, entryId:e.id};
@@ -2333,7 +2360,7 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
           arguments: args,
           path: resolvedPath,
           state: "error",
-          result: String(e.data.result || "").slice(0, 8192),
+          result: toolPreview(e.data.result),
         }],
       };
     }
@@ -2344,7 +2371,7 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
       return { role: "assistant", text: "", entryId: e.id, timestamp: message.timestamp || e.timestamp, tools: [{
         id: e.id, name: "bash", arguments: { command: message.command }, path: "",
         state: message.cancelled ? "interrupted" : message.exitCode === 0 ? "done" : "error",
-        result: message.output.slice(0, 8192),
+        result: toolPreview(message.output),
       }] };
     }
     const row = {role: message.role, text: textOf(message.content) || (message.stopReason === "aborted" ? "" : message.errorMessage || ""), error: message.stopReason !== "aborted" && !!message.errorMessage, entryId:e.id, timestamp:message.timestamp || e.timestamp};
@@ -2359,7 +2386,8 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
       const args = call.name === ANALYZE_IMAGE && details?.model ? {...call.arguments, model:details.modelName || details.model, provider:details.providerName || details.providerId} : call.arguments || {};
       let path = args.path || args.file_path || args.filePath || "";
       path = path && typeof path === "string" && !path.includes("://") ? canonicalPath(resolve(manager.getCwd(), path.replace(/^~(?=[/\\]|$)/,homedir()))) : "";
-      const row = {id:call.id, name:call.name, arguments:args, path, state:result ? result.isError ? "error" : "done" : "interrupted", result:result ? textOf(result.content).slice(0,8192) : ""};
+      const row = {id:call.id, name:call.name, arguments:args, path, state:result ? result.isError ? "error" : "done" : "interrupted", result:result ? toolPreview(result.content) : ""};
+      if (isMcpTool(call.name) && details?.umekoMcp) row.mcp = desktopMcp(details.umekoMcp);
       if (call.name === APPLY_PATCH && !result?.isError && Array.isArray(details?.patchFiles))
         row.patchFiles = details.patchFiles.map(file => file.path);
       const media = chatboxItems(call.name, result);
@@ -2372,7 +2400,7 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
   const file = manager.getSessionFile();
   const hasFile = Boolean(file && existsSync(file));
   const firstUserCandidate = candidates.find(e => e.type === "message" && e.message?.role === "user");
-  const fallbackTitle = (firstUserCandidate ? textOf(firstUserCandidate.message.content) : messages.find(m => m.role === "user")?.text || "").slice(0, 28);
+  const fallbackTitle = clipText(firstUserCandidate ? textOf(firstUserCandidate.message.content) : messages.find(m => m.role === "user")?.text || "", 28);
   const sessionSummary = {
     id: manager.getSessionId(),
     file: hasFile ? file : undefined,
@@ -2396,15 +2424,15 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
       }];
     }
   }
-  emit({ type: "state", session: sessionSummary,
+  emit(boundedState({ type: "state", session: sessionSummary,
     sessions: sessionsPayload,
-    messages: config.globalCoordinator ? messages.map(row=>({...row,text:row.text?.slice(0,row.scheduledWake ? 8000 : 6000),thinking:row.thinking?.slice(0,6000),tools:row.tools?.slice(0,8)})) : messages,
+    messages: config.globalCoordinator ? messages.map(row=>({...row,text:row.text && clipText(row.text, row.scheduledWake ? 8000 : 6000),thinking:row.thinking && clipText(row.thinking, 6000),tools:row.tools?.slice(0,8)})) : messages,
     resources: await capabilities({ refreshMcp }),
     contextUsage: contextUsage(session),
     leafId: manager.getLeafId(),
-    tree: paged || config.globalCoordinator ? [] : branch.filter(e => e.type === "message").map(e => ({ id: e.id, role: e.message.role, text: textOf(e.message.content).slice(0, 80) })),
+    tree: paged || config.globalCoordinator ? [] : branch.filter(e => e.type === "message").map(e => ({ id: e.id, role: e.message.role, text: clipText(textOf(e.message.content), 80) })),
     ...(paged ? {indexedHistory:{leafId:manager.getLeafId(), totalMessages:candidates.length}} : {}),
-  });
+  }, candidates.length));
 }
 
 async function refreshMcpStatus(session) {
@@ -2452,7 +2480,7 @@ async function capabilities({ refreshMcp = true } = {}) {
     tools: active,
     remoteWorkspaceEnabled: config.remoteWorkspaceEnabled === true,
     contextFiles: session.resourceLoader.getAgentsFiles().agentsFiles.map(file => file.path),
-    toolCatalog: [...new Map([...Object.values(createAllToolDefinitions(session.cwd)).map(tool=>({name:tool.name,description:tool.description,parameters:tool.parameters,source:"builtin:"+tool.name,owner:"native",exposure:"direct"})),...catalog].map(tool=>[tool.name,tool])).values()].map(({name,description,source,owner,exposure,shortName})=>({name,description:String(description || "").slice(0,1024),source,owner,exposure,shortName})),
+    toolCatalog: [...new Map([...Object.values(createAllToolDefinitions(session.cwd)).map(tool=>({name:tool.name,description:tool.description,parameters:tool.parameters,source:"builtin:"+tool.name,owner:"native",exposure:"direct"})),...catalog].map(tool=>[tool.name,tool])).values()].map(({name,description,source,owner,exposure,shortName})=>({name,description:clipText(String(description || ""), 1024),source,owner,exposure,shortName})),
     allTools: toolInventory(session, createAllToolDefinitions(session.sessionManager.getCwd()), [...blockedToolNames(config.blockedTools),...excludedSessionTools(config.piCapabilities),...desktopBlockedTools(),
       ...(browserBlocked() ? [BROWSER_USE] : [])]),
     skills: session.resourceLoader.getSkills().skills.map(s => ({ name: s.name, path: s.filePath, description: s.description, sourceInfo: s.sourceInfo })),
@@ -3196,7 +3224,7 @@ async function executeInContext(input, replay) {
     if (typeof input.systemPromptEnabled === "boolean") config.systemPromptEnabled = input.systemPromptEnabled;
     if (Array.isArray(input.widgetPrompts)) config.widgetPrompts = input.widgetPrompts;
     const promptController = promptControllers.get(runtime.session);
-    if (config.widgetPrompts) promptController?.setWidgetPrompts(config.widgetPrompts);
+    if (config.widgetPrompts) promptController?.setWidgetPrompts(sessionWidgetPrompts(config));
     promptController?.setEnabled(config.systemPromptEnabled === true);
     if (input.type !== "prompt") await selectModel(input.model, run.abortController.signal);
     if (run.cancelled || closing) return;
@@ -3209,7 +3237,7 @@ async function executeInContext(input, replay) {
       if (run.imTurn || run.imExternal) exposeNativeTools(runtime.session);
       const manager = runtime.session.sessionManager;
       applyPendingRename();
-      if (!manager.getSessionName()) runtime.session.setSessionName(input.fallbackTitle || input.text.replace(/\s+/g, " ").slice(0, 28).trim());
+      if (!manager.getSessionName()) runtime.session.setSessionName(input.fallbackTitle || clipText(input.text.replace(/\s+/g, " "), 28).trim());
       const allowTitle = Boolean(input.titleKey && !manuallyRenamedSessions.has(manager.getSessionId()));
       emit({ type: "session", session: sessionInfo(), titleFile: allowTitle ? manager.getSessionFile() : false });
       await promptWithInterrupts(input);
@@ -3444,7 +3472,7 @@ async function selfTest() {
       action = [ARCHIVE_GREP, {query: needle, scope: "tool_outputs"}];
     }
     if ([4,5,7].includes(calls) && (!last.includes(needle) || body.messages.at(-1).role !== "tool"))
-      failure ??= "Archive recall failed at request " + calls + " " + last.slice(0, 200);
+      failure ??= "Archive recall failed at request " + calls + " " + clipText(last, 200);
     if (calls === 4 || calls === 6) action = [ARCHIVE_EXPAND, {spillId, query: needle}];
     const message = action && !failure ? {role: "assistant", content: null, tool_calls: [{
       id: "native-" + calls, type: "function", function: {name: action[0], arguments: JSON.stringify(action[1])}
@@ -3538,7 +3566,7 @@ async function probeMcpImport(input, entries, installing = false, signal) {
       const state = timedOut ? "timeout" : connection.state;
       const reason = connection.stderrTail || connection.error || "";
       const result = { name: server.name, state, count: connection.tools.length, stdio: !server.config.url,
-        detail: redactMcpDiagnostic(reason, entries).split(/\r?\n/).slice(-4).join("\n").slice(-800) };
+        detail: clipText(redactMcpDiagnostic(reason, entries).split(/\r?\n/).slice(-4).join("\n"), 800, true) };
       if (input.progress) emit({ progress: [result] });
       return result;
     },
@@ -3636,7 +3664,7 @@ if (sideWorker) {
         const tools = rawTools.filter(tool => getMcpToolExposure(server.config, tool.name) !== "hidden").map(tool => ({
           name: createMcpToolName(server.name, tool.name, name => counts.get(name) > 1),
           label: tool.name, owner: "cowork:mcp:" + server.displayName,
-          description: (tool.description || "").slice(0, 500),
+          description: clipText(tool.description || "", 500),
         }));
         return { name: server.displayName, state: connection.state, tools };
       },
@@ -3671,7 +3699,7 @@ else if (process.argv.includes("--session-action")) {
       await copySessionArchive(file, manager, { output: input.outputFile });
     } else throw new Error("未知会话操作");
     const text = manager.getBranch().find(e => e.type === "message" && e.message.role === "user");
-    emit({ ok: true, session: { id: manager.getSessionId(), file: manager.getSessionFile(), title: manager.getSessionName() || textOf(text?.message.content).slice(0, 28) || "新会话", workspace: manager.getCwd() } });
+    emit({ ok: true, session: { id: manager.getSessionId(), file: manager.getSessionFile(), title: manager.getSessionName() || clipText(textOf(text?.message.content), 28) || "新会话", workspace: manager.getCwd() } });
   } catch (error) { emit({ ok: false, error: error.message }); process.exitCode = 1; }
 }
 else if (process.argv.includes("--list-sessions")) {

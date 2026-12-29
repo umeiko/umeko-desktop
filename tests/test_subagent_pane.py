@@ -322,6 +322,13 @@ class SubagentPaneTests(unittest.TestCase):
         self.hub._refresh_presentation_state()
         self.assertEqual(changes, [False, True, False])
 
+    def test_live_child_mcp_tool_keeps_only_desktop_metadata(self):
+        self.hub.owner = self.host._view
+        self.hub._event({'type': 'tool', 'id': 'c', 'name': 'mcp__test__read', 'state': 'done',
+                         'mcp': {'_meta': {'ui': {'token': 'hidden'}}, 'structuredContent': ['x\ud800', 10**20]}})
+        tool = self.hub.messages[-1]['tools'][0]
+        self.assertEqual(tool['mcp'], {'structuredContent': ['x�', str(10**20)]})
+
     def test_live_child_failure_keeps_request_details_with_partial_or_empty_output(self):
         failure = 'Provider failed [Umeko:12345678-1234-1234-1234-123456789abc]'
         for text in ('partial child response', ''):

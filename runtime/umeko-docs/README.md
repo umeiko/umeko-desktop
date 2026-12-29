@@ -23,6 +23,9 @@ Umeko Desktop 的临时文件存放在当前项目的 `./.umeko` 目录下。聊
 - [报错排查、SSL 断连与上下文恢复 sessions.recover](sessions.md)（`help` 的 `troubleshooting` 主题）
 - [项目、跨会话提问、执行状态、最终回复、归档与分支](sessions.md)（`help` 的 `sessions` 主题）
 - [Umeko CLI 与 ACP：打包版 PATH 配置、终端续聊和编辑器接入](cli-acp.md)
+- [数据库](database.md) · `help(topic="database")` · 用表格和参考文档问答，管理共享资料、业务规则与查询记录。已启用时可直接使用 `widget_database`。
+- [本地能力包的安装、离线导入、停用和目录迁移](local-capabilities.md)
+- [QuoteMem 长期记忆、向量检索与更新](local-capabilities.md)
 - [在远程环境运行命令与传输文件](remote-environments.md)
 - [Pi 扩展、Skills 与 MCP](extensions.md)
 - [API 代理、访问密钥和更新](server-updates.md)
@@ -53,5 +56,3 @@ Umeko Desktop 的临时文件存放在当前项目的 `./.umeko` 目录下。聊
 ## Windows 上运行 Python 项目命令
 
 优先使用项目已有虚拟环境的 Python 路径；项目没有指定解释器且已安装 Windows Python Launcher 时，可用 `py -3`，例如 `py -3 -m unittest discover -s tests -v`。裸 `python` 可能命中 Microsoft Store 的应用执行别名并提示 “Python was not found”，此时改用 `py -3` 或虚拟环境路径即可。可用 `py -3 -c "import sys; print(sys.executable)"` 查看启动器实际选择的解释器。项目命令使用项目自己的 Python 环境，与 Umeko 自带的 Python 运行时分开。
-
-[数据库](database.md) · `help(topic="database")` · 用表格和参考文档问答，管理共享资料、业务规则与查询记录。已启用时可直接使用 `widget_database`。

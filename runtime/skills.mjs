@@ -367,8 +367,12 @@ export async function sessionSkillOptions(Pi, input, nativeSettings, resolvePack
     noSkills: true,
     skillsOverride: result => withDatabaseSkill({ ...result, skills: [] }),
   };
+  // This starter augments one ordinary session without writing to the user's global Pi paths.
+  const officeSkills = input.officeWorkbench === true
+    ? [join(dirname(fileURLToPath(import.meta.url)), "skills", "work-ppt", "SKILL.md")] : [];
   const overrides = input.sessionSkills;
   if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) return {
+    ...(officeSkills.length ? { additionalSkillPaths: officeSkills } : {}),
     skillsOverride: withDatabaseSkill,
   };
   const rows = Object.values(overrides).includes(true)
@@ -378,7 +382,7 @@ export async function sessionSkillOptions(Pi, input, nativeSettings, resolvePack
   // Explicit additions make default-disabled skills visible to Pi's own parser.
   // The callback also runs for resources added later by native extension hooks.
   return {
-    additionalSkillPaths: selected.map(row => row.path),
+    additionalSkillPaths: [...new Set([...selected.map(row => row.path), ...officeSkills])],
     skillsOverride: result => {
       const diagnostics = [...result.diagnostics];
       const candidates = result.skills.map(skill => ({ path: skill.filePath, name: skill.name, enabled: true, skill }));

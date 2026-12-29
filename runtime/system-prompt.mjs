@@ -1,4 +1,5 @@
 /** Source controls for Pi 1.3's real prompt, without changing Pi or running preview hooks. */
+import { clipText } from './tool-spill.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
@@ -8,6 +9,47 @@ import { getCurrentSystemMessage, getCurrentSystemPrompt } from '@earendil-works
 // The installed, pinned Pi implementation is the renderer, including its whitespace rules.
 const { buildSystemPrompt, buildSystemPromptSections, normalizeBuildSystemPromptOptions } =
   await import(new URL('./core/system-prompt.js', import.meta.resolve('@earendil-works/pi-coding-agent')));
+
+// Let Pi assemble rules from the tools declared for this particular turn.
+export function desktopPromptExtension(powerShellConfig) {
+  return { name: 'desktop-file-tools', hidden: true, replaceable: false, factory: pi => {
+    pi.on('before_agent_start', ({ systemPromptOptions: options }) => {
+      const active = name => options.selectedTools.includes(name) && !options.hiddenTools.includes(name);
+      const rule = (name, text) => {
+        if (active(name)) options.toolGuidelines[name] = [...(options.toolGuidelines[name] || []), text];
+      };
+      if (active('bash')) options.toolSnippets.bash = 'Run shell commands and Unix pipelines.';
+      rule('read', 'Prefer read over cat, sed, Get-Content or type for reading files.');
+      const editors = ['edit', 'apply_patch'].filter(active);
+      if (editors.length) rule(editors[0], 'Prefer ' + editors.join(' or ') +
+        ' for local edits over Set-Content, Out-File, > redirection, sed -i or script rewrites.');
+      rule('grep', 'Prefer grep for searching file contents.');
+      rule('find', 'Prefer find for locating files by name.');
+      rule('ls', 'Prefer ls for listing directories.');
+      const environment = ['Current date: ' + new Date().toLocaleDateString('sv-SE')];
+      if (powerShellConfig && active('powershell')) {
+        try {
+          const shell = powerShellConfig().shell;
+          environment.push(/(?:^|[\\/])pwsh\.exe$/i.test(shell) ? 'PowerShell 7 (pwsh.exe)' : 'Windows PowerShell 5.1');
+        } catch { /* No local PowerShell executable was resolved. */ }
+      }
+      options.sections.environment = [options.sections.environment, ...environment].filter(Boolean).join('\n');
+    });
+  } };
+}
+
+// Legacy contexts saved a rendered prompt. Keep the role and addendum, never
+// replay stale tool declarations, project files, skills or the previous cwd.
+export function restoredInstructions(prompt, fallback, completion) {
+  const text = prompt || '';
+  const role = text.split(/\n<(?:tools|rules|docs|addendum|project_context|skills|cwd)>\n/, 1)[0].trim();
+  const extra = text.match(/\n<addendum>\n([\s\S]*?)\n<\/addendum>/)?.[1];
+  const preamble = buildSystemPromptSections({ cwd: '.' }).preamble;
+  const parts = [role === preamble ? '' : role, extra].filter(Boolean);
+  if (!parts.length) parts.push(fallback);
+  if (!parts.some(part => part.includes(completion))) parts.push(completion);
+  return parts;
+}
 
 function canonical(path) {
   let result = resolve(path);
@@ -51,7 +93,7 @@ function normalizeWidgetPrompts(sources) {
       throw new Error('Invalid Widget prompt source');
     }
     seen.add(source.id);
-    return source.text.trim() ? [{ id: source.id, name: String(source.name || source.id).slice(0, 8000), text: source.text }] : [];
+    return source.text.trim() ? [{ id: source.id, name: clipText(String(source.name || source.id), 8000), text: source.text }] : [];
   });
 }
 

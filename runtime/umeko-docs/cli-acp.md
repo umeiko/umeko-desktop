@@ -4,7 +4,7 @@ Umeko CLI 可在终端里与 Pi 聊天、继续桌面会话和管理供应商。
 
 ## 打包版 CLI 与 PATH
 
-使用带 CLI 启动器的桌面包时，可在「设置 → Agent → Umeko Desktop」点击「配置 CLI 到 PATH」。Windows 写入当前用户的 PATH；macOS 和 Linux 为当前登录 Shell 写入用户配置，支持 zsh、bash 和 fish。关闭并重新打开终端，再运行下表中的命令。移动桌面包后，请在新位置打开 Umeko 并重新配置 PATH。
+使用带 CLI 启动器的桌面包时，可在「设置 → 本地能力与环境 → 命令行与 ACP」点击「配置 CLI 到 PATH」。Windows 写入当前用户的 PATH；macOS 和 Linux 为当前登录 Shell 写入用户配置，支持 zsh、bash 和 fish。关闭并重新打开终端，再运行下表中的命令。移动桌面包后，请在新位置打开 Umeko 并重新配置 PATH。
 
 | 系统 | 打包版 CLI | 配置 PATH 后验证 |
 | --- | --- | --- |

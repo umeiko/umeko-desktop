@@ -68,6 +68,7 @@ class KernelUpdateTests(unittest.TestCase):
             (package / "package.json").write_text(json.dumps({"version": version}))
         for relative in (
             f"{TOOLS}/bash.js", f"{TOOLS}/powershell.js", f"{PACKAGE}/dist/extensions/mcp/index.js",
+            "@earendil-works/pi-mcp/dist/output-limit.js",
             "@earendil-works/pi-ai/dist/providers/all.js", "@earendil-works/pi-ai/dist/models.generated.js",
             "@earendil-works/pi-ai/dist/utils/retry.js", "@gotgenes/pi-subagents/src/lifecycle/subagent.ts",
             "@gotgenes/pi-subagents/src/session/builtin-extensions.ts",
@@ -104,6 +105,8 @@ class KernelUpdateTests(unittest.TestCase):
                     self.assertEqual((release / name).read_bytes(), name.encode())
                     self.assertEqual((release / name).stat().st_mode, (self.factory / name).stat().st_mode)
                 modules = release / "node_modules"
+                self.assertIn("Intl.Segmenter",
+                              (modules / "@earendil-works/pi-mcp/dist/output-limit.js").read_text(encoding="utf-8"))
                 bash = (modules / TOOLS / "bash.js").read_text(encoding="utf-8")
                 self.assertLess(bash.index("umeko:bash-job"), bash.index("GBK output requires"))
                 self.assertLess(bash.index("GBK output requires"), bash.index(self.transport))

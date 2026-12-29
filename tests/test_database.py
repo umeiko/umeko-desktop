@@ -35,6 +35,25 @@ class DatabaseManagerTests(unittest.TestCase):
         backend._write_pi = Mock()
         return backend
 
+    def test_late_work_and_repeat_close_after_daemon_shutdown(self):
+        with tempfile.TemporaryDirectory() as td:
+            manager = DatabaseManager(self.make_backend(td))
+            manager.close()
+            work, done = Mock(), Mock()
+            manager._submit(work, done)
+            manager.close()
+            work.assert_not_called()
+            done.assert_not_called()
+
+    def test_non_object_database_response_is_not_a_success(self):
+        with tempfile.TemporaryDirectory() as td:
+            backend = self.make_backend(td)
+            manager = DatabaseManager(backend)
+            self.addCleanup(manager.close)
+            manager._refresh = Mock()
+            manager._capture(backend._view, {'id': 'call', 'phase': 'end', 'result': ['bad']})
+            self.assertFalse(manager.firstQuerySucceeded)
+
     def test_analysis_default_is_session_scoped_and_respects_disabled_states(self):
         with tempfile.TemporaryDirectory() as td:
             b = self.make_backend(td)

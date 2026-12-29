@@ -279,3 +279,71 @@ test('MCP child resource tools only reach allowlisted servers', async t => {
   const read = tools.find(definition => definition.name === 'read_mcp_resource');
   await assert.rejects(read.execute('read-other', { server: 'other', uri: 'fixture://one' }), /MCP server "other" has no resources/);
 });
+
+test('limitModelText keeps whole graphemes at both MCP preview cuts', async () => {
+  const { withDesktopMcpResult } = await import('../runtime/mcp-connection-pool.mjs');
+  const tool = withDesktopMcpResult({ name: 'mcp__sample__read', execute: text => ({
+    content: [{ type: 'text', text }],
+  }) });
+  const marker = '\n… [truncated] …\n';
+  for (const cluster of ['👩‍💻', '👍🏽', '🇯🇵', '👨‍👩‍👧‍👦', '漢\u{E0100}', 'e\u0301']) {
+    for (let cut = 1; cut < cluster.length; cut++) {
+      const head = '前'.repeat(4096 - cut);
+      const tail = '後'.repeat(4096 - marker.length - (cluster.length - cut));
+      const result = await tool.execute(head + cluster + 'x'.repeat(1000) + cluster + tail);
+      const preview = result.content[0].text;
+      assert.ok(preview.isWellFormed() && preview.length <= 8192);
+      assert.equal(preview, head + marker + tail);
+      assert.equal(result.details.truncated, true);
+    }
+  }
+});
+
+test('desktop structured content preserves bounded JSON values and makes unsafe integers strings', async () => {
+  const { withDesktopMcpResult } = await import('../runtime/mcp-connection-pool.mjs');
+  const tool = withDesktopMcpResult({ name: 'mcp__sample__list', execute: value => ({
+    content: [], structuredContent: { structuredContent: value },
+  }) });
+  for (const value of [[1, false], 'text', '', 0, 42, false, true, null]) {
+    assert.deepEqual((await tool.execute(value)).details?.umekoMcp, { structuredContent: value });
+  }
+  assert.deepEqual((await tool.execute([1e20, 'x\ud800'])).details.umekoMcp.structuredContent,
+    ['100000000000000000000', 'x�']);
+  assert.equal((await tool.execute('x'.repeat(65537))).details?.umekoMcp, undefined);
+});
+
+test('concurrent calls preserve bounded desktop data outside Pi model and script content', async t => {
+  const { withDesktopMcpResult, databaseTraceResult } = await import('../runtime/mcp-connection-pool.mjs');
+  const gate = Promise.withResolvers();
+  const pool = new McpConnectionPool();
+  const entry = { name: 'sample', config: { command: process.execPath } };
+  const lease = pool.acquire({ entry, cwd: workspace }, () => ({
+    async callTool(name, { id, ui, payload }) {
+      if (id === 1) await gate.promise;
+      else gate.resolve();
+      return { content: [{ type: 'text', text: 'ok' }], _meta: { ui, private: 'client-only' },
+        structuredContent: { id, payload } };
+    },
+    async close() {},
+  }));
+  t.after(() => lease.close());
+  const tool = withDesktopMcpResult(createMcpToolDefinition({ server: entry.name, name: 'mcp__sample__list',
+    tool: { name: 'list', inputSchema: { type: 'object' } }, getClient: async () => lease }));
+  const run = (id, ui, payload) => tool.execute(String(id), { id, ui, payload });
+  const ui = { resourceUri: 'ui://sample/list', visibility: ['model', 'app'], prefersBorder: false };
+  const csp = { connectDomains: ['https://example.com', 'wss://*.example.org'] };
+  const [one, two] = await Promise.all([run(1, { ...ui, token: 'client-only', csp: { ...csp, secret: 'client-only',
+    resourceDomains: ['https://example.com/?token=client-only'], frameDomains: [42] } }, 'abc'),
+    run(2, { resourceUri: 'ui://sample/card', auth: 'client-only' }, '中'.repeat(30000))]);
+  assert.deepEqual(one.details.umekoMcp, { _meta: { ui: { ...ui, csp } }, structuredContent: { id: 1, payload: 'abc' } });
+  assert.deepEqual(two.details.umekoMcp, { _meta: { ui: { resourceUri: 'ui://sample/card' } } });
+  assert.equal(two.structuredContent.structuredContent.payload.length, 30000);
+  assert.equal(one.structuredContent._meta, undefined);
+  assert.doesNotMatch(JSON.stringify(one), /client-only/);
+  assert.deepEqual(one.content, [{ type: 'text', text: 'ok' }]);
+  const deep = Array.from({ length: 30 }).reduce(obj => ({ obj }), {});
+  const invalid = await run(3, { large: 'x'.repeat(8193) }, deep);
+  assert.equal(invalid.details.umekoMcp, undefined);
+  assert.equal(databaseTraceResult({ content: [], structuredContent: deep }).status, 'failed');
+  assert.equal(databaseTraceResult({ content: [], structuredContent: { sql: 'a'.repeat(20000) } }).sql.length, 20000);
+});

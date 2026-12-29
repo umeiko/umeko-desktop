@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.update(QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software', PI_OFFLINE='1')
 
-from PySide6.QtCore import QCoreApplication, QEvent, Qt, QUrl
+from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPointF, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtTest import QTest
 
 from app.cowork_share_mcp import prefix
@@ -31,7 +32,8 @@ class Model:
     def complete(self, model, messages, tools, max_tokens):
         if not tools:
             return Completion('测试工作台')
-        if not any(marker in str(messages[0]) for marker in ('workbench-builder', 'WORKBENCH_READING_TEST')):
+        if (not any(marker in str(messages[-1]) for marker in ('边做边教我用 Umeko', '多智能体协同')) and
+                not any(marker in str(messages[0]) for marker in ('workbench-builder', 'WORKBENCH_READING_TEST'))):
             return Completion('OK')
         names = {tool.get('function', tool)['name'] for tool in tools}
         last = messages[-1]
@@ -117,7 +119,31 @@ def test():
         def done(before):
             wait(lambda: len(model.turns) > before and not b._view.busy and b._view.file, 'Pi completion')
             assert not b._view.cowork
-            assert b.store.data['sessionMeta'][b._view.id]['workbench'] == b._view.workbench['version']
+            meta = b.store.data['sessionMeta'].get(b._view.id, {})
+            if b._view.workbench:
+                assert meta['workbench'] == b._view.workbench['version']
+            else:
+                assert 'workbench' not in meta and 'workbenchWidgets' not in meta
+
+        def plain_task(button, expected, *, office=False):
+            before = len(model.turns)
+            click(button)
+            done(before)
+            view = b._view
+            path = Path(view.workspace)
+            assert path.parent == builder_dir.parent and path.is_dir()
+            assert not view.workbench and not view.cowork
+            saved = next(s for s in b._sessions if s['id'] == view.id)
+            restored = b._saved_pi_record(saved, read_transcript=False)
+            assert not restored.workbench
+            assert restored.workbench_starter == ('office' if office else '')
+            system, names, message = model.turns[before]
+            assert ('work-ppt' in system) == office, (button, system[-650:])
+            assert 'WORKBENCH_READING_TEST' not in system and 'workbench-builder' not in system
+            assert 'bash' in names and 'read' in names, names
+            assert expected in message and '拖进聊天窗口' in message and '示例' in message, message
+            assert len(model.turns) == before + 1
+            return view
 
         try:
             QTest.qWait(500)
@@ -132,28 +158,48 @@ def test():
             click('openWorkbenchButton')
             assert icon.property('selected')
             screenshot('home')
+            assert not find('quickTask_office_weekly')
+            click('workbenchFoldAll')
+            assert find('quickTask_office_weekly') and find('quickTask_builder_team')
+            click('workbenchFoldAll')
+            click('fold_office')
+            assert 'card:office' in b.workbenches.expanded and find('quickTask_office_weekly')
+            click('fold_office')
+            assert not find('quickTask_office_weekly')
+            click('fold_office')
+            click('customize_office')
+            find('cardTitle').setProperty('text', '我的办公')
+            click('cardStyle_builder')
+            click('saveCard')
+            wait(lambda: b.workbenches.starters[1]['name'] == '我的办公', 'card change')
+            assert b.workbenches.starters[1]['style'] == 'builder'
+            click('customize_office')
+            click('resetWorkbenchCard')
+            click('resetWorkbenchCard')
+            wait(lambda: b.workbenches.starters[1]['name'] == '办公工作台', 'reset card')
             click('workbenchCard_builder')
             wait(lambda: find('build_workbench'), 'studio')
             screenshot('builder')
-            click('workbenchWidgets')
-            click('workbenchToggle_git-viewer')
-            click('workbenchPanel_file-tree')
-            screenshot('widgets')
-            QTest.keyClick(window, Qt.Key_Escape)
-            QTest.qWait(150)
+            click('newWorkbenchCard')
+            find('cardTitle').setProperty('text', '简报')
+            find('cardTaskName').setProperty('text', '整理摘要')
+            find('cardPrompt').setProperty('text', '请帮我整理摘要')
+            click('saveCard')
+            wait(lambda: any(c['name'] == '简报' for c in b.workbenches.starters), 'new shortcut')
+            assert not find('workbenchWidgets')
             click('build_workbench')
             done(0)
             assert Path(b._view.workspace) == builder_dir
             prompt, names, message = model.turns[-1]
-            assert 'workbench-builder' in prompt and '原生工作台' in message, (prompt[-500:], message)
+            assert 'workbench-builder' in prompt and '搭建一个工作台' in message, (prompt[-500:], message)
             assert 'umeko_desktop' in names and 'write' in names and 'bash' not in names, names
             builder = b._view
-            assert 'git-viewer' not in builder.workbench['widgets']
+            assert 'git-viewer' in builder.workbench['widgets']
+            assert b.desktopPlugins.openPage('file-tree')
             assert b.desktopPlugins.page.get('id') == 'file-tree'
             assert b.desktopPlugins.enabled('git-viewer')
             assert all(p['id'] in builder.workbench['widgets'] for p in b.desktopPlugins.sessionPlugins)
             assert not b.desktopPlugins.openPage('terminal')
-            assert not b.desktopPlugins.openPage('git-viewer')
             QTest.qWait(400)
             b.desktopPlugins.closePage()
             before = len(model.turns)
@@ -189,6 +235,7 @@ def test():
             assert any('file-tree' in row[2] and 'widgets' in row[2] for row in model.turns[before:])
             before = len(model.turns)
             click('openWorkbenchButton')
+            find('workbenchSearch').setProperty('text', '阅读工作台')
             click('workbenchCard_reading')
             click('notesAction')
             done(before)
@@ -218,6 +265,68 @@ def test():
             restored = b._saved_pi_record(saved, read_transcript=False)
             assert restored.workbench == b._view.workbench
             assert restored.workbench['widgets'] == ['file-tree']
+            click('openWorkbenchButton')
+            weekly = plain_task('quickTask_office_weekly', '周报写作助手', office=True)
+            assert b.desktopPlugins.openPage('terminal')
+            b.desktopPlugins.closePage()
+            screenshot('weekly')
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(str(p)) for p in (filename, base / 'template')])
+            point = find('chatPage').mapToScene(QPointF(90, 90)).toPoint()
+            args = (Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+            app.sendEvent(window, QDragEnterEvent(point, *args))
+            app.sendEvent(window, QDragMoveEvent(point, *args))
+            assert find('chatFileDropOverlay')
+            drop = QDropEvent(QPointF(point), *args)
+            app.sendEvent(window, drop)
+            assert drop.isAccepted()
+            wait(lambda: len(weekly.attachments) == 2, 'file and folder drop')
+            assert [a['kind'] for a in weekly.attachments] == ['file', 'folder']
+            screenshot('materials')
+            click('openWorkbenchButton')
+            again = plain_task('quickTask_office_weekly', '周报写作助手', office=True)
+            assert again.id != weekly.id and again.workspace != weekly.workspace
+            assert not again.attachments
+            click('openWorkbenchButton')
+            click('workbenchStarter_development')
+            assert not find('workbenchWidgets')
+            plain_task('starterTask_website', '网页设计师')
+            click('openWorkbenchButton')
+            click('allTasks_finance')
+            find('workbenchInput').setProperty('text', '什么是现金流？')
+            plain_task('workbenchSend', '什么是现金流？')
+            assert '财经分析助手' in model.turns[-1][2]
+            click('openWorkbenchButton')
+            find('workbenchSearch').setProperty('text', '多智能体协同')
+            wait(lambda: find('quickTask_office_team') and not find('quickTask_office_weekly'), 'team search')
+            assert find('quickTask_development_team') and find('quickTask_finance_team')
+            plain_task('quickTask_office_team', '活动流程', office=True)
+            click('openWorkbenchButton')
+            click('allTasks_development')
+            plain_task('starterTask_team', '遗漏的测试')
+            click('openWorkbenchButton')
+            click('workbenchCard_builder')
+            plain_task('build_team', '页面布局')
+            click('openWorkbenchButton')
+            plain_task('quickTask_office_slides', '演示文稿设计师', office=True)
+            click('openWorkbenchButton')
+            before = len(model.turns)
+            shortcuts = dict(apiVersion=1, mode='card', id='books', name='读书笔记',
+                             actions=dict(notes='帮我阅读'), card=dict(style='office', tasks=[
+                                 dict(action='notes', name='快速阅读')]))
+            model.steps = [('write', {'path': 'books/workbench.json', 'content': json.dumps(shortcuts)}),
+                           ('umeko_desktop', {'operation': 'workbenches.preview', 'arguments': {'id': 'books'}})]
+            find('workbenchSearch').setProperty('text', '设计快捷卡片')
+            click('quickTask_builder_card')
+            wait(lambda: find('workbenchTrust'), 'card preview')
+            assert b.workbenches.review['plain'] and 'books' not in {r['id'] for r in b.workbenches.starters}
+            screenshot('shortcut-review')
+            click('workbenchTrust')
+            wait(lambda: 'books' in {r['id'] for r in b.workbenches.starters}, 'added shortcut')
+            done(before)
+            click('openWorkbenchButton')
+            find('workbenchSearch').setProperty('text', '快速阅读')
+            plain_task('quickTask_books_notes', '帮我阅读')
             b._activate(ordinary)
             wait(lambda: not b.desktopPlugins.page, 'widget close')
             assert b.desktopPlugins.openPage('terminal')

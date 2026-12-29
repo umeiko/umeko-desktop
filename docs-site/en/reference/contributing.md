@@ -7,9 +7,13 @@ Use **Improve this page on GitHub** at the bottom of a page to edit its Markdown
 - Docs follow main. Identify unreleased features and platform differences.
 - Match current UI labels. Try each workflow before documenting it, and document features that are available now.
 - Use demo data for screenshots, with fictional accounts, Keys, paths and conversations.
-- Explain user goals and steps first; link exact interfaces to SDK specifications in source.
+- Explain user goals and steps first. Link exact interfaces to SDK specifications in source.
 - Update matching root and `en/` pages together. New languages need the same page set and navigation so language switches do not lead to missing pages.
 - Keep matching `{#anchor}` IDs on translated headings so language switching stays on the same section. Keep the ID when you reword a heading.
+
+## Update screenshots {#screenshots}
+
+Prepare the Pi runtime, plugins and native capability manager in a source checkout. The capture script opens real QML views with isolated settings and sample conversations and catalogs. Recapture both languages, inspect the images and manifests and check for private accounts, secrets and files. See the [capture instructions](https://github.com/umeiko/umeko-desktop/blob/main/docs-site/README.md#update-screenshots).
 
 ## Build locally {#build-locally}
 

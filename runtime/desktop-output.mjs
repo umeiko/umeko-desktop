@@ -13,6 +13,57 @@ export const DESKTOP_OUTPUT_FAILURE = 74;
 
 let writeEvent;
 
+// Reserve room below the spool ceiling, including UTF-8 expansion, escaping
+// and the terminating newline. Only the projected view is reduced.
+const STATE_BYTES = EVENT_BYTES * 3 / 4;
+const jsonBytes = value => Buffer.byteLength(JSON.stringify(value));
+
+export function boundedState(state, totalMessages) {
+  const metadata = [];
+  for (const row of state.messages) {
+    for (const tool of row.tools ?? []) {
+      if (!tool.mcp) continue;
+      metadata.push([tool, tool.mcp]);
+      delete tool.mcp;
+    }
+  }
+  let remaining = STATE_BYTES - 1 - jsonBytes(state);
+  if (remaining >= 0) {
+    // A single assistant row can own hundreds of results. Page rows as
+    // usual, then spend the remaining bytes on the most recent calls.
+    for (let i = metadata.length - 1; i >= 0; i--) {
+      const [tool, mcp] = metadata[i];
+      const cost = jsonBytes(mcp) + ',"mcp":'.length;
+      if (cost > remaining) break;
+      tool.mcp = mcp;
+      remaining -= cost;
+    }
+    return state;
+  }
+
+  // Oversized non-MCP content can also exhaust the envelope. Leave older
+  // rows accessible via the transcript index, including a giant single row.
+  state.tree = [];
+  state.indexedHistory = { leafId: state.leafId, totalMessages };
+  const messages = state.messages;
+  state.messages = [];
+  remaining = STATE_BYTES - 1 - jsonBytes(state);
+  if (remaining < 0) {
+    state.sessions = [];
+    state.resources = {};
+    remaining = STATE_BYTES - 1 - jsonBytes(state);
+    if (remaining < 0) return {type: "state", session: {}, sessions: [], resources: {}, messages: [], tree: []};
+  }
+  let start = messages.length;
+  while (start > 0) {
+    remaining -= jsonBytes(messages[start - 1]) + (start === messages.length ? 0 : 1);
+    if (remaining < 0) break;
+    start--;
+  }
+  state.messages = messages.slice(start);
+  return state;
+}
+
 function plainDelta(event) {
   if (!event || Object.getPrototypeOf(event) !== Object.prototype ||
       Object.getOwnPropertyDescriptor(event, "type")?.value !== "delta" ||

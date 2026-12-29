@@ -38,11 +38,11 @@ Column {
             GridLayout {
                 Layout.fillWidth: true; columns: 2; columnSpacing: 24; rowSpacing: 13
                 Text { font.family: Theme.fontFamily; text: I18n.t("当前版本"); color: Theme.muted; font.pixelSize: Theme.font(12, visible); Layout.preferredWidth: 100 }
-                TextEdit { font.family: Theme.fontFamily; objectName: "aboutVersion"; text: "v" + root.about.info.version; color: Theme.ink; font.pixelSize: Theme.font(13, visible); readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText }
+                TextEdit { selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText; font.family: Theme.fontFamily; objectName: "aboutVersion"; text: "v" + root.about.info.version; color: Theme.ink; font.pixelSize: Theme.font(13, visible); readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText }
                 Text { font.family: Theme.fontFamily; text: I18n.t("作者"); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
                 ActionButton { objectName: "aboutAuthorButton"; text: root.about.info.author; glyph: "external-link"; quiet: true; implicitHeight: 26; onClicked: root.about.openAuthor() }
                 Text { font.family: Theme.fontFamily; text: I18n.t("项目地址"); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
-                TextEdit { font.family: Theme.fontFamily; objectName: "aboutRepository"; Layout.fillWidth: true; text: root.about.info.projectUrl; color: Theme.ink; font.pixelSize: Theme.font(12, visible); readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText; wrapMode: TextEdit.Wrap }
+                TextEdit { selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText; font.family: Theme.fontFamily; objectName: "aboutRepository"; Layout.fillWidth: true; text: root.about.info.projectUrl; color: Theme.ink; font.pixelSize: Theme.font(12, visible); readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText; wrapMode: TextEdit.Wrap }
                 Text { font.family: Theme.fontFamily; text: I18n.t("构建平台"); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
                 Text { font.family: Theme.fontFamily; objectName: "aboutPlatform"; text: root.about.info.buildPlatform; color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
                 Text { font.family: Theme.fontFamily; text: I18n.t("构建类型"); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
@@ -50,7 +50,7 @@ Column {
                 Text { font.family: Theme.fontFamily; text: I18n.t("构建时间"); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
                 Text { font.family: Theme.fontFamily; text: root.about.info.builtAt; color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
                 Text { font.family: Theme.fontFamily; text: I18n.t("提交版本"); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
-                TextEdit { font.family: Theme.fontFamily; text: root.about.info.commit + (root.about.info.dirty ? I18n.t("（含未提交修改）") : ""); color: Theme.ink; font.pixelSize: Theme.font(12, visible); readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText }
+                TextEdit { selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText; font.family: Theme.fontFamily; text: root.about.info.commit + (root.about.info.dirty ? I18n.t("（含未提交修改）") : ""); color: Theme.ink; font.pixelSize: Theme.font(12, visible); readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText }
                 Text { font.family: Theme.fontFamily; text: I18n.t("Agent 内核"); color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
                 Text { font.family: Theme.fontFamily; text: "Pi Coding Agent · " + backend.kernelVersion; color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
             }
