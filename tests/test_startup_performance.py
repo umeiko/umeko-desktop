@@ -606,6 +606,22 @@ class DeferredSubsystemsAndCleanupTests(unittest.TestCase):
             sleeper.kill()
             sleeper.waitForFinished(3000)
 
+    def test_first_requests_before_frame_swap(self):
+        self._check_startup_overlays()
+
+    def test_pending_approval_at_engine_load(self):
+        self._check_startup_overlays('--pending-on-load')
+
+    def _check_startup_overlays(self, *args):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / 'tests/startup_overlays_ui_smoke.py'), *args],
+            cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=60,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('STARTUP_OVERLAYS_UI_OK', result.stdout)
+        self.assertNotIn('TypeError:', result.stderr)
+
     def test_main_create_application_emits_structured_startup_phase_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)

@@ -916,12 +916,24 @@ ApplicationWindow {
         onClosed: if (!window.sidebarSwitching) Qt.callLater(window.focusWorkArea)
     }
     FolderDialog { id: folderDialog; title: I18n.t("选择工作目录"); onAccepted: workspacePicker.chooseLocalUrl(selectedFolder.toString()) }
-    WorkspacePicker {
+    Loader {
         id: workspacePicker
-        allowRemote: backend.desktopSettings.remoteWorkspaceEnabled === true
-        onBrowseLocalRequested: folderDialog.open()
-        onProjectSessionRequested: row => window.startProjectChat(row)
-        onWorkspaceSelected: {
+        visible: !!item?.visible
+        function picker() {
+            if (!item) setSource("WorkspacePicker.qml", {
+                allowRemote: Qt.binding(() => backend.desktopSettings.remoteWorkspaceEnabled === true)
+            })
+            return item
+        }
+        function openPicker() { picker().openPicker() }
+        function openForConversation() { picker().openForConversation() }
+        function chooseLocalUrl(url) { picker().chooseLocalUrl(url) }
+    }
+    Connections {
+        target: workspacePicker.item
+        function onBrowseLocalRequested() { folderDialog.open() }
+        function onProjectSessionRequested(row) { window.startProjectChat(row) }
+        function onWorkspaceSelected() {
             window.searchVisible = false
             window.page = "chat"
             Qt.callLater(composer.focusInput)
@@ -952,7 +964,16 @@ ApplicationWindow {
     }
     FileDialog { id: attachmentDialog; title: I18n.t("添加文件"); fileMode: FileDialog.OpenFiles; onAccepted: window.acceptChatFiles(selectedFiles.map(url => url.toString())) }
     ImagePreview { id: imageViewer }
-    VideoPreview { id: videoViewer }
+    Loader {
+        id: videoViewer
+        visible: !!item?.visible
+        readonly property string session: item?.session ?? ""
+        function close() { item?.close() }
+        function show(info) {
+            if (!item) source = "VideoPreview.qml"
+            item.show(info)
+        }
+    }
     onVisibleChanged: {
         if (visible) sidebarNowMs = Date.now()
         else if (videoViewer?.visible) videoViewer.close()
@@ -2501,10 +2522,21 @@ ApplicationWindow {
                     release()
                 }
                 property int stagedGeneration: -1
+                // A URL keeps transcript delegates out of Main's compilation graph.
+                // Leave the QML compiler free for immediate popups. A real
+                // conversation switch can still finish this Loader on demand.
+                Loader {
+                    id: paneFactory
+                    active: backend.startupPhase2Ready
+                    asynchronous: true
+                    source: "SessionPaneFactory.qml"
+                    onLoaded: {
+                        if (conversationHost.initialDraft && backend.blankConversation())
+                            conversationHost.stage(true)
+                    }
+                }
+                property bool initialDraft: false
                 function stage(startup = false) {
-                    // The initial editor needs live layout and selection before
-                    // its first message. Later drafts wait for content so they
-                    // never displace a retained conversation.
                     const blank = backend.blankConversation()
                     if (!startup && blank) {
                         release()
@@ -2531,7 +2563,14 @@ ApplicationWindow {
                             const victim = paneOrder.find(k => panes[k] !== previous && panes[k] !== heldPane)
                             evict(victim || paneOrder[0])
                         }
-                        pane = conversationComponent.createObject(conversationHost, {
+                        // Finishing an in-flight Loader synchronously preserves
+                        // first-message and immediate session-switch behavior.
+                        paneFactory.asynchronous = false
+                        paneFactory.active = true
+                        if (!paneFactory.item) return
+                        pane = paneFactory.item.factory.createObject(conversationHost, {
+                            window: appWindow, requestInspector: sharedRequestInspector,
+                            blocked: Qt.binding(() => chatCover.visible),
                             viewKey:key, messageModel:backend.messageModel, renderReady:false, officeMode:backend.cowork.active
                         })
                         if (!pane) return
@@ -2614,7 +2653,7 @@ ApplicationWindow {
                     }
                 }
                 function promote() {
-                    if (!currentPane && !backend.blankConversation()) stage()
+                    if (!currentPane && !changingView && !backend.blankConversation()) stage()
                 }
                 function evict(key) {
                     const pane = panes[key]
@@ -2632,10 +2671,12 @@ ApplicationWindow {
                 }
                 Component.onCompleted: {
                     backend.enableFirstFrameStaging()
-                    stage(true)
+                    initialDraft = backend.blankConversation()
+                    if (!initialDraft) stage(true)
                 }
                 Connections { target: backend
                     function onViewAboutToChange() {
+                        conversationHost.initialDraft = false
                         conversationHost.changingView = true
                         conversationHost.deactivate()
                     }
@@ -2655,55 +2696,6 @@ ApplicationWindow {
                     function onConversationEvicted(key) { conversationHost.evict(key) }
                     function onConversationViewsClosing() {
                         for (const key of Object.keys(conversationHost.panes)) conversationHost.evict(key)
-                    }
-                }
-                Component {
-                    id: conversationComponent
-                    ConversationPane {
-                        id: sessionPane
-                        property int openingRows: 0
-                        readonly property bool warmingTail: openingRows > 0 && openingRows === view.count
-                            && current && firstPaintReady && messageModel?.paged && view.followTail
-                            && !view.restoring && !view.moving
-                        // Give the existing cache extent to the leading margin
-                        // so ListView creates the shells before the bodies settle.
-                        Binding {
-                            target: sessionPane.view
-                            property: "displayMarginBeginning"
-                            when: sessionPane.warmingTail
-                            value: sessionPane.view.reach
-                        }
-                        Binding {
-                            target: sessionPane.view
-                            property: "cacheBuffer"
-                            when: sessionPane.warmingTail
-                            value: 0
-                        }
-                        // Finish the retained tail after first paint. Otherwise
-                        // idle incubation can spill into the next warm switch.
-                        // Once live rows arrive, leave streaming to the view.
-                        FrameAnimation {
-                            running: sessionPane.warmingTail
-                                && Array.prototype.some.call(sessionPane.view.contentItem.children,
-                                    row => row.messageSlot && row.bodyIncubating)
-                            onTriggered: {
-                                const view = sessionPane.view
-                                const deadline = Date.now() + 6
-                                for (const row of view.contentItem.children) {
-                                    if (row.messageSlot && row.bodyIncubating)
-                                        row.finishIncubation()
-                                    if (Date.now() >= deadline) break
-                                }
-                            }
-                        }
-                        x: 0; anchors.top: parent.top; anchors.bottom: parent.bottom
-                        Component.onCompleted: width = conversationHost.width
-                        Binding on width {
-                            value: conversationHost.width
-                            when: visible
-                            restoreMode: Binding.RestoreNone
-                        }
-                        openAtBottom: true; showInternalScrollBar: false; window: appWindow; requestInspector: sharedRequestInspector; blocked: chatCover.visible
                     }
                 }
             }
@@ -2814,7 +2806,8 @@ ApplicationWindow {
             ChatFileDrop { id: chatDrop; anchors.fill: parent; z: 70; enabled: !chatCover.visible && !backend.historyOnly; chatWindow: window }
             ChatLoadingOverlay {
                 id: chatCover; anchors.fill: parent; z: 50; view: conversation
-                contentHeld: conversationHost.revealPending
+                // The first live message has no outgoing transcript to shield.
+                contentHeld: !conversationHost.initialDraft && conversationHost.revealPending
                 onRevealed: if (window.page === "chat") composer.focusInput()
             }
             DesktopPluginMenu {
@@ -3073,18 +3066,38 @@ ApplicationWindow {
             composer.contextMenu.dismissMenu()
         }
     }
-    ApprovalDialog {
-        parent: Overlay.overlay
-        // A native WebView can cover an in-scene popup, including its Allow button.
-        popupType: webPane.opened && webPane.mode === "web" ? Popup.Window : Popup.Item
+    // Compile the shared dialog with Main so an approval never waits for
+    // asynchronous QML compilation. Create each instance synchronously from
+    // pending state (also covers requests already present at startup).
+    component ApprovalLoader: Loader {
+        required property var service
+        active: service.pendingApproval.id !== undefined
+        onLoaded: active = true // Keep the instance for subsequent requests.
     }
-    ApprovalDialog {
-        objectName: "sideChatApproval"; actionPrefix: "sideChat_"; parent: Overlay.overlay
-        approvalBackend: backend.sideChat
-        visible: backend.sideChat.pendingApproval.id !== undefined && backend.pendingApproval.id === undefined
-                 && backend.desktopPlugins.hostServices.pendingApproval.id === undefined
+    ApprovalLoader {
+        service: backend
+        sourceComponent: ApprovalDialog {
+            parent: Overlay.overlay
+            // A native WebView can cover an in-scene popup, including its Allow button.
+            popupType: webPane.opened && webPane.mode === "web" ? Popup.Window : Popup.Item
+        }
     }
-    ApprovalDialog { objectName: "widgetHostApproval"; actionPrefix: "widgetHost_"; parent: Overlay.overlay; approvalBackend: backend.desktopPlugins.hostServices }
+    ApprovalLoader {
+        service: backend.sideChat
+        sourceComponent: ApprovalDialog {
+            objectName: "sideChatApproval"; actionPrefix: "sideChat_"; parent: Overlay.overlay
+            approvalBackend: backend.sideChat
+            visible: backend.sideChat.pendingApproval.id !== undefined && backend.pendingApproval.id === undefined
+                     && backend.desktopPlugins.hostServices.pendingApproval.id === undefined
+        }
+    }
+    ApprovalLoader {
+        service: backend.desktopPlugins.hostServices
+        sourceComponent: ApprovalDialog {
+            objectName: "widgetHostApproval"; actionPrefix: "widgetHost_"; parent: Overlay.overlay
+            approvalBackend: backend.desktopPlugins.hostServices
+        }
+    }
     Item {
         id: sidebarDragPreview
         objectName: "sidebarSessionDragPreview"
