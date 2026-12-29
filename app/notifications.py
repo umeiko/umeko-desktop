@@ -65,7 +65,10 @@ class TaskNotifications(QObject):
             if not tray.icon().pixmap(96, 96).save(self.icon): self.icon = ''
         except OSError: pass
         self.native = native or NativeCenter(root, self.icon)
-        self.timer = QTimer(self); self.timer.setInterval(150); self.timer.timeout.connect(self.poll); self.timer.start()
+        self.native_pending = set()
+        self.timer = QTimer(self)
+        self.timer.setInterval(150)
+        self.timer.timeout.connect(self.poll)
         tray.messageClicked.connect(self.fallback_clicked)
         window.installEventFilter(self)
         window.destroyed.connect(self.close)
@@ -77,7 +80,7 @@ class TaskNotifications(QObject):
 
     @Slot()
     def close(self):
-        self.closing = True; self.timer.stop(); self.pending.clear()
+        self.closing = True; self.timer.stop(); self.pending.clear(); self.native_pending.clear()
         if hasattr(self.native, 'close'): self.native.close()
 
     @Slot(str, str, bool, bool)
@@ -107,7 +110,8 @@ class TaskNotifications(QObject):
         identifier = uuid.uuid4().hex
         self.pending[identifier] = (kind, target)
         # Keep routing memory bounded even if notifications are never dismissed.
-        while len(self.pending) > 128: self.pending.pop(next(iter(self.pending)))
+        while len(self.pending) > 128:
+            self._take(next(iter(self.pending)))
         result = self.native.send(identifier, heading, body)
         if result == 0:
             self.fallback = identifier
@@ -115,10 +119,20 @@ class TaskNotifications(QObject):
         elif result < 0:
             self.pending.pop(identifier, None)
             return False
+        elif not self.closing:
+            self.native_pending.add(identifier)
+            if not self.timer.isActive():
+                self.timer.start()
         return True
 
+    def _take(self, identifier):
+        self.native_pending.discard(identifier)
+        if not self.native_pending:
+            self.timer.stop()
+        return self.pending.pop(identifier, None)
+
     def activate(self, identifier):
-        route = self.pending.pop(identifier, None)
+        route = self._take(identifier)
         if route and not self.closing:
             kind, target = route
             if kind == 'task':
@@ -138,4 +152,4 @@ class TaskNotifications(QObject):
             if not value: break
             kind, _, identifier = value.partition(':')
             if kind == 'clicked': self.activate(identifier)
-            else: self.pending.pop(identifier, None)
+            else: self._take(identifier)

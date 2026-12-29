@@ -18,17 +18,21 @@ class NativeFixture:
 window=QQuickWindow();window.show();native=NativeFixture()
 tray=QSystemTrayIcon(QIcon(str(ROOT/'app/icons/yanami-pixel.png')))
 client=TaskNotifications(window,tray,ROOT,native=native);opened=[];client.activated.connect(opened.append)
+assert not client.timer.isActive()
 client.task_finished('visible','Visible task',True);assert not native.sent
 window.showMinimized();QTest.qWait(20)
 client.task_finished('A','First task',True)
 window.hide();client.task_finished('B','Second task',True)
 assert len(native.sent)==2 and '任务完成' in native.sent[0][1]
+assert client.timer.isActive()
 first,second=native.sent[0][0],native.sent[1][0]
 native.events += ['clicked:'+second,'clicked:'+first,'clicked:'+first]
 QTest.qWait(200);assert opened==['B','A'],'Older Notification Center entries opened the wrong task'
+assert not client.timer.isActive()
 client.language='en';client.task_finished('C','Failed task',False)
 assert 'needs attention' in native.sent[-1][1]
 native.events += ['dismissed:'+native.sent[-1][0]];QTest.qWait(170);assert opened==['B','A']
+assert not client.timer.isActive()
 window.showNormal();QTest.qWait(20)
 client.task_finished('visible-short','Short task',True,False);assert len(native.sent)==3
 client.task_finished('visible-long','Long task',True,True);assert len(native.sent)==4

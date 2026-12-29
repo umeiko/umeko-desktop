@@ -180,13 +180,22 @@ Item {
     }
 
     onActionChanged: variation = 0
-    onFaceChanged: if (paused && ready) {
+    onFaceChanged: {
+        if (!paused) {
+            wakeRig()
+            return
+        }
+        if (!ready) return
         // Snap expression smoothly when user previews expressions while paused
         for (let i = 0; i < 30; ++i)
             pose = Live.step(rigState, 0.03, { face: face, action: action, dragging: false, speaking: false, speechAmp: 0 })
     }
     onDraggingChanged: if (dragging) { reaction = ""; recover.stop() }
-    onPausedChanged: if (paused) {
+    onPausedChanged: {
+        if (!paused) {
+            wakeRig()
+            return
+        }
         reaction = ""
         rigState = Live.createState()
         pose = Live.step(rigState, 0.016, { face: face, action: action, dragging: false, speaking: false, speechAmp: 0 })
@@ -991,9 +1000,25 @@ Item {
         onTriggered: puppet.variation++
     }
 
+    // Let the initial motion and any reaction finish before resting. High
+    // performance mode explicitly opts into continuous motion.
+    readonly property bool canRest: performanceMode !== "high" && action === "idle"
+        && !dragging && !tracking && !reaction && !selectedFace && !reply && !hasLiveAudio
+    property bool resting: false
+    property double lastMotionMs: 0
+    property point sampledCursor: Qt.point(0, 0)
+    function wakeRig() {
+        lastMotionMs = Date.now()
+        resting = false
+    }
+    onCanRestChanged: wakeRig()
+    onReadyChanged: wakeRig()
+    onVisibleChanged: wakeRig()
+    onWindowOriginChanged: wakeRig()
+
     // Gentle global cursor gaze sampling scaled by performanceMode (zero cost when paused or hidden)
     Timer {
-        interval: puppet.cursorPollMs
+        interval: puppet.resting ? 250 : puppet.cursorPollMs
         running: puppet.ready && !puppet.paused && puppet.visible && !puppet.dragging
         repeat: true
         onTriggered: {
@@ -1003,6 +1028,10 @@ Item {
             } else if (puppet.cursorSampler) {
                 const c = puppet.cursorSampler()
                 if (c && c.x !== undefined && c.y !== undefined) {
+                    if (c.x !== puppet.sampledCursor.x || c.y !== puppet.sampledCursor.y) {
+                        puppet.sampledCursor = Qt.point(c.x, c.y)
+                        puppet.wakeRig()
+                    }
                     const eyeScreenX = puppet.windowOrigin.x + puppet.width * 0.50
                     const eyeScreenY = puppet.windowOrigin.y + puppet.height - puppet.width * 0.52
                     Live.setGlobalCursor(puppet.rigState, c.x - eyeScreenX, c.y - eyeScreenY, c.x, c.y)
@@ -1032,13 +1061,20 @@ Item {
     Timer {
         interval: Math.max(16, Math.round(1000 / Math.max(1, puppet.targetFps)))
         repeat: true
-        running: puppet.ready && !puppet.paused && puppet.visible
+        running: puppet.ready && !puppet.paused && puppet.visible && !puppet.resting
         onRunningChanged: puppet.lastStepMs = running ? Date.now() : 0
         onTriggered: {
             const now = Date.now()
             const dt = puppet.lastStepMs > 0 ? (now - puppet.lastStepMs) / 1000.0 : (interval / 1000.0)
             puppet.lastStepMs = now
             puppet.stepRig(dt)
+            // Allow the rig's 3.2 s gaze hold and 1.4 s return to finish.
+            // Never hold a partially closed blink or a recovering tap.
+            if (puppet.canRest && now - puppet.lastMotionMs >= 2400
+                    && (!puppet.rigState.gazeActive || puppet.rigState.gazeIdleAge >= 4.9)
+                    && puppet.rigState.blinkPhase < 0 && puppet.rigState.blinkTimer > 0.4
+                    && puppet.tapTime < 0)
+                puppet.resting = true
         }
     }
 }
