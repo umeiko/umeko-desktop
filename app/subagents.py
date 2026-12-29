@@ -722,9 +722,9 @@ class Subagents(QObject):
         if (not self.owner or self.loading or (not text and not attachments) or self.context["pending"]
                 or self.owner.subagents.get(self.selected_id, {}).get("recoveredDraft")):
             return False
-        from .draft_attachments import remote_dispatch_ready, restored_reference_unavailable
+        from .draft_attachments import remote_dispatch_ready, restored_reference_unavailable, unavailable_attachment_message
         if any(restored_reference_unavailable(self.controller, self.owner, item) for item in attachments):
-            self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
+            self.controller.toast.emit(unavailable_attachment_message(attachments))
             return False
         if attachments:
             count = len(attachments)
@@ -735,7 +735,7 @@ class Subagents(QObject):
             self.controller.toast.emit("附件正在上传到服务器，上传完成后再发送")
             return False
         if not remote_dispatch_ready(self.controller, self.owner, attachments):
-            self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
+            self.controller.toast.emit(unavailable_attachment_message(attachments))
             return False
         prompt = attachment_prompt(text, attachments)
         if len(prompt) > 65536:

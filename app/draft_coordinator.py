@@ -16,21 +16,25 @@ from PySide6.QtCore import QObject, QTimer, Signal
 
 from .chat_state import ScopeKey, DraftSnapshot
 from .draft_attachments import MAX_ATTACHMENTS, persistable_attachment
-from .chat_state_store import MAX_DRAFT_BYTES
-
-
-_MAX_ATTACHMENT_BYTES = 64 * 1024
+from .chat_state_store import MAX_DRAFT_ATTACHMENT_BYTES, MAX_DRAFT_TEXT_BYTES
 
 
 def fits_draft(text, attachments):
-    """Reserve room for the serialized references, escaped text and editor metadata."""
-    if len(attachments) > MAX_ATTACHMENTS or len(text.encode("utf-8")) > MAX_DRAFT_BYTES:
-        return False
-    end = len(text.encode("utf-16-le")) // 2
-    state = DraftSnapshot(text=text, attachments=_clean_attachments(attachments),
-                          cursor_position=end, selection_start=end, selection_end=end,
-                          composer_scroll_y=10000000.0, updated_at=2**63 - 1, revision=2**63 - 1)
-    return len(json.dumps(state.as_dict(), ensure_ascii=False, separators=(',', ':')).encode()) <= MAX_DRAFT_BYTES
+    # The row budget already includes worst-case escaping and all descriptors.
+    return len(attachments) <= MAX_ATTACHMENTS and len(text.encode("utf-8")) <= MAX_DRAFT_TEXT_BYTES
+
+
+def recovery_chunks(text):
+    """Split only oversized submissions, always at a UTF-8 character boundary."""
+    data = text.encode("utf-8")
+    start = 0
+    while len(data) - start > MAX_DRAFT_TEXT_BYTES:
+        end = start + MAX_DRAFT_TEXT_BYTES
+        while data[end] & 0xc0 == 0x80:
+            end -= 1
+        yield data[start:end].decode("utf-8")
+        start = end
+    yield data[start:].decode("utf-8")
 
 
 def _now_ms():
@@ -47,7 +51,7 @@ def _clean_attachments(value):
     result = []
     for item in value:
         item = persistable_attachment(item, strict_local=True)
-        if item is None or len(json.dumps(item, ensure_ascii=False).encode()) > _MAX_ATTACHMENT_BYTES:
+        if item is None or len(json.dumps(item, ensure_ascii=False).encode()) > MAX_DRAFT_ATTACHMENT_BYTES:
             logging.getLogger(__name__).warning("Skipped malformed draft attachment")
             continue
         result.append(item)
@@ -154,7 +158,7 @@ class DraftCoordinator(QObject):
         state['version'] = 1
         state['updatedAt'] = _now_ms()
         state['revision'] = int(state.get('revision', 0)) + 1
-        if len(state['text'].encode('utf-8')) > MAX_DRAFT_BYTES:
+        if len(state['text'].encode('utf-8')) > MAX_DRAFT_TEXT_BYTES:
             self.failed.emit('text')
         self._memory[self._key(scope)] = state
         self._dirty[self._key(scope)] = (scope, state)

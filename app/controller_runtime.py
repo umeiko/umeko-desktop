@@ -19,8 +19,10 @@ from .webview import configuration as webview_configuration
 from .transcripts import tool_view, compaction_view, compaction_status, subagent_status, patch_files
 from .message_attachments import attachment_prompt, split_attachments
 from .chat_state import DraftSubmission, ScopeKey
-from .draft_attachments import prepare_attachments_for_send, remote_dispatch_ready, restored_reference_unavailable
-from .draft_coordinator import fits_draft
+from .draft_attachments import (prepare_attachments_for_send, remote_dispatch_ready,
+                                restored_reference_unavailable, unavailable_attachment_message)
+from .draft_coordinator import fits_draft, recovery_chunks
+from .chat_state_store import RECOVERY_PREFIX
 from .remote_attachments import service as remote_attachment_service, uploading as remote_attachments_uploading
 from .database import SELECTORS as DATABASE_SELECTORS, TABLE_SUFFIXES, check_tables
 from .database_knowledge import DOCUMENT_SUFFIXES
@@ -1283,15 +1285,20 @@ class PiControllerMixin:
                 additions.append(restored)
             combined = "\n\n".join([*drafts, raw_text]) if raw_text else "\n\n".join(drafts)
             if not fits_draft(combined, record.attachments + additions):
-                # Keep the entire submission together in its own workspace slot.
-                scope = ScopeKey.for_workspace(self, record.workspace, uuid.uuid4().hex,
-                                               'external_pi' if record.external_pi else 'builtin')
                 cache = self._draft_cache
-                revision = cache.update(scope, text=raw_text, attachments=saved_attachments)
-                cache.flush(wait=True)
-                saved = cache.get(scope)
-                if (revision and not cache.pending(scope) and saved.get('text') == raw_text
-                        and len(saved.get('attachments', ())) == len(saved_attachments)):
+                recovered = True
+                group = RECOVERY_PREFIX + uuid.uuid4().hex
+                for index, part in enumerate(recovery_chunks(raw_text)):
+                    scope = ScopeKey.for_workspace(self, record.workspace, f'{group}-{index}',
+                                                   'external_pi' if record.external_pi else 'builtin')
+                    files = saved_attachments if index == 0 else []
+                    revision = cache.update(scope, text=part, attachments=files)
+                    cache.flush(wait=True)
+                    saved = cache.get(scope)
+                    if (not revision or cache.pending(scope) or saved.get('text') != part
+                            or len(saved.get('attachments', ())) != len(files)):
+                        recovered = False
+                if recovered:
                     self.toast.emit('草稿超限，未发送的消息和附件已另存到工作区草稿')
                 else:
                     self.toast.emit('未能保存工作区草稿，请在退出前复制未发送的内容')
@@ -1461,7 +1468,7 @@ class PiControllerMixin:
         # upload after restart.  Stage it before prompt construction and keep
         # the draft intact while the worker is in flight.
         if use_composer and any(restored_reference_unavailable(self, record, item) for item in submitted_attachments):
-            self.toast.emit('草稿附件不可用，请移除或重新添加')
+            self.toast.emit(unavailable_attachment_message(submitted_attachments))
             return False
         if use_composer and getattr(record, 'workspace', ''):
             try:
@@ -1535,7 +1542,7 @@ class PiControllerMixin:
             self._restore_composer_after_failed_send(record)
             return False
         if not remote_dispatch_ready(self, record, attachments):
-            self._last_send_error = '草稿附件不可用，请移除或重新添加'
+            self._last_send_error = unavailable_attachment_message(attachments)
             self.toast.emit(self._last_send_error)
             return False
         # The welcome composer can start the first chat without opening the picker.

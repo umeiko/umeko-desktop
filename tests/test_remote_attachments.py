@@ -220,6 +220,45 @@ class LocalFileUploadTests(Base):
             self.assertFalse(child._send('question'))
         controller._write_pi.assert_not_called()
 
+    def test_changed_remote_retry_panes(self):
+        from app.draft_attachments import capture_attachment_metadata
+        from app.side_chat import SideChat
+        from app.subagents import Subagents
+        for child in (False, True):
+            with self.subTest(child=child):
+                local = self.local_file('changed.txt', b'original')
+                ref = capture_attachment_metadata(dict(id='file', name=local.name, path=str(local),
+                    localFile=True, source='local', kind='file', retryable=True, uploadError='offline'))
+                scope = 'subagent:key-1:child' if child else 'side:key-1'
+                controller = _PaneController(self.folder, LINUX, {scope: {'text': 'keep', 'attachments': [ref]}})
+                service = remote_attachments.service(controller)
+                self.addCleanup(service.close)
+                record = controller._view
+                notices = []
+                controller.toast.connect(notices.append)
+                local.write_bytes(b'new contents')
+                if child:
+                    # Same length as the original. Only the timestamp differs.
+                    local.write_bytes(b'modified')
+                    os.utime(local, ns=(int(ref['mtimeNs']), int(ref['mtimeNs']) + 2_000_000_000))
+                if child:
+                    pane = Subagents(controller)
+                    self.addCleanup(pane.close)
+                    pane.owner, pane.selected_id = record, 'child'
+                    key = (record.key, 'child')
+                    pane._hydrate_draft(key)
+                    self.assertFalse(pane._send('keep'))
+                    items = pane._attachments[key]
+                else:
+                    pane = SideChat(controller)
+                    state = pane._state(record)
+                    self.assertFalse(pane._ask(record, 'keep', send_attachments=True))
+                    items = state.attachments
+                self.assertFalse(service._uploads)
+                self.assertFalse(controller._remote_service.files)
+                self.assertEqual(items[0]['uploadError'], '附件文件已发生变化，请重新选择后再发送。')
+                self.assertEqual(notices[-1], items[0]['uploadError'])
+
     def test_failed_background_reupload_is_retryable_on_reopen(self):
         from app.side_chat import SideChat
         from app.subagents import Subagents

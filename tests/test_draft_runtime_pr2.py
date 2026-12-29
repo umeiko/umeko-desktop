@@ -109,6 +109,64 @@ class DraftRuntimeControllerTests(unittest.TestCase):
         self.assertEqual(recovered["0", "1"], "first\n\n" + "甲" * 90000)
         self.assertEqual(recovered["2",], "乙" * 90000)
 
+    def _recover_queue(self, message, existing, count):
+        c = self._deferred()
+        for i in range(existing):
+            scope = ScopeKey.for_workspace(c, self.directory, str(i))
+            c._draft_cache.update(scope, text=f"older {i}")
+        c._draft_cache.flush(wait=True)
+        c.setDraft(message)
+        c._view.attachments = [self._file(i) for i in range(1, count + 1)]
+        self.assertTrue(c.send(message))
+        c.newSession()
+        self._fail(c)
+        c.close()
+        restarted = self._controller(self.directory)
+        self.addCleanup(restarted.close)
+        recovered = {}
+        older = set()
+        for row in restarted.workspaceDrafts(self.directory):
+            if row["title"].startswith("older "):
+                older.add(row["title"])
+                continue
+            self.assertTrue(restarted.openDraft(self.directory, row["id"], row["runtime"]))
+            ids = tuple(a["id"] for a in restarted._view.attachments)
+            self.assertNotIn(ids, recovered)
+            recovered[ids] = restarted._view.draft
+        self.assertEqual(older, {f"older {i}" for i in range(existing)})
+        self.assertEqual(recovered.pop(("0",)), "first")
+        return recovered
+
+    def test_recover_exact_text_budget(self):
+        message = '"' * 524288
+        self.assertEqual(self._recover_queue(message, 0, 1), {("1",): message})
+
+    def test_recover_over_workspace_limit(self):
+        ids = tuple(map(str, range(1, 21)))
+        self.assertEqual(self._recover_queue("second", 19, 20), {ids: "second"})
+
+    def test_recover_oversized_utf8_submission(self):
+        message = "a" * 524287 + "甲"
+        self.assertEqual(self._recover_queue(message, 0, 1), {("1",): message[:-1], (): "甲"})
+
+    def test_changed_remote_retry_main(self):
+        from app.draft_attachments import capture_attachment_metadata
+        from app.remote_attachments import service
+        c = self._workspace()
+        item = dict(capture_attachment_metadata(self._file(0)), source="local",
+                    retryable=True, uploadError="offline")
+        notices = []
+        c.toast.connect(notices.append)
+        c._view.attachments = [item]
+        Path(item["path"]).write_bytes(b"new contents")
+        with patch.object(c, "_remote_project_for_workspace", return_value=dict(
+                environment="server", platform="linux", remotePath="/srv")), patch.object(
+                service(c)._requests, "submit") as upload:
+            self.assertFalse(c.send("keep"))
+            upload.assert_not_called()
+        self.assertEqual(c._view.attachments[0]["uploadError"], "附件文件已发生变化，请重新选择后再发送。")
+        self.assertEqual(notices[-1], c._view.attachments[0]["uploadError"])
+
     def test_unrelated_text_does_not_consume_draft(self):
         c = self._deferred()
         c.setDraft("unrelated")

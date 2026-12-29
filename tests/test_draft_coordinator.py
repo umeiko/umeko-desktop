@@ -46,6 +46,19 @@ class DraftCoordinatorTests(unittest.TestCase):
         self.reopen()
         return self.repository.get_draft(scope)
 
+    def test_full_text_and_twenty_large_descriptors_round_trip(self):
+        scope = ScopeKey('session', 'large')
+        text = '\x01' * 524288
+        files = [dict(id=str(i), kind='file', path=str(self.directory / str(i)), name='a' * 65000)
+                 for i in range(20)]
+        self.coordinator.update(scope, text=text, attachments=files, cursorPosition=42, composerScrollY=19.5)
+        self.coordinator.flush(wait=True)
+        self.reopen()
+        row = self.repository.get_draft(scope)
+        self.assertEqual(row['text'], text)
+        self.assertEqual(row['attachments'], files)
+        self.assertEqual((row['cursorPosition'], row['composerScrollY']), (42, 19.5))
+
     def test_corrupt_rows_count_only_valid_attachments(self):
         good = dict(id='file', kind='file', path=str(self.directory / 'note.txt'))
         with self.assertLogs('app.chat_state_store', level='WARNING'):

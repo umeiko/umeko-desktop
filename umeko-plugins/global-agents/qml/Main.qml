@@ -71,6 +71,12 @@ Rectangle {
         drafts = Object.assign({}, drafts, {[id]: text})
         input.applyDraft(Object.assign({}, saved, {scopeKey: id}))
         setAttachments(id, Array.isArray(saved.attachments) ? saved.attachments : [])
+        // Only rebind an unchanged submission that the backend has yet to consume.
+        const sent = Object.values(pendingSends).find(entry => entry.agent === id)
+        if (sent && Number.isInteger(sent.revision) && sent.revision === saved.revision
+                && sent.value === text && currentAttachments.length === sent.files.length
+                && currentAttachments.every((item, index) => item.id === sent.files[index]))
+            sent.editorRevision = editorRevision
         restoringDraft = false
     }
     function acceptChatFiles(urls) {

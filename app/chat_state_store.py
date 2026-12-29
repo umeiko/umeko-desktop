@@ -14,7 +14,12 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from .chat_state import ViewportState, ScopeKey
 from .draft_attachments import MAX_ATTACHMENTS, persistable_attachment
 
-MAX_DRAFT_BYTES = 512 * 1024
+MAX_DRAFT_TEXT_BYTES = 512 * 1024
+MAX_DRAFT_ATTACHMENT_BYTES = 64 * 1024
+# JSON may encode each ASCII control byte as a six-byte escape.
+MAX_DRAFT_ROW_BYTES = 6 * MAX_DRAFT_TEXT_BYTES + MAX_ATTACHMENTS * MAX_DRAFT_ATTACHMENT_BYTES + 1024
+RECOVERY_PREFIX = 'recovery-'
+
 
 _MISS = object()
 _DRAFT_MISS = object()
@@ -38,7 +43,7 @@ def _decode_draft(payload):
         return None
     text = value.get('text', '')
     attachments = value.get('attachments', [])
-    if not isinstance(text, str) or len(text.encode('utf-8')) > MAX_DRAFT_BYTES:
+    if not isinstance(text, str) or len(text.encode('utf-8')) > MAX_DRAFT_TEXT_BYTES:
         return None
     if not isinstance(attachments, list) or len(attachments) > 256:
         return None
@@ -47,7 +52,7 @@ def _decode_draft(payload):
         try:
             ref = persistable_attachment(item, strict_local=True)
             if ref is not None and (set(item) - set(ref)
-                                    or len(json.dumps(item, ensure_ascii=False).encode()) > 64 * 1024):
+                                    or len(json.dumps(item, ensure_ascii=False).encode()) > MAX_DRAFT_ATTACHMENT_BYTES):
                 ref = None
         except (TypeError, ValueError, RecursionError):
             ref = None
@@ -299,10 +304,12 @@ class ChatStateRepository(QObject):
             if scope not in index:
                 if len(index) >= 256:
                     return False
-                if scope.kind == 'workspace_draft' and sum(
-                        s.kind == scope.kind and s.owner == scope.owner for s in index) >= 20:
+                # Recovery rows must not consume the original composer's last slot.
+                if (scope.kind == 'workspace_draft' and not scope.child.startswith(RECOVERY_PREFIX)
+                        and sum(s.kind == scope.kind and s.owner == scope.owner
+                                and not s.child.startswith(RECOVERY_PREFIX) for s in index) >= 20):
                     return False
-            if size > MAX_DRAFT_BYTES or size + sum(v[0] for s, v in index.items() if s != scope) > 16 * 1024 * 1024:
+            if size > MAX_DRAFT_ROW_BYTES or size + sum(v[0] for s, v in index.items() if s != scope) > 16 * 1024 * 1024:
                 return False
             index.pop(scope, None)
             index[scope] = (size, state['updatedAt'])

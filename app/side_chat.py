@@ -542,9 +542,9 @@ class SideChat(QObject):
             return False
         # Hydration normally starts this job.  Calling it here also covers a
         # draft opened before the remote workspace connection was available.
-        from .draft_attachments import remote_dispatch_ready, restored_reference_unavailable
+        from .draft_attachments import remote_dispatch_ready, restored_reference_unavailable, unavailable_attachment_message
         if any(restored_reference_unavailable(self.controller, record, item) for item in attachments):
-            self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
+            self.controller.toast.emit(unavailable_attachment_message(attachments))
             return False
         if attachments:
             count = len(attachments)
@@ -555,7 +555,7 @@ class SideChat(QObject):
             self.controller.toast.emit("附件正在上传到服务器，上传完成后再发送")
             return False
         if not remote_dispatch_ready(self.controller, record, attachments):
-            self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
+            self.controller.toast.emit(unavailable_attachment_message(attachments))
             return False
         item = {"id": uuid.uuid4().hex, "question": question, "answer": "", "state": "queued",
                 "timestamp": int(time.time() * 1000)}

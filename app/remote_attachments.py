@@ -22,6 +22,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject
 
 from . import remote_paths
+from .draft_attachments import FILE_CHANGED_TEXT, local_file_changed
 from .remote_requests import RemoteRequests
 
 # The model's remote ``read`` tool fetches a whole file with one fs/readFile
@@ -127,8 +128,14 @@ class RemoteAttachments(QObject):
                 items.remove(item); changed = True
                 continue
             try:
-                size = os.path.getsize(local)
-            except OSError:
+                stat = os.stat(local)
+                if local_file_changed(item, stat):
+                    item.update(uploadError=FILE_CHANGED_TEXT, retryable=False, unavailable=True)
+                    self.b.toast.emit(FILE_CHANGED_TEXT)
+                    changed = True
+                    continue
+                size = stat.st_size
+            except (OSError, ValueError, TypeError):
                 reject(item, '无法读取附件')
                 changed = True
                 continue

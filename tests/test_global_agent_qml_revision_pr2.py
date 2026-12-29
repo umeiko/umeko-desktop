@@ -149,8 +149,28 @@ def _render():
             QMetaObject.invokeMethod(page, 'openAgentNow', Q_ARG('QVariant', 'agent'), Q_ARG('QVariant', 'agents'))
         else:
             restored = editor.property('text')
+    reopened = editor.property('text')
+
+    def navigate_to(identifier):
+        assert QMetaObject.invokeMethod(page, 'openAgentNow', Q_ARG('QVariant', identifier),
+                                        Q_ARG('QVariant', 'agents'))
+        app.processEvents()
+
+    editor.setProperty('text', 'repeat')
+    assert QMetaObject.invokeMethod(page, 'send', Q_ARG('QVariant', 'repeat'), Q_ARG('QVariant', False))
+    token = [key for key, method, _ in sdk.calls if method == 'send'][-1]
+    navigate_to('')
+    navigate_to('agent')
+    assert editor.property('text') == sdk.text == 'repeat'
+    sdk._revision += 1
+    sdk.text = ''
+    sdk.response.emit(token, {'ok': True, 'result': {}})
+    QTest.qWait(30)
+    assert editor.property('text') == ''
+    navigate_to('')
+    assert sdk.text == ''
     return {'text': result, 'afterMatchingAck': matching, 'restored': restored,
-            'reopened': editor.property('text')}
+            'reopened': reopened}
 
 
 class GlobalAgentQmlRevisionTests(unittest.TestCase):

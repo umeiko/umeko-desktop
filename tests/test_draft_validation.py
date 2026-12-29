@@ -22,6 +22,20 @@ def _payload(*, scroll, attachments=None):
 
 
 class DraftValidationTests(unittest.TestCase):
+    def test_bad_web_ports_and_controls(self):
+        from types import SimpleNamespace
+        from app.draft_attachments import remote_dispatch_ready
+        controller = SimpleNamespace(_remote_project_for_workspace=lambda _: {"environment": "server"})
+        record = SimpleNamespace(workspace="remote")
+        good = dict(id="good", kind="web", path="https://example.org:65535/a")
+        for suffix in (":bad/a", ":65536/a", ":0/a", ":/a", "/a\x7f", "/a\x80", "/a\x9f", "/a\t"):
+            with self.subTest(suffix=suffix):
+                bad = dict(good, id="bad", path="https://example.org" + suffix)
+                row = _decode_draft(_payload(scroll=0, attachments=[bad, good]))
+                self.assertEqual([ref["id"] for ref in row["attachments"]], ["good"])
+                self.assertFalse(remote_dispatch_ready(controller, record, [bad, good]))
+                self.assertTrue(remote_dispatch_ready(controller, record, [good]))
+
     def test_reject_conflicting_sources_and_invalid_auxiliary_fields(self):
         local = dict(id="file", kind="file", localFile=True, path=str(Path.cwd() / "note.txt"))
         remote = dict(local, source="remote", environment="server", platform="linux",

@@ -35,13 +35,21 @@ def _server_path(path, platform):
     return PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute()
 
 
+def _has_control(value):
+    return any(ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f for c in value)
+
+
 def _consistent_reference(item, kind, path):
     for key in ("path", "localPath", "serverPath", "remotePath", "url"):
         if key not in item:
             continue
         value = item[key]
-        if (not isinstance(value, str) or not value.strip() or any(ord(c) < 32 for c in value)
+        if (not isinstance(value, str) or not value.strip() or _has_control(value)
                 or ".." in value.replace("\\", "/").split("/")):
+            return False
+    for key in ("initialFolder", "host"):
+        value = item.get(key)
+        if isinstance(value, str) and _has_control(value):
             return False
     source = item.get("source")
     if source not in (None, "local", "remote"):
@@ -120,6 +128,7 @@ def persistable_attachment(item, *, strict_local=False):
         try:
             url = urlsplit(path)
             if (url.scheme not in {"http", "https"} or not url.hostname or url.username is not None
+                    or url.netloc.endswith(":") or url.port == 0
                     or any(c.isspace() for c in url.netloc) or "\\" in url.netloc):
                 return None
         except ValueError:
@@ -248,6 +257,20 @@ def _local_image_bytes(path):
         return None
 
 
+FILE_CHANGED_TEXT = "附件文件已发生变化，请重新选择后再发送。"
+
+
+def unavailable_attachment_message(items):
+    if any(isinstance(item, dict) and item.get("uploadError") == FILE_CHANGED_TEXT for item in items):
+        return FILE_CHANGED_TEXT
+    return "草稿附件不可用，请移除或重新添加"
+
+
+def local_file_changed(item, stat):
+    return ((item.get("size") is not None and int(item["size"]) != stat.st_size)
+            or (item.get("mtimeNs") is not None and str(item["mtimeNs"]) != str(stat.st_mtime_ns)))
+
+
 def prepare_attachments_for_send(items, *, image_paths_only=False):
     """Prepare ephemeral prompt attachments and image payloads.
 
@@ -266,11 +289,8 @@ def prepare_attachments_for_send(items, *, image_paths_only=False):
         if item.get("localFile") and not _is_remote(item) and item.get("path"):
             try:
                 stat = Path(item["path"]).stat()
-                expected_size = item.get("size")
-                expected_mtime = item.get("mtimeNs")
-                if (expected_size is not None and int(expected_size) != int(stat.st_size)) or (
-                        expected_mtime is not None and str(expected_mtime) != str(getattr(stat, "st_mtime_ns", 0))):
-                    return [], [], "附件文件已发生变化，请重新选择后再发送。"
+                if local_file_changed(item, stat):
+                    return [], [], FILE_CHANGED_TEXT
             except (OSError, ValueError, TypeError):
                 return [], [], "附件已移动、删除或不可用，请重新选择后再发送。"
         if item.get("kind") != "image" or image_paths_only:
