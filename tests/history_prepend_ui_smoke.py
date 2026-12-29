@@ -171,6 +171,19 @@ with tempfile.TemporaryDirectory() as directory:
                 pause(16)
         pause(100)
         stats['scroll'] = max(b-a for a, b in zip(ticks, ticks[1:])) * 1000
+        ticks[:] = ticks[-1:]
+        for direction, key in ((-1, 'wheelUpPx'), (1, 'wheelDownPx')):
+            start_y = view.property('contentY')
+            for _ in range(12):
+                invoke('scrollWheel', direction * 140)
+                assert view.property('scrollDirection') == direction
+                pause(16)
+            # Let the frame queue drain and the directional margin expire.
+            wait(lambda: not view.property('pendingWheelPixels') and not view.property('scrollDirection'))
+            stats[key] = view.property('contentY') - start_y
+            assert direction * stats[key] > 0, stats
+        pause(100)
+        stats['wheelGapMs'] = max(b-a for a, b in zip(ticks, ticks[1:])) * 1000
         if sys.platform == 'win32':
             import psutil
             stats['rss'] = psutil.Process().memory_info().peak_wset / 1048576
