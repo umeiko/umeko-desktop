@@ -81,22 +81,24 @@ PY
   exit 0
 fi
 
+list_only=false
 jobs=${CI_UI_SMOKE_JOBS:-}
 shard_spec=${CI_UI_SMOKE_SHARD:-}
 while (( $# > 0 )); do
   case "$1" in
+    --list) list_only=true; shift ;;
     --jobs)
-      if (( $# < 2 )); then echo 'Usage: bash scripts/ci-ui-smokes.bash [--jobs N] [--shard K/N]' >&2; exit 2; fi
+      if (( $# < 2 )); then echo 'Usage: bash scripts/ci-ui-smokes.bash [--list] [--jobs N] [--shard K/N]' >&2; exit 2; fi
       jobs=$2
       shift 2
       ;;
     --shard)
-      if (( $# < 2 )); then echo 'Usage: bash scripts/ci-ui-smokes.bash [--jobs N] [--shard K/N]' >&2; exit 2; fi
+      if (( $# < 2 )); then echo 'Usage: bash scripts/ci-ui-smokes.bash [--list] [--jobs N] [--shard K/N]' >&2; exit 2; fi
       shard_spec=$2
       shift 2
       ;;
     *)
-      echo 'Usage: bash scripts/ci-ui-smokes.bash [--jobs N] [--shard K/N]' >&2
+      echo 'Usage: bash scripts/ci-ui-smokes.bash [--list] [--jobs N] [--shard K/N]' >&2
       exit 2
       ;;
   esac
@@ -105,7 +107,7 @@ if [[ -z $jobs ]]; then
   jobs=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 fi
 if [[ ! $jobs =~ ^[1-9][0-9]*$ ]]; then
-  echo 'Usage: bash scripts/ci-ui-smokes.bash [--jobs N] [--shard K/N]' >&2
+  echo 'Usage: bash scripts/ci-ui-smokes.bash [--list] [--jobs N] [--shard K/N]' >&2
   exit 2
 fi
 shard_index=1
@@ -238,12 +240,91 @@ smokes=(
   tests/briefing_playback_ui_smoke.py
 )
 
+# Preserve the existing Linux CI scope. These legacy scripts were outside
+# the timed suite (including Windows-only checks). Remove an entry to opt it
+# in. New *_ui_smoke.py files are included by default, in bytewise order.
+excluded=(
+  tests/about_native_fallback_ui_smoke.py
+  tests/about_ui_smoke.py
+  tests/api_proxy_ui_smoke.py
+  tests/async_compaction_ui_smoke.py
+  tests/attachment_ui_smoke.py
+  tests/auto_update_ui_smoke.py
+  tests/background_job_details_ui_smoke.py
+  tests/browser_control_ui_smoke.py
+  tests/browser_dom_ui_smoke.py
+  tests/chat_drop_ui_smoke.py
+  tests/chat_width_hover_ui_smoke.py
+  tests/chat_width_ui_smoke.py
+  tests/chatbox_audio_ui_smoke.py
+  tests/chatbox_ui_smoke.py
+  tests/common_providers_ui_smoke.py
+  tests/context_diagnosis_ui_smoke.py
+  tests/cowork_mode_switch_ui_smoke.py
+  tests/cowork_quick_launch_ui_smoke.py
+  tests/document_modes_ui_smoke.py
+  tests/document_preview_ui_smoke.py
+  tests/external_pet_qml_ui_smoke.py
+  tests/image_preview_decode_ui_smoke.py
+  tests/installer_ui_smoke.py
+  tests/markdown_table_ui_smoke.py
+  tests/mcp_add_ui_smoke.py
+  tests/message_actions_ui_smoke.py
+  tests/network_retry_ui_smoke.py
+  tests/notifications_ui_smoke.py
+  tests/output_limit_ui_smoke.py
+  tests/page_controls_ui_smoke.py
+  tests/preferences_ui_smoke.py
+  tests/provider_plugins_ui_smoke.py
+  tests/question_navigation_ui_smoke.py
+  tests/reasoning_effect_ui_smoke.py
+  tests/remote_project_toast_ui_smoke.py
+  tests/reply_file_ui_smoke.py
+  tests/request_headers_ui_smoke.py
+  tests/selection_click_ui_smoke.py
+  tests/settings_interaction_ui_smoke.py
+  tests/settings_loading_ui_smoke.py
+  tests/sidebar_ui_smoke.py
+  tests/streaming_ui_smoke.py
+  tests/study_buddy_ui_smoke.py
+  tests/system_character_ui_smoke.py
+  tests/task_records_ui_smoke.py
+  tests/theme_ui_smoke.py
+  tests/tool_catalog_ui_smoke.py
+  tests/tooltip_click_ui_smoke.py
+  tests/tray_ui_smoke.py
+  tests/umeko_control_ui_smoke.py
+  tests/webview_ui_smoke.py
+  tests/white_theme_ui_smoke.py
+  tests/window_resize_ui_smoke.py
+  tests/windows_webview_ui_smoke.py
+  tests/workbench_ui_smoke.py
+)
+declare -A known=()
+for script in "${smokes[@]}" "${excluded[@]}"; do
+  known["$script"]=1
+done
+discover_smokes() {
+  local LC_ALL=C script
+  for script in tests/*_ui_smoke.py; do
+    if [[ -f "$script" && ! ${known["$script"]+present} ]]; then
+      smokes+=("$script")
+    fi
+  done
+}
+discover_smokes
+
 selected=()
 for i in "${!smokes[@]}"; do
   if (( (i % shard_total) + 1 == shard_index )); then
     selected+=("${smokes[$i]}")
   fi
 done
+
+if $list_only; then
+  if (( ${#selected[@]} )); then printf '%s\n' "${selected[@]}"; fi
+  exit 0
+fi
 
 mkdir -p build
 log_dir=$(mktemp -d "$PWD/build/ui-smokes.XXXXXX")

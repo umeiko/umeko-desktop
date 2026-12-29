@@ -363,13 +363,16 @@ jobs:
 
   checks:
     name: checks
-    needs: [checks-runtime, checks-unit, checks-ui]
+    needs: [changes, checks-runtime, checks-unit, checks-ui, windows-path-checks]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Verify all shared check suites succeeded
         env:
+          SCOPE_RESULT: ${{ needs.changes.result }}
+          WINDOWS_REQUIRED: ${{ github.event_name == 'pull_request' && needs.changes.outputs.packages != 'true' }}
+          WINDOWS_RESULT: ${{ needs.windows-path-checks.result }}
           RUNTIME_RESULT: ${{ needs.checks-runtime.result }}
           UNIT_RESULT: ${{ needs.checks-unit.result }}
           UI_RESULT: ${{ needs.checks-ui.result }}
@@ -377,7 +380,10 @@ jobs:
           echo "checks-runtime: $RUNTIME_RESULT"
           echo "checks-unit:    $UNIT_RESULT"
           echo "checks-ui:      $UI_RESULT"
-          if [[ "$RUNTIME_RESULT" != "success" || "$UNIT_RESULT" != "success" || "$UI_RESULT" != "success" ]]; then
+          echo "windows-path-checks: $WINDOWS_RESULT (required=$WINDOWS_REQUIRED)"
+          if [[ "$SCOPE_RESULT" != success ||
+                ( "$WINDOWS_RESULT" != success && ( "$WINDOWS_RESULT" != skipped || "$WINDOWS_REQUIRED" != false ) ) ||
+                "$RUNTIME_RESULT" != "success" || "$UNIT_RESULT" != "success" || "$UI_RESULT" != "success" ]]; then
             echo "::error::One or more required check suites did not succeed."
             exit 1
           fi
