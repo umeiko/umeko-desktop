@@ -195,6 +195,9 @@ class Terminals(Plugin):
             for terminal in terminals:
                 if (terminal.exited or not terminal.backend.isalive()) and not terminal.closed:
                     terminal.close();self.publish_list()
+                    with self.lock:
+                        if all(row.closed and not row.grants for row in self.terminals.values()):
+                            self.context.emit({'event': 'terminal.exited', 'arguments': {}})
                 if visible and terminal.id in views and terminal.revision!=terminal.last_frame:
                     try:self.context.publish('terminal.frame',terminal.frame())
                     except (ValueError,PluginError):pass

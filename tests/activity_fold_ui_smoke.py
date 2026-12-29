@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from time import monotonic
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -11,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 os.environ["UMEKO_LANGUAGE"] = "zh"
 
-from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt
+from PySide6.QtCore import QEventLoop, QTimer, QEvent, QMetaObject, QPointF, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtTest import QTest
 from main import create_application
@@ -36,12 +35,21 @@ with TemporaryDirectory(prefix="umeko-activity-fold-") as profile:
     engine.warnings.connect(lambda errors: warnings.extend(error.toString() for error in errors))
 
     def wait_for(predicate, description):
-        deadline = monotonic() + 10
-        while monotonic() < deadline:
-            value = predicate()
-            if value:
-                return value
-            QTest.qWait(20)
+        loop = QEventLoop()
+        deadline = QTimer()
+        deadline.setSingleShot(True)
+        deadline.timeout.connect(loop.quit)
+        deadline.start(10000)
+        window.afterAnimating.connect(loop.quit)
+        try:
+            while deadline.isActive():
+                value = predicate()
+                if value:
+                    return value
+                window.update()
+                loop.exec()
+        finally:
+            window.afterAnimating.disconnect(loop.quit)
         raise AssertionError((description, backend.messageModel.rowCount(), warnings))
 
     def lookup(name):
@@ -371,11 +379,32 @@ with TemporaryDirectory(prefix="umeko-activity-fold-") as profile:
         return wait_for(lambda: next((item for item in descendants(window.contentItem())
                                      if item.objectName() == name and item.isVisible()), None), name)
 
-    click(visible_item("toggleActivityProcess_1_0"), 15, 10)
-    window.grabWindow()
-    click(visible_item("toggleTools_1_210000"), 12, 10)
-    window.grabWindow()
-    click(visible_item("toggleToolDetail_inspect"), 80, 10)
+    def click_settled(name, x, y):
+        # Both retained panes can contain the same object names. Resolve the
+        # visible delegate again after polish and require a stable hit point.
+        previous = None
+
+        def ready():
+            nonlocal previous
+            window.grabWindow()
+            item = next((item for item in descendants(window.contentItem())
+                         if item.objectName() == name and item.isVisible() and item.isEnabled()
+                         and item.width() > x and item.height() > y), None)
+            if item is None:
+                previous = None
+                return None
+            point = item.mapToScene(QPointF(x, y)).toPoint()
+            current = (item, point, item.size())
+            stable = current == previous
+            previous = current
+            if stable and window.contentItem().contains(point):
+                return item
+
+        click(wait_for(ready, name), x, y)
+
+    click_settled("toggleActivityProcess_1_0", 15, 10)
+    click_settled("toggleTools_1_210000", 12, 10)
+    click_settled("toggleToolDetail_inspect", 80, 10)
     other_editor = visible_item("toolDetail_inspect")
     assert other_editor is not vision_editor and other_editor.property("text").endswith("Other session output")
     assert "Updated vision result" not in other_editor.property("text")

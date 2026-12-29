@@ -153,7 +153,20 @@ try:
     click('desktopPluginMenuButton')
     wait(lambda:not find('desktopPluginSessionMenu').property('animating'),'Filtered menu did not settle')
     assert find('desktopPluginQuickList').property('count')==9
+    # Reorder the same delegates while the pointer is down, then retry normally.
+    first, _, third = manager.sessionPlugins[:3]
+    row = find('openDesktopPlugin_' + first['id'])
+    point = row.mapToScene(row.boundingRect().center()).toPoint()
+    QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, point)
+    with patch.dict(manager.entries[first['id']], name=third['name']), \
+            patch.dict(manager.entries[third['id']], name=first['name']):
+        manager.changed.emit()
+        assert row.objectName() == 'openDesktopPlugin_' + third['id']
+        QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, point)
+        assert not manager.page and find('desktopPluginSessionMenu').property('desiredOpen')
+    manager.changed.emit()
     click('openDesktopPlugin_file-tree')
+    assert manager.page['id'] == 'file-tree'
     wait(lambda:find('fileTreeEntries') is not None and find('fileTreeEntries').property('count')>=3,'Tree did not load')
     assert window.property('page')=='chat';assert find('webPane').property('mode')=='plugin'
     wait(lambda:not find('webPane').property('moving'),'Pane animation did not settle');window.grabWindow().save(str(out/'file-tree.png'))

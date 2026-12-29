@@ -5,6 +5,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,8 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
-from PySide6.QtCore import QMetaObject, Q_ARG, Qt, QTimer
-from PySide6.QtTest import QTest
+from PySide6.QtCore import QEventLoop, QMetaObject, Q_ARG, Qt, QTimer
 from app.transcript_index import Snapshot, PAGE_ROWS
 from app.storage import Store
 from main import create_application
@@ -43,11 +43,27 @@ with tempfile.TemporaryDirectory(prefix='umeko-history-window-') as temporary:
             stack.extend(item.childItems())
         return None
 
-    def wait(check, timeout=20):
-        until = time.monotonic()+timeout
-        while time.monotonic()<until:
-            QTest.qWait(10);time.sleep(.001)
-            if check(): return
+    observe_seconds = 20
+
+    def wait_until(check):
+        # Wake on model/view progress. The existing GUI heartbeat also covers
+        # worker events (threading.Event) that have no Qt notification.
+        loop = QEventLoop()
+        deadline = QTimer()
+        deadline.setSingleShot(True)
+        deadline.start(observe_seconds * 1000)
+        signals = (deadline.timeout, timer.timeout, window.afterAnimating,
+                   app.clipboard().dataChanged, backend.chatChanged)
+        for signal in signals:
+            signal.connect(loop.quit)
+        try:
+            while deadline.isActive():
+                if check():
+                    return
+                loop.exec()
+        finally:
+            for signal in signals:
+                signal.disconnect(loop.quit)
         raise AssertionError('Timeout: '+str(warnings))
 
     def jump(row):
@@ -67,13 +83,14 @@ with tempfile.TemporaryDirectory(prefix='umeko-history-window-') as temporary:
             timer.start(10)
             started = time.monotonic()
             backend.openSession('fixture')
-            wait(lambda: backend.activeSession=='fixture')
+            wait_until(lambda: backend.activeSession=='fixture')
             view = find('conversation')
-            wait(lambda: not view.property('restoring') and view.property('atYEnd')
+            wait_until(lambda: not view.property('restoring') and view.property('atYEnd')
                  and not backend.messageModel.partialHistory
                  and backend.messageModel.isReady(backend.messageModel.rowCount()-2))
             opened = time.monotonic()-started
-            QTest.qWait(100)
+            wait_until(lambda: (tail := find('messageBubble_'+str(backend.messageModel.rowCount()-1)))
+                       and tail.isVisible())
             assert disk_pages and set(disk_pages) <= {0,1,2}, disk_pages
             assert len(backend._chat_model._prepared) <= 16
             assert backend._view.follow_tail
@@ -86,20 +103,27 @@ with tempfile.TemporaryDirectory(prefix='umeko-history-window-') as temporary:
             # Pause one obsolete range to make the spinner and priority ordering
             # observable, then jump across several distant ranges.
             entered, release = threading.Event(), threading.Event()
+            released = Future()
             prepared_ranges = []
             prepare = backend._chat_model._presentation.prepare
             def prepare_range(rows, cancelled):
                 prepared_ranges.append(min(rows) if rows else -1)
                 if 400 in rows:
-                    entered.set();release.wait(3)
+                    entered.set()
+                    released.set_result(release.wait(observe_seconds))
                 return prepare(rows, cancelled)
             with patch.object(backend._chat_model._presentation,'prepare',prepare_range):
-                jump(400);wait(entered.is_set)
-                spinner = find('historyLoading_400')
-                assert spinner and spinner.isVisible() and spinner.property('running')
-                for row in (800,1600,2000):jump(row)
-                QTest.qWait(60);release.set()
-                wait(lambda: backend.messageModel.isReady(2000) and not view.property('restoring'))
+                try:
+                    jump(400);wait_until(entered.is_set)
+                    spinner = find('historyLoading_400')
+                    assert spinner and spinner.isVisible() and spinner.property('running')
+                    for row in (800,1600,2000):jump(row)
+                    wait_until(lambda: (spinner := find('historyLoading_2000')) and spinner.isVisible())
+                finally:
+                    release.set()
+                if not released.result(timeout=observe_seconds):
+                    raise AssertionError('History preparation resumed before explicit release')
+                wait_until(lambda: backend.messageModel.isReady(2000) and not view.property('restoring'))
                 assert not ({800,1600} & set(prepared_ranges)), prepared_ranges
                 assert backend._view.scroll_index==2000, backend._view.scroll_index
             assert len(backend._chat_model._prepared)<=16
@@ -109,11 +133,11 @@ with tempfile.TemporaryDirectory(prefix='umeko-history-window-') as temporary:
             original = source.read_bytes()
             backend.copyChatSelection(json.dumps({'anchor':{'row':2000,'block':-100000,'offset':0},
                 'cursor':{'row':2001,'block':2147483647,'offset':0},'expanded':{}}))
-            wait(lambda:'value-2001-29' in app.clipboard().text())
+            wait_until(lambda:'value-2001-29' in app.clipboard().text())
             assert 'Formatted' in app.clipboard().text() and 'println!' in app.clipboard().text()
             assert '<html' not in app.clipboard().text()
             backend.setTheme('dark');backend.setFontScale(1.3)
-            wait(lambda:not view.property('restoring'))
+            wait_until(lambda:not view.property('restoring'))
             assert source.read_bytes()==original
 
             # Recreate the session record as on a fresh launch with a saved
@@ -126,9 +150,9 @@ with tempfile.TemporaryDirectory(prefix='umeko-history-window-') as temporary:
             backend.newSession();backend._pool.records.pop(previous.key,None)
             disk_pages.clear();started=time.monotonic()
             backend.openSession('fixture')
-            wait(lambda:backend.activeSession=='fixture')
+            wait_until(lambda:backend.activeSession=='fixture')
             view = find('conversation')
-            wait(lambda:not view.property('restoring') and view.property('atYEnd')
+            wait_until(lambda:not view.property('restoring') and view.property('atYEnd')
                  and backend.messageModel.isReady(backend.messageModel.rowCount()-1))
             reopened = time.monotonic()-started
             assert backend._view.transcript.parsed_entries==0
