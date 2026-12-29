@@ -128,6 +128,9 @@ NODE_HOST = [
 ]
 NODE_WINDOWS = [
     ('powershell-text-files', 'Windows PowerShell writes UTF-8 and appends using the existing file encoding'),
+    ('background-jobs', 'Windows disposal after root exit accepts an empty tree'),
+    ('background-jobs', 'Windows disposal after root exit reaps an orphaned writer'),
+    ('background-jobs', 'Windows standalone disposal keeps logs if the host misses its three-second stop deadline'),
     ('background-jobs', 'child log deletion retries at shutdown after a Windows file handle closes'),
     ('subagent-retention', 'completed child retention uses short defaults and preserves saved overrides'),
     ('subagent-ui',
