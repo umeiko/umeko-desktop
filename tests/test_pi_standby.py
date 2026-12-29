@@ -56,16 +56,19 @@ class StandbyTests(unittest.TestCase):
                        gateway="http://127.0.0.1:1/", token="fixture", sessionSkills={}, piCapabilities={})
         self.pool.start(record, self.node, bridge or self.bridge, payload, spool_events=spool)
 
-    def ready(self, record):
+    def ready(self, record, *, cached=()):
         timer = QTimer()
         timer.setSingleShot(True)
         timer.timeout.connect(self.loop.quit)
         timer.start(30000)
         self.loop.exec()
         self.assertTrue(self.events)
-        self.assertTrue(all(owner is record for owner, _ in self.events))
+        # Previously warmed sessions can still deliver their own state/done.
+        self.assertTrue(all(owner is record or any(owner is prior for prior in cached)
+                            for owner, _ in self.events))
         # Multiple events can drain in the same spool tick.
-        event = next(event for _, event in self.events if event["type"] in ("ready", "error", "exit"))
+        event = next(event for owner, event in self.events
+                     if owner is record and event["type"] in ("ready", "error", "exit"))
         self.assertEqual(event["type"], "ready", event.get("message"))
         return event["startupMetrics"]
 
@@ -162,7 +165,7 @@ class StandbyTests(unittest.TestCase):
             self.pool.touch(record, current=True)
             self.events.clear()
             self.start(record)
-            self.ready(record)
+            self.ready(record, cached=cached)
             record.ready = True
             cached.append(record)
         self.pool.touch(self.draft, current=True)

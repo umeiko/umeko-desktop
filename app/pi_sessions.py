@@ -445,7 +445,7 @@ class PiSessionPool(QObject):
             if record.key in self._idle_timers:
                 self._schedule_idle(record)
             data = (json.dumps(payload, ensure_ascii=False) + "\n").encode()
-            if claim := self._activations.get(record.process):
+            if isinstance(record.process, QProcess) and (claim := self._activations.get(record.process)):
                 claim.queued.append(data)
             else:
                 record.process.write(data)
@@ -943,7 +943,7 @@ class PiSessionPool(QObject):
             return
         self._cancel_catalogs(record)
         self.subagent_admission.remove_waiters(process)
-        if process in self._activations:
+        if isinstance(process, QProcess) and process in self._activations:
             self._activations.pop(process).timer.stop()
             process.kill()
         else:
@@ -1072,7 +1072,7 @@ class PiSessionPool(QObject):
             self.discard_standby()
         for record in self.records.values():
             if record.process:
-                if record.process in self._activations:
+                if isinstance(record.process, QProcess) and record.process in self._activations:
                     record.process.kill()
                 else:
                     self.write(record, {"type": "shutdown"})
