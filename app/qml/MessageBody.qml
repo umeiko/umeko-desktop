@@ -63,7 +63,9 @@ Column {
             previous = next
         }
     }
-    onMessageIndexChanged: rows.resetRows()
+    // Inserting earlier history renumbers the same delegate. Keep its text
+    // documents, highlighters and selection; content edits still reconcile.
+    onMessageIndexChanged: if (!selectionController?.prependingHistory) rows.resetRows()
     onBlockOffsetChanged: rows.resetRows()
 
     // Formulas become images once rendered; until then they stay as source.
