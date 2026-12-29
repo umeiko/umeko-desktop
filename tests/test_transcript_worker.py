@@ -1,16 +1,35 @@
 """Verify parity, cancellation, and prefetch of the async Rust transcript worker."""
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from app.transcript_index import Cancelled, TranscriptRepository
-from app.transcript_worker import TranscriptWorker, find_executable, reset_worker, shared_worker
+from app import transcript_worker
+from app.transcript_worker import TranscriptWorker, find_executable
+
+
+@contextmanager
+def repository_worker(enabled):
+    """Give a test a fresh worker lookup with its own environment."""
+    with patch.dict(os.environ), patch.multiple(transcript_worker, _SHARED_WORKER=None, _SHARED_CHECKED=False):
+        if enabled:
+            os.environ.pop('UMEKO_DISABLE_TRANSCRIPT_WORKER', None)
+        else:
+            os.environ['UMEKO_DISABLE_TRANSCRIPT_WORKER'] = '1'
+        worker = transcript_worker.shared_worker()
+        try:
+            yield worker
+        finally:
+            if worker is not None:
+                worker.close()
 
 
 class TranscriptWorkerTests(unittest.TestCase):
@@ -60,27 +79,27 @@ class TranscriptWorkerTests(unittest.TestCase):
             jsonl = base / 'sample.jsonl'
             self._make_transcript(jsonl, turns=80)
 
-            try:
-                os.environ.pop('UMEKO_DISABLE_TRANSCRIPT_WORKER', None)
-                reset_worker()
-                self.assertIsNotNone(shared_worker(), 'Rust worker must be active for Rust pass')
-                rust_repo = TranscriptRepository(base / 'rust-cache')
-                rust_snap = rust_repo.open(jsonl)
-                rust_recent = rust_repo.open_recent(jsonl, messages=12, chunk=2048)
+            with repository_worker(True) as worker:
+                self.assertIsNotNone(worker)
+                with patch.object(worker, 'scan_entries', wraps=worker.scan_entries) as scan, \
+                     patch.object(worker, 'scan_tail', wraps=worker.scan_tail) as tail, \
+                     patch.object(worker, 'read_compact', wraps=worker.read_compact) as compact:
+                    rust_repo = TranscriptRepository(base / 'rust-cache')
+                    rust_snap = rust_repo.open(jsonl)
+                    rust_recent = rust_repo.open_recent(jsonl, messages=12, chunk=2048)
                 rust_capped_repo = TranscriptRepository(base / 'rust-cache-capped')
                 rust_capped = rust_capped_repo.open_recent(jsonl, messages=200, chunk=2048, max_bytes=32768, min_messages=8)
+                scan.assert_called()
+                tail.assert_called()
+                compact.assert_called()
 
-                os.environ['UMEKO_DISABLE_TRANSCRIPT_WORKER'] = '1'
-                reset_worker()
-                self.assertIsNone(shared_worker(), 'Python fallback pass must disable shared_worker')
+            with repository_worker(False) as worker:
+                self.assertIsNone(worker)
                 py_repo = TranscriptRepository(base / 'py-cache')
                 py_snap = py_repo.open(jsonl)
                 py_recent = py_repo.open_recent(jsonl, messages=12, chunk=2048)
                 py_capped_repo = TranscriptRepository(base / 'py-cache-capped')
                 py_capped = py_capped_repo.open_recent(jsonl, messages=200, chunk=2048, max_bytes=32768, min_messages=8)
-            finally:
-                os.environ.pop('UMEKO_DISABLE_TRANSCRIPT_WORKER', None)
-                reset_worker()
 
             self.assertEqual(rust_snap.count, py_snap.count)
             self.assertEqual(rust_snap.native_count, py_snap.native_count)
