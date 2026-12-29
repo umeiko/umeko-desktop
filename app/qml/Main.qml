@@ -1941,6 +1941,7 @@ ApplicationWindow {
                                        + (sidebarStatus.visible ? " · " + sidebarStatus.text : "")
                                        + (modelData.extraFeatures ? " · " + modelData.extraFeatures.join(" · ") : "")
                                        + (sidebarItem.coworkDraft ? " · " + I18n.t("草稿") : "")
+                    Accessible.onPressAction: if (rowMouse.enabled) window.selectSidebar(modelData)
                     ActionButton {
                         id: projectPlusButton
                         parent: sidebarItem.reordering ? rowVisual : sidebarItem
