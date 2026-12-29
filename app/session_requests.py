@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 import time
 import uuid
 
+from .pi_sessions import is_stopping
 from PySide6.QtCore import QTimer
 
 
@@ -219,7 +220,7 @@ class SessionRequests:
                     sessions = self.b.sessionGroup.sessions()
                 row, record = self.target(request.target, sessions)
                 if (self.b.kernelBusy or request.target in self.b._management_jobs
-                        or record and (record.busy or record.approval or record.async_compaction_running
+                        or record and (record.busy or is_stopping(record) or record.approval or record.async_compaction_running
                                        or record.key in self.running)):
                     continue
                 if not record:

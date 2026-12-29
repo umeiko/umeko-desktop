@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy, hashlib, json, os, re, time
 from collections import OrderedDict, deque
 from pathlib import Path
+from .pi_sessions import is_stopping
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl
 from .workbench import allowed_widget
 
@@ -408,7 +409,7 @@ class WidgetChannel(QObject):
 
     def flush_state(self,state):
         record=self.record_for(state)
-        if record is None:return
+        if record is None or is_stopping(record):return
         for row in state['messages']:
             if row['delivery']!='pending':continue
             identifier=row['widgetId']
@@ -416,14 +417,20 @@ class WidgetChannel(QObject):
                     or not self.m.application(identifier) and (state is not self.current or not self.m.session_enabled(identifier))):
                 self.receipt(row,'cancelled',state=state);continue
             if record.busy and (not getattr(record,'ready',False) or getattr(record,'phase','')!='running'):return
-            if not getattr(record,'ready',False) and not row['wake']:continue
+            if not getattr(record,'ready',False) and not row['wake'] and not getattr(record,'cancelled',False):continue
             if not hasattr(self.b,'_write_pi'):continue
             self.receipt(row,'sending',state=state)
             payload={'type':'widget-notify','notification':{key:value for key,value in row.items() if key!='delivery'}}
-            if not record.busy and row['wake']:
-                if not self.b._command_pi('widget-notify',record,notification=payload['notification']):self.receipt(row,'failed',state=state)
-            elif getattr(record,'ready',False):self.b._write_pi(payload,record)
-            else:row['delivery']='pending'
+            try:
+                if not record.busy and (row['wake'] or getattr(record,'cancelled',False)):
+                    if not self.b._command_pi('widget-notify',record,notification=payload['notification']):
+                        self.receipt(row,'failed',state=state)
+                elif getattr(record,'ready',False):
+                    self.b._write_pi(payload,record)
+                else:
+                    row['delivery']='pending'
+            except (OSError, RuntimeError, ValueError) as error:
+                self.receipt(row, 'failed', str(error), state)
 
     def receipt(self,row,status,error='',state=None):
         state=state or self.current
@@ -444,8 +451,13 @@ class WidgetChannel(QObject):
         if event.get('type') in ('ready','session','state'):state=self.remember(record)
         if event.get('type')=='widget_delivery':
             row=next((row for row in state['messages'] if row['id']==event.get('id')),None)
-            if row and (state is self.current or self.m.application(row['widgetId'])):self.receipt(row,event.get('status','failed'),event.get('error',''),state)
+            if row and (state is self.current or self.m.application(row['widgetId'])):
+                if event.get('status') == 'cancelled' and is_stopping(record):
+                    self.receipt(row, 'pending', state=state)
+                else:
+                    self.receipt(row,event.get('status','failed'),event.get('error',''),state)
         elif event.get('type') in ('ready','done'):self._flush_timer.start()
         elif event.get('type')=='exit':
+            self._flush_timer.start()
             for row in state['messages']:
                 if row['delivery'] in ('sending','queued'):self.receipt(row,'failed','Agent 进程已退出',state)

@@ -585,9 +585,10 @@ const activeBackgroundJobs = new Map();
 const steeredBackgroundResults = new Map();
 const backgroundOutputReads = new Set();
 function backgroundResultView(entry) {
-  if (entry?.type !== "custom_message" || entry.customType !== backgroundResultType ||
-      entry.details?.version !== 1 || !Array.isArray(entry.details.jobs)) return undefined;
-  return { role: "notice", text: "", customType: backgroundResultType, backgroundJobs: entry.details.jobs,
+  const details = entry?.type === "custom" ? entry.data : entry?.details;
+  if (entry?.customType !== backgroundResultType ||
+      details?.version !== 1 || !Array.isArray(details.jobs)) return undefined;
+  return { role: "notice", text: "", customType: backgroundResultType, backgroundJobs: details.jobs,
     entryId: entry.id, timestamp: entry.timestamp };
 }
 let backgroundResults = [], backgroundResultSession, backgroundDelivery, backgroundDispatch;
@@ -616,7 +617,8 @@ function scheduleBackgroundResults() {
     const session = runtime.session, sessionId = session.sessionManager.getSessionId();
     if (sessionId !== backgroundResultSession) return;
     if (session.isStreaming && !blockedSessions.has(session) && backgroundResults.length &&
-        backgroundResults.every(result => backgroundResultContexts.get(result)?.generationContextId === currentRun?.generationContextId)) {
+        backgroundResults.every(result => !backgroundResultContexts.get(result)?.turnSignal?.aborted &&
+          backgroundResultContexts.get(result)?.generationContextId === currentRun?.generationContextId)) {
       const message = backgroundResultMessage(backgroundResults);
       backgroundResults = [];
       steeredBackgroundResults.set(message.details.id, message);
@@ -636,17 +638,29 @@ function scheduleBackgroundResults() {
     // without an owner retain the legacy live-selection behaviour.
     const groups = new Map();
     for (const result of results) {
-      const contextId = backgroundResultContexts.get(result)?.generationContextId || "";
+      const owner = backgroundResultContexts.get(result);
+      const contextId = JSON.stringify([owner?.generationContextId || "", !!owner?.turnSignal?.aborted]);
       if (!groups.has(contextId)) groups.set(contextId, []);
       groups.get(contextId).push(result);
     }
-    const [generationContextId, selected] = groups.entries().next().value || ["", []];
+    const [selectedKey, selected] = groups.entries().next().value || ["", []];
     for (const [contextId, group] of groups) {
-      if (contextId === generationContextId && group === selected) continue;
+      if (contextId === selectedKey) continue;
       backgroundResults.push(...group);
     }
+    const owner = backgroundResultContexts.get(selected[0]);
+    if (owner?.turnSignal?.aborted) {
+      // Pi custom entries are visible to transcript readers but never to the model.
+      const manager = session.sessionManager;
+      const id = manager.appendCustomEntry(backgroundResultType, {version: 1, jobs: selected});
+      emit({type: "background_job_receipt", row: backgroundResultView(manager.getEntry(id))});
+      publishBackgroundJobs(sessionId);
+      scheduleBackgroundResults();
+      return;
+    }
     backgroundDelivery = sessionId;
-    void execute({ type: "background-job-results", generationContextId, ...backgroundResultContexts.get(selected[0])?.config, results: selected }).finally(() => {
+    void execute({ type: "background-job-results", generationContextId: owner?.generationContextId || "",
+      ...owner?.config, results: selected }).finally(() => {
       backgroundDelivery = undefined;
       if (runtime?.session.sessionManager.getSessionId() === sessionId) publishBackgroundJobs(sessionId);
       scheduleBackgroundResults();
@@ -2776,6 +2790,7 @@ function stopRun() {
       : !idle || cleanups.some(item => item.cleanup !== "done") ? "failed" : "done";
     const unconfirmed = !result || cleanups.some(item => item.remaining === null);
     const remaining = cleanups.flatMap(item => item.remaining || []);
+    widgetMessages.cancelPending();
     const payload = {type:"stop_state",state,remaining,unconfirmed};
     if (!idle) {
       // Keep the cancelled session sealed. A fresh bridge can resume the saved
@@ -2822,7 +2837,34 @@ function failPendingRename(error) {
   emit({ type: "rename", id: target.id || "", key: target.key, title: target.title, ok: false, error: error?.message || "会话初始化失败，未重命名" });
 }
 
-async function executeInContext(input) {
+// Keep cold notifications in arrival order until Pi has restored the
+// transcript and the initial widget has had first access to its ID set.
+let coldWidgets;
+async function drainColdWidgets(run) {
+  const queue = coldWidgets;
+  if (!queue || queue.owner !== run || queue.draining) return;
+  queue.draining = true;
+  try {
+    if (queue.inputs.length && runtime && !run.cancelled && !closing) {
+      widgetMessages.restoreHistory();
+      queue.ready = true;
+      // Persisted updates need no turn. A new wake can wait indefinitely.
+      queue.inputs = queue.inputs.filter(input => !widgetMessages.confirmPersisted(input.notification));
+    }
+    for (const input of queue.inputs) {
+      if (closing || run.cancelled || !runtime) {
+        emit({type:"widget_delivery", id:input.notification?.id,
+          status:run.cancelled || closing ? "cancelled" : "failed", error:"Session unavailable"});
+      } else {
+        await execute(input, true);
+      }
+    }
+  } finally {
+    coldWidgets = undefined;
+  }
+}
+
+async function executeInContext(input, replay) {
   writeEvent.flush?.();
   if (["database_activate_response", "database_reset_transport", "database_set_enabled", "database_rollback"].includes(input.type)) {
     const sessionId = input.sessionId || runtime?.session?.sessionManager?.getSessionId();
@@ -2843,9 +2885,21 @@ async function executeInContext(input) {
     }
     return;
   }
+  // Only explicit new inputs reopen an idle session. Queue edits and
+  // automatic reports from the interrupted turn must not restart it.
+  const newQueueInput = ["follow-up", "native-steer", "steer", "terminal-follow-up", "terminal-steer"].includes(input.type)
+    && (input.text || input.images?.length);
+  if (!executing && !stopWork && !closing && runtime && (input.type === "widget-notify" || newQueueInput))
+    blockedSessions.delete(runtime.session);
+  if (input.type === "widget-notify" && coldWidgets?.ready && !replay &&
+      widgetMessages.confirmPersisted(input.notification)) return;
   if (input.type === "widget-notify" && (stopWork || (runtime?.session && blockedSessions.has(runtime.session)))) {
     emit({type:"widget_delivery",id:input.notification?.id,status:"cancelled",error:"This run was stopped"});
     if (!executing && input.notification?.wake !== false) emit({type:"done",action:input.type});
+    return;
+  }
+  if (input.type === "widget-notify" && coldWidgets && !replay) {
+    coldWidgets.inputs.push(input);
     return;
   }
   if (input.type === "background_job_output") {
@@ -2947,7 +3001,7 @@ async function executeInContext(input) {
     else void inputQueue.submit({...input, type: "native-steer"}).then(() => report(true), () => report(false));
     return;
   }
-  if(input.type==='widget-notify' && runtime && (executing || input.notification?.wake===false)) {
+  if(input.type==='widget-notify' && runtime && (executing || (input.notification?.wake===false && !input.standaloneNotification))) {
     try {await widgetMessages.deliver(input.notification);}catch(error){emit({type:'widget_delivery',id:input.notification?.id,status:'failed',error:error.message});}
     return;
   }
@@ -2976,9 +3030,7 @@ async function executeInContext(input) {
       emit({type:"queue_rejected",text:input.text || "",message:"当前任务已停止，请重新发送这条消息",messageId:input.messageId,...databaseQueueFields(input)});
       return;
     }
-    if (!executing && !closing && runtime &&
-        ["follow-up", "native-steer", "steer", "terminal-follow-up", "terminal-steer"].includes(input.type) &&
-        (input.text || input.images?.length)) {
+    if (!executing && !closing && runtime && newQueueInput) {
       void execute({
         ...input,
         type: "prompt",
@@ -3113,6 +3165,7 @@ async function executeInContext(input) {
     executing = true;
     const warmRun = createRun(input);
     currentRun = warmRun;
+    coldWidgets = {owner:warmRun, inputs:[]};
     try {
       await init(input);
       if (warmRun.cancelled || closing) return;
@@ -3132,11 +3185,14 @@ async function executeInContext(input) {
       }
       if (currentRun === warmRun) currentRun = undefined;
       executing = false;
+      await drainColdWidgets(warmRun);
     }
     return;
   }
   executing = true;
   const run = createRun(input);
+  // Background jobs can finish after another input has reopened the session.
+  generationTaskContext.getStore().turnSignal = run.abortController.signal;
   run.generationContextId = typeof input.generationContextId === "string" ? input.generationContextId : "";
   run.hooks = (run.desktopPrompt && !input.trackTask) || input.type === "compact";
   currentRun = run;
@@ -3144,12 +3200,16 @@ async function executeInContext(input) {
     (input.type === "background-job-results" && !blockedSessions.has(runtime?.session) && !!runtime?.session.model);
   if (adoptedRun) emit({ type: "agent_run" });
   trackingTask = input.type === "prompt" && input.trackTask === true;
+  let pendingNotification = input.type === "widget-notify";
+  let notificationError;
   let snapshotForked = false;
   try {
     if (validEffort(input.reasoningEffort)) reasoningEffort = input.reasoningEffort;
     if (!runtime) {
       if (!input.gateway || !input.token || !Array.isArray(input.models)) throw new Error("Pi 尚未完成初始化，请重新加载会话后重试");
+      coldWidgets = {owner:run, inputs:[]};
       snapshotForked = await init(input) === true;
+      if (input.type !== "widget-notify") void drainColdWidgets(run);
       if (run.cancelled || closing) return;
       applyPendingRename();
     }
@@ -3196,7 +3256,11 @@ async function executeInContext(input) {
     }
     else if (input.type === "widget-notify") {
       if (run.imTurn || run.imExternal) exposeNativeTools(runtime.session);
-      await widgetMessages.deliver(input.notification);
+      // deliver restores and claims the ID synchronously before awaiting
+      // Pi. Let queued steering proceed even if the first turn stays open.
+      pendingNotification = false;
+      const delivery = widgetMessages.deliver(input.notification);
+      await Promise.all([delivery, drainColdWidgets(run)]);
     }
     else if (input.type === "background-job-results") {
       const session = runtime.session;
@@ -3280,6 +3344,7 @@ async function executeInContext(input) {
       if (!inputQueue.hasInterrupts) break;
     }
   } catch (error) {
+    notificationError = error.message;
     if (!(run.cancelled && error?.name === "AbortError")) {
       failPendingRename(error);
       if (input.type === "compact") compactionFailures.get(runtime?.session)?.(error);
@@ -3287,6 +3352,10 @@ async function executeInContext(input) {
     }
   }
   finally {
+    if (pendingNotification) {
+      emit({type:"widget_delivery", id:input.notification?.id,
+        status:run.cancelled || closing ? "cancelled" : "failed", error:notificationError || "Session unavailable"});
+    }
     // Signal stopRun() that the async run body has finished before awaiting stopWork.
     run.finishBody();
     // A failed/aborted model request can leave Pi's native pending queues intact.
@@ -3311,17 +3380,19 @@ async function executeInContext(input) {
       run.imDirectReply = false;
       if (runtime) exposeNativeTools(runtime.session);
     }
+    await drainColdWidgets(run);
     if (currentRun === run) currentRun = undefined;
+    const action = adoptedRun && input.type === "background-job-results" ? "agent-run" : input.type;
     executing = false; adoptedRun = false;
     const adopting = Boolean(runtime && !closing && !runtime.session.isIdle && !blockedSessions.has(runtime.session));
-    emit({ type: "done", action: input.type, ...(adopting ? { adopting: true } : {}) });
+    emit({ type: "done", action, ...(adopting ? { adopting: true } : {}) });
     // A run Pi started while this action was finishing still needs tracking.
     if (adopting) adoptAgentRun(runtime.session);
     scheduleBackgroundResults();
   }
 }
 
-function execute(input) {
+function execute(input, replay = false) {
   const supplied = input && typeof input === "object" ? input : {};
   const taskConfig = {
     ...(supplied.generation && typeof supplied.generation === "object" ? {generation: supplied.generation} : {}),
@@ -3330,7 +3401,7 @@ function execute(input) {
   return generationTaskContext.run({
     generationContextId: typeof supplied.generationContextId === "string" ? supplied.generationContextId : "",
     config: taskConfig,
-  }, () => executeInContext(supplied));
+  }, () => executeInContext(supplied, replay));
 }
 
 async function shutdown() {

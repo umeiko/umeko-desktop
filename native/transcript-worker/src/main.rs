@@ -509,12 +509,15 @@ fn automatic_vision_role(entry: &Value) -> Option<&'static str> {
 }
 
 fn background_job_role(entry: &Value) -> Option<&'static str> {
-    if entry.get("type").and_then(Value::as_str) != Some("custom_message")
-        || entry.get("customType").and_then(Value::as_str) != Some("umeko-background-job-result")
-    {
+    if entry.get("customType").and_then(Value::as_str) != Some("umeko-background-job-result") {
         return None;
     }
-    let details = entry.get("details")?.as_object()?;
+    let details = match entry.get("type")?.as_str()? {
+        "custom" => entry.get("data"),
+        "custom_message" => entry.get("details"),
+        _ => None,
+    }?
+    .as_object()?;
     if details.get("version").and_then(Value::as_i64) != Some(1) {
         return None;
     }

@@ -352,6 +352,8 @@ class TranscriptIndexTests(unittest.TestCase):
                 job = {'id':str(i), 'command':'echo one', 'status':state, 'output':{'stdout':'out'}}
                 entry = dict(type='custom_message', customType='umeko-background-job-result', id=str(i),
                              parentId=str(i-1) if i else 'a', details={'version':1, 'jobs':[job]})
+                if state == 'killed':
+                    entry.update(type='custom', data=entry.pop('details'))
                 stream.write(json.dumps(entry) + '\n')
             stream.write(json.dumps(self.message('f', '2', 'assistant', 'All done', stopReason='stop')) + '\n')
         before = self.file.read_bytes()

@@ -352,7 +352,7 @@ class GroupChat(QObject):
     def send(self, store, args, *, poke):
         members = self.members()
         recipient, recipients, targets = self.resolve_send_targets(store, args, members, poke=poke)
-        if len(self.bus.outbox) + len(targets) > 256:
+        if len(self.bus.outbox) + len(getattr(self.bus, 'inflight', {})) + len(targets) > 256:
             raise ValueError('群聊投递队列已满')
         text = 'user 拍了拍你' if poke else self.bus.text(args, 'text', 4000, False)
         quote_id = None if poke else args.get('quoteId')

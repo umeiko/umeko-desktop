@@ -284,6 +284,135 @@ class GlobalAgentTests(unittest.TestCase):
         bus.request('im.sent', dict(id=run.id, deliveryId=delivery['deliveryId'], ok=True, error=''), 'im-bot')
         done.assert_called_once_with({'ok':True, 'status':'sent'})
 
+    def test_warm_im_result_after_stop(self):
+        with patch.object(self.source, 'process', Mock()), patch.object(self.source, 'ready', True):
+            self.check_im_result_after_stop()
+
+    def test_cold_im_result_after_stop(self):
+        self.check_im_result_after_stop()
+
+    def check_im_result_after_stop(self):
+        bus, run, request = self.start_im_dispatch()
+        self.g.observe(self.source, {'type':'done'})
+        self.g.execute('reply', {'requestId':request, 'result':'answer'}, self.b._view)
+        self.source.phase, self.source.cancelled, self.source.ready = 'running', True, True
+        self.g.tick()
+        self.b._command_pi.assert_not_called()
+        self.assertIn(request, run.delegations)
+        self.source.phase = 'idle'
+        self.g.observe(self.source, {'type':'done'})
+        self.g.tick()
+        self.assertEqual(self.b._command_pi.call_args.kwargs['imTurn'], run.id)
+        self.assertFalse(run.waiting or run.delegations)
+
+    def test_direct_and_group_input_wait_for_stop(self):
+        self.b._pool.write = Mock()
+        for warm in (True, False):
+            self.source.process, self.source.ready = Mock() if warm else None, warm
+            self.source.phase, self.source.cancelled = 'running', True
+            self.assertEqual(self.g.handle('send', {'id':self.id, 'text':'direct'})['status'], 'queued')
+            self.g.tick()
+            self.b._pool.write.assert_not_called()
+            self.b._command_pi.assert_not_called()
+            self.source.phase = 'idle'
+            self.g.tick()
+            self.assertEqual(self.b._command_pi.call_args.kwargs['text'], 'direct')
+            self.assertEqual(self.g.handle('send', {'id':self.id, 'text':'idle'})['status'], 'accepted')
+            self.assertEqual(self.b._command_pi.call_args.kwargs['text'], 'idle')
+            self.b._command_pi.reset_mock()
+            self.source.phase = 'running'
+            self.g.enqueue_group_message({'targetId':'agent:'+self.id, 'name':'one'},
+                {'author':'user','id':1,'text':'group','poke':False}, 'user',
+                {'members':[], 'files':[], 'instruction':'read', 'chain':'chain'})
+            self.g.tick()
+            self.b._pool.write.assert_not_called()
+            self.b._command_pi.assert_not_called()
+            self.source.phase = 'idle'
+            self.g.tick()
+            update = self.b._command_pi.call_args.kwargs['notification']
+            self.assertEqual(update['data']['text'], 'group')
+            self.g.observe(self.source, {'type':'widget_delivery', 'id':update['id'], 'status':'delivered'})
+            self.assertFalse(self.g.outbox)
+            self.b._command_pi.reset_mock()
+
+    def test_warm_chat_task_and_reply_after_stop(self):
+        with patch.object(self.source, 'process', Mock()), patch.object(self.source, 'ready', True), \
+                patch.object(self.b._view, 'process', Mock()), patch.object(self.b._view, 'ready', True):
+            self.check_chat_task_and_reply_after_stop()
+
+    def test_cold_chat_task_and_reply_after_stop(self):
+        self.check_chat_task_and_reply_after_stop()
+
+    def check_chat_task_and_reply_after_stop(self):
+        caller = self.b._view
+        caller.workspace = self.temp.name
+        for access in ('', 'read'):
+            self.source.phase, self.source.cancelled = 'running', True
+            request = self.g.execute('chat', {'targetId':'agent:'+self.id, 'text':'question', 'access':access}, caller)['requestId']
+            self.g.tick()
+            self.b._command_pi.assert_not_called()
+            self.source.phase = 'idle'
+            self.g.observe(self.source, {'type':'done'})
+            self.g.tick()
+            target = self.b._command_pi.call_args.args[1]
+            update = self.b._command_pi.call_args.kwargs['notification']
+            self.assertEqual(update['requestId'], request)
+            self.g.observe(target, {'type':'widget_delivery', 'id':update['id'], 'status':'delivered'})
+            self.assertEqual(self.g.requests[request]['status'], 'running')
+            self.b._command_pi.reset_mock()
+            caller.phase, caller.cancelled = 'running', True
+            self.g.execute('reply', {'requestId':request,'result':'answer'}, target)
+            self.g.tick()
+            self.b._command_pi.assert_not_called()
+            caller.phase = 'idle'
+            self.g.tick()
+            reply = self.b._command_pi.call_args.kwargs['notification']
+            self.assertEqual(reply['data']['result'], 'answer')
+            self.g.observe(caller, {'type':'widget_delivery', 'id':reply['id'], 'status':'delivered'})
+            self.b._command_pi.reset_mock()
+
+    def test_failed_reply_and_cancelled_group_are_reported(self):
+        self.b.toast = Mock()
+        key = self.dispatch()['requestId']
+        self.g.tick()
+        update = self.b._command_pi.call_args.kwargs['notification']
+        self.g.observe(self.b._view, {'type':'widget_delivery','id':update['id'],'status':'delivered'})
+        self.g.execute('reply', {'requestId':key,'result':'answer'}, self.b._view)
+        self.g.tick()
+        reply = self.b._command_pi.call_args.kwargs['notification']
+        self.g.observe(self.source, {'type':'widget_delivery','id':reply['id'],'status':'failed','error':'offline'})
+        self.assertEqual(self.g.requests[key]['status'], 'failed')
+        self.assertEqual(self.g.requests[key]['replyDelivery'], 'failed')
+        self.assertIn('offline', self.g.error)
+        self.g.enqueue_group_message({'targetId':'agent:'+self.id, 'name':'one'},
+            {'author':'user','id':42,'text':'group','poke':False}, 'user',
+            {'members':[], 'files':[], 'instruction':'read', 'chain':'chain'})
+        self.g.tick()
+        group = self.b._command_pi.call_args.kwargs['notification']
+        self.g.observe(self.source, {'type':'widget_delivery','id':group['id'],'status':'cancelled'})
+        self.assertEqual(self.g.group_deliveries[group['id']]['status'], 'cancelled')
+        self.assertIn('#42', self.g.error)
+        self.assertEqual(self.b.toast.emit.call_count, 2)
+
+    def test_wrong_session_receipt_cannot_fail_request(self):
+        key = self.dispatch()['requestId']
+        self.g.tick()
+        delivery = self.b._command_pi.call_args.kwargs['notification']['id']
+        event = {'type':'widget_delivery', 'id':delivery, 'status':'failed'}
+        self.g.observe(self.source, event)
+        self.assertEqual(self.g.requests[key]['status'], 'sending')
+        self.assertIn(delivery, self.g.outbox)
+        self.g.observe(self.b._view, event)
+        self.assertEqual(self.g.requests[key]['status'], 'failed')
+
+    def test_cancelled_delivery_settles_without_timeout(self):
+        key = self.dispatch()['requestId']
+        self.g.tick()
+        update = self.b._command_pi.call_args.kwargs['notification']
+        self.g.observe(self.b._view, {'type':'widget_delivery','id':update['id'],'status':'cancelled'})
+        self.assertNotIn(update['id'], self.g.outbox)
+        self.assertEqual(self.g.requests[key]['status'], 'failed')
+
     def test_late_delegation_restores_im_tool_and_requires_a_new_delivery(self):
         bus, run, request = self.start_im_dispatch()
         self.im_delivery(bus, run, True)

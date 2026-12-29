@@ -6,6 +6,7 @@ import threading
 import time
 import uuid
 
+from .pi_sessions import is_stopping
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QLocalServer
 
@@ -32,6 +33,10 @@ def message_rows(messages, *, terminal=False):
                      "error": bool(row.get("error")), "tools": tools, "compaction": compaction,
                      **({"entryId": row.get("entryId")} if terminal else {})})
     return rows
+
+
+def _stopping(host, record):
+    return is_stopping(record) or record.key in host.stop_pending
 
 
 class TerminalHost(QObject):
@@ -273,7 +278,8 @@ class TerminalHost(QObject):
             "phase": ("loading-history" if record.key in self.loading and not record.loaded else
                       "waiting" if record.key in self.waiting else record.phase),
             "busy": record.busy or (record.key in self.loading and not record.loaded), "failed": record.failed,
-            "cancelled": record.cancelled, "compacting": record.compaction_running,
+            "completion": record.terminal_completion,
+            "stopping": _stopping(self, record), "cancelled": record.cancelled, "compacting": record.compaction_running,
             "historyError": self.history_error.get(record.key, ""),
             "historyEarlier": self._has_earlier(record),
             "queue": [{**row, "text": row["text"][:500]} for row in [*record.queue, *self.pending.get(record.key, [])][:100]],
@@ -313,8 +319,15 @@ class TerminalHost(QObject):
         return all(not item.get("hold") and not item["text"].startswith("!")
                    for item in queue)
 
-    def _return_pending(self, record):
+    def _return_pending(self, record, *, preserve_new=False):
         pending = self.pending.pop(record.key, [])
+        if preserve_new:
+            new = [item for item in pending if item.get("afterStop")]
+            pending = [item for item in pending if not item.get("afterStop")]
+            if new:
+                for item in new:
+                    item.pop("afterStop")
+                self.pending[record.key] = new
         if pending:
             payload = {"event": "queue_returned", "followUp": [
                 ("/compact " if item["mode"] == "compact" else "") + item["text"] for item in pending]}
@@ -329,6 +342,8 @@ class TerminalHost(QObject):
 
     def _event(self, record, event):
         kind = event.get("type")
+        if kind == "done" and event.get("action") == "background-job-results":
+            return
         if kind == "tool" and event.get("name") == "background_job":
             call = event.get("id")
             if event.get("state") == "running" and event.get("args", {}).get("action") == "wait":
@@ -341,9 +356,11 @@ class TerminalHost(QObject):
                 if not waits:
                     del self.waiting[record.key]
         elif kind in ("done", "exit"):
+            self.stop_pending.discard(record.key)
+            record.terminal_completion += 1
             self.waiting.pop(record.key, None)
             if record.cancelled or (record.failed and (record.action != "compact" or kind == "exit")):
-                self._return_pending(record)
+                self._return_pending(record, preserve_new=record.cancelled)
         if record.terminal_clients and kind in ("queue_rejected", "queue_returned", "notice"):
             payload = {"event": kind}
             for key in ("text", "message", "messageId", "followUp", "steering"):
@@ -356,6 +373,8 @@ class TerminalHost(QObject):
             for socket in tuple(self.protocol_peers):
                 if self.peers.get(socket) is record:
                     fields = {key: event[key] for key in ("type", "text", "message", "name", "id", "path", "state") if key in event}
+                    if kind in ("done", "exit"):
+                        fields["completion"] = record.terminal_completion
                     self._write(socket, {"event": "runtime", "value": fields})
         self._dirty(record)
 
@@ -405,7 +424,7 @@ class TerminalHost(QObject):
 
     def _drain(self, record):
         queue = self.pending.get(record.key)
-        if not queue or record.key in self.loading or record.approval:
+        if not queue or record.key in self.loading or record.approval or _stopping(self, record):
             return
         if record.busy and (record.phase != "running" or record.action != "prompt"):
             return
@@ -556,7 +575,8 @@ class TerminalHost(QObject):
             if c._view is record:
                 c.approvalChanged.emit()
         elif operation == "abort":
-            self._return_pending(record)
+            if not _stopping(self, record):
+                self._return_pending(record)
             if record.phase == "loading":
                 self.stop_pending.add(record.key)
             else:
@@ -597,7 +617,7 @@ class TerminalHost(QObject):
         if operation == "compact" and (compact_queued or (record.busy and record.action == "compact")):
             raise ValueError("A /compact is already running or queued.")
         if operation == "steer" and compact_queued:
-            if record.phase == "running" and record.action == "prompt" and record.queue and not record.stop_token:
+            if record.phase == "running" and record.action == "prompt" and record.queue and not _stopping(self, record):
                 self.controller._write_pi({"type": "terminal-steer"}, record)
             if not text:
                 return
@@ -605,7 +625,7 @@ class TerminalHost(QObject):
         if (operation == "send" and not hold and record.key in self.waiting and text
                 and self._steerable([*record.queue, {"text": text}]) and not self.pending.get(record.key)):
             operation = "steer"
-        if operation == "steer" and record.phase == "running" and record.action == "prompt" and not record.stop_token:
+        if operation == "steer" and record.phase == "running" and record.action == "prompt" and not _stopping(self, record):
             if not text:
                 self.controller._write_pi({"type": "terminal-steer"}, record)
                 return
@@ -621,7 +641,7 @@ class TerminalHost(QObject):
             record.terminal_owned = True
             record.stale = bool(record.process)
         queue = self.pending.get(record.key)
-        if not queue and record.key not in self.loading:
+        if not queue and record.key not in self.loading and not _stopping(self, record):
             if operation == "compact" and not record.busy:
                 if record.file and self.controller._request_compaction(record, text):
                     return
@@ -634,7 +654,7 @@ class TerminalHost(QObject):
         if len(queue) >= 20:
             raise ValueError("The pending queue is full")
         queue.append({"id": str(time.monotonic_ns()), "text": text, "mode": operation if operation == "compact" else "followUp",
-                      "hold": hold, "acp": acp, "autoSerial": record.auto_compaction_serial})
+                      "afterStop": _stopping(self, record), "hold": hold, "acp": acp, "autoSerial": record.auto_compaction_serial})
 
     def close(self):
         self.flush.stop()

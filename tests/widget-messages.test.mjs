@@ -58,6 +58,13 @@ test('passive updates do not wake the model and failures have explicit receipts'
   assert.equal(events.at(-1).status,'failed');assert.match(events.at(-1).error,/transport closed/);
   await assert.rejects(channel.deliver({...update('d'),message:''}),/Invalid Widget/);
   assert.equal(sent.length,1);
+  fail=false;
+  await channel.deliver(update('c'));
+  assert.equal(sent.length,2);
+  channel.cancelPending();
+  assert.equal(events.at(-1).status,'cancelled');
+  await channel.deliver(update('c'));
+  assert.equal(sent.length,3);
 });
 
 import {createLoopReview} from '../runtime/widget-messages.mjs';
