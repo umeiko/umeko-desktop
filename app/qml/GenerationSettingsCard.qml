@@ -37,10 +37,22 @@ SectionCard {
     readonly property var imagePresets: backend.imageProviderPresets
     readonly property var allPresets: imagePresets.concat(backend.decisionProviderPresets || [], backend.embeddingProviderPresets || [])
     readonly property var account: accounts.find(p => p.id === providerId) || null
+    property bool showExternalIrodori: false
+    readonly property bool externalRequested: kind === "speech" && !!root.Window.window?.pendingExternalIrodori
+    onExternalRequestedChanged: {
+        if (externalRequested) {
+            showExternalIrodori = true
+            const win = root.Window.window
+            Qt.callLater(() => { win.pendingExternalIrodori = false })
+        }
+    }
     readonly property bool isIrodoriAccount: !!account && (account.presetId === "irodori-tts" || account.localCapability === "speech-irodori-service")
+    onIsIrodoriAccountChanged: if (isIrodoriAccount) showExternalIrodori = false
     readonly property string savedImagePromptInstructions: account?.imagePromptInstructions || ""
     readonly property string imagePromptSource: JSON.stringify([providerId, savedImagePromptInstructions])
-    readonly property bool toolReady: !!account && !!modelId && (kind !== "speech" || account.api === "plugin" || isIrodoriAccount || !!voiceValue)
+    readonly property bool toolReady: !!account && !!modelId
+        && (!isIrodoriAccount || !!backend.irodoriTts?.state?.ready)
+        && (kind !== "speech" || account.api === "plugin" || isIrodoriAccount || !!voiceValue)
     readonly property var imagePreset: kind === "image" && account ? imagePresets.find(p => p.id === (account.imagePresetId || account.presetId) && !p.custom) || null : null
     readonly property var imageLimits: imagePreset ? imagePreset.modelDetails.find(m => m.id === modelId) || null : null
     readonly property var choices: defaultChoices(accounts, kind, allPresets)
@@ -138,21 +150,10 @@ SectionCard {
             }
             Item { Layout.fillWidth: true }
         }
-        Loader {
-            id: irodoriSpeechLoader
-            active: root.kind === "speech"
-            visible: active
-            Layout.fillWidth: true
-            sourceComponent: Component {
-                IrodoriSpeechSettings {
-                    width: parent ? parent.width : 0
-                }
-            }
-        }
         ActionButton {
             visible: root.kind === "speech"
             quiet: true
-            text: I18n.t("本地引擎") + " · Haidass / GPT-SoVITS / Qwen3-TTS"
+            text: I18n.t("本地引擎") + " · Haidass Irodori-TTS v5 / Qwen3-TTS / GPT-SoVITS"
             objectName: root.kind === "speech" ? "toggleSpeechPluginEngines" : ""
             onClicked: pluginEngines.active = !pluginEngines.active
         }
@@ -168,7 +169,7 @@ SectionCard {
                     Layout.fillWidth: true
                     spacing: 8
                     readonly property var manager: backend.localCapabilities
-                    readonly property var ids: ["speech-output", "speech-qwen3", "speech-irodori"]
+                    readonly property var ids: ["speech-irodori", "speech-output", "speech-qwen3"]
                     readonly property string currentId: ids[enginePicker.currentIndex] || ids[0]
                     readonly property var providers: visible && manager ? manager.providerRows : []
                     readonly property int selected: ids.indexOf(providers.find(p => p.providerId && p.providerId === root.providerId)?.id)
@@ -257,7 +258,7 @@ SectionCard {
                                 objectName: root.kind === "speech" ? "speechLocalEngine" : ""
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 120
-                                model: ["GPT-SoVITS", "Qwen3-TTS", "Irodori-TTS v5"]
+                                model: ["Haidass Irodori-TTS v5", "GPT-SoVITS", "Qwen3-TTS"]
                                 currentIndex: Math.max(0, engines.selected)
                             }
                         }
@@ -327,6 +328,24 @@ SectionCard {
                         sourceComponent: VoiceCloneDialog { onClosed: cloneLoader.active = false }
                         onLoaded: item.start(engines.currentId)
                     }
+                }
+            }
+        }
+        ActionButton {
+            objectName: root.kind === "speech" ? "toggleExternalIrodoriService" : ""
+            visible: root.kind === "speech" && !root.isIrodoriAccount
+            quiet: true
+            text: I18n.t("外部 Irodori-TTS 服务（自备引擎 / HTTP 地址）")
+            onClicked: root.showExternalIrodori = !root.showExternalIrodori
+        }
+        Loader {
+            id: irodoriSpeechLoader
+            active: root.kind === "speech" && (root.isIrodoriAccount || root.showExternalIrodori)
+            visible: active
+            Layout.fillWidth: true
+            sourceComponent: Component {
+                IrodoriSpeechSettings {
+                    width: parent ? parent.width : 0
                 }
             }
         }

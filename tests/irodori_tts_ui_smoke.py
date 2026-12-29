@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import socket
 import struct
 import sys
 import tempfile
@@ -27,6 +28,8 @@ os.environ.update(
 from PySide6.QtCore import QMetaObject, QObject, Qt, Q_ARG
 from PySide6.QtTest import QTest
 
+from app import irodori
+from app.generation import generation_config
 from app.local_capabilities import LocalCapabilities
 from app.storage import Store
 from app.voice_input import wav_bytes_from_pcm16
@@ -121,11 +124,25 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
 
         # Populate LocalCapabilities with Irodori-TTS + ASR + missing legacy GPT-SoVITS / Qwen3-TTS
         # to verify Irodori is #1 AND uninstalled legacy TTS engines are hidden on fresh installs (I7).
+        backend.store.data['providers'].append({
+            'id': 'local-v5', 'api': 'plugin', 'pluginId': 'haidass-irodori-tts', 'models': [],
+            'name': 'Haidass Irodori-TTS v5', 'localCapability': 'speech-irodori',
+            'generationCapabilities': ['speech'], 'generationModels': [irodori.MODEL],
+        })
+        assert backend.saveMultimodalSettings(json.dumps({'speech': {
+            'providerId': 'local-v5', 'model': irodori.MODEL, 'toolEnabled': True,
+        }}))
+        original = dict(backend.store.data['multimodal']['speech'])
+        tool = generation_config(backend.store.data)['speech']
+        assert tool['provider'] == 'Haidass Irodori-TTS v5'
         manager = backend.localCapabilities
         manager._apply_catalog({
             'root': manager.root,
             'platform': 'windows-x64',
             'assets': [
+                {'id': 'irodori-engine', 'capability': 'speech-irodori', 'kind': 'engines',
+                 'version': '5.0.0', 'names': ['Haidass Irodori-TTS v5'] * 2,
+                 'state': 'missing', 'paths': {}, 'removable': False},
                 {'id': 'asr-engine', 'capability': 'speech-input', 'kind': 'engines',
                  'version': '0.1.0', 'names': ['语音转写引擎', 'Speech recognition engine'],
                  'state': 'missing', 'paths': {}, 'removable': False},
@@ -139,7 +156,11 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         }, None)
         QTest.qWait(100)
 
-        # 1. Verify Local Capabilities shows speech-irodori-service as #1 in speech section and hides uninstalled legacy TTS
+        speech_ids = [row['id'] for row in manager.providerRows
+                      if row['id'].startswith('speech-') and row['id'] != 'speech-input']
+        assert speech_ids == ['speech-irodori', 'speech-output', 'speech-qwen3', 'speech-irodori-service'], speech_ids
+
+        # 1. Verify Local Capabilities shows speech-irodori as #1 in speech section and hides uninstalled legacy TTS
         window.openLocalCapabilities('')
         until(lambda: window.findChild(QObject, 'localCapabilitiesDialog') is not None
               and window.findChild(QObject, 'localCapabilitiesDialog').property('opened'), message='LocalCapabilities did not open')
@@ -147,7 +168,12 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         overlay = window.contentItem()
         iro_pkg = require(overlay, 'localCapabilityPackage_speech-irodori-service')
         assert iro_pkg.isVisible()
-        assert '推荐' in str(iro_pkg.property('text'))
+        local = require(overlay, 'localCapabilityPackage_speech-irodori')
+        asr = require(overlay, 'localCapabilityPackage_speech-input')
+        indices = [entry.parentItem().property('index') for entry in (local, asr, iro_pkg)]
+        assert indices[0] < indices[1] < indices[2], indices
+        assert 'Haidass Irodori-TTS v5（推荐）' in local.property('text')
+        assert '外部服务' in iro_pkg.property('text') and '推荐' not in iro_pkg.property('text')
         assert find(overlay, 'localCapabilityPackage_speech-output') is None
         assert find(overlay, 'localCapabilityPackage_speech-qwen3') is None
         dialog.setProperty('packageId', 'speech-irodori-service')
@@ -161,10 +187,10 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         # Old GPT-SoVITS / Qwen3-TTS local engine picker must be gone from new-setup UI!
         assert find(window.contentItem(), 'speechLocalEngine') is None
 
-        # Recommended badge visible in zh
-        badge = require(window.contentItem(), 'irodoriRecommendedBadge')
+        # External service badge visible in zh
+        badge = require(window.contentItem(), 'irodoriExternalBadge')
         assert badge.isVisible()
-        assert badge.childItems()[0].property('text') == '推荐'
+        assert badge.childItems()[0].property('text') == '外部服务'
 
         # Verify B7: Unrelated backend.changed must NOT wipe unsaved deployMode / URL draft!
         deploy_picker = require(window.contentItem(), 'irodoriDeployModePicker')
@@ -179,6 +205,8 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         assert require(window.contentItem(), 'irodoriSpeechSettings').property('draftDeployMode') == 'url'
 
         # Verify I5: Invalid URL fails saveDeploySettings() without triggering test run
+        enable = require(window.contentItem(), 'irodoriEnableButton')
+        assert not enable.isEnabled()
         url_field.setProperty('text', 'not-a-valid-url')
         check_btn = require(window.contentItem(), 'irodoriCheckConnection')
         assert QMetaObject.invokeMethod(check_btn, 'clicked')
@@ -186,10 +214,23 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         assert backend.irodoriTts.state['error'], 'Expected validation error for invalid URL'
         assert not backend.irodoriTts.state['testing'], 'runTestAsync should not run when saveDeploySettings fails'
 
+        with socket.socket() as unused:
+            unused.bind(('127.0.0.1', 0))
+            url_field.setProperty('text', f'http://127.0.0.1:{unused.getsockname()[1]}')
+            assert QMetaObject.invokeMethod(check_btn, 'clicked')
+            until(lambda: not backend.irodoriTts.state['testing'] and '无法连接' in backend.irodoriTts.state['error'])
+        assert backend.store.data['multimodal']['speech'] == original
+        assert generation_config(backend.store.data)['speech'] == tool
+
         # Now save valid URL
         url_field.setProperty('text', mock_server.url)
         save_btn = require(window.contentItem(), 'irodoriSaveDeploy')
         assert QMetaObject.invokeMethod(save_btn, 'clicked')
+        until(lambda: enable.isEnabled())
+        assert not backend.irodoriTts.state['active']
+        assert backend.store.data['multimodal']['speech'] == original
+        assert generation_config(backend.store.data)['speech'] == tool
+        assert QMetaObject.invokeMethod(enable, 'clicked')
         until(lambda: backend.irodoriTts.state['active'] is True and backend.irodoriTts.state['deployMode'] == 'url')
 
         # Verify M6 discovery summary includes ZH-RF, JA-RF, Distilled 48k
@@ -253,7 +294,7 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         # Switch UI language to English and verify translations render cleanly
         backend.setLanguage('en')
         QTest.qWait(150)
-        assert badge.childItems()[0].property('text') == 'Recommended'
+        assert badge.childItems()[0].property('text') == 'External service'
         assert 'Expressive' in str(expr_switch.property('text')) or 'expressive' in str(expr_switch.property('text'))
 
         # Verify restart persistence on disk
@@ -262,6 +303,17 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         assert persisted['multimodal']['speech']['expressivePromptEnabled'] is True
         assert persisted['multimodal']['speech']['expressivePromptExtra'] == '自然温和，少用标签'
         assert persisted['multimodal']['speech']['voice'] == saved_voice_id
+
+        card = require(window.contentItem(), 'speechGenerationSettings')
+        assert card.property('isIrodoriAccount') and card.property('toolReady')
+        legacy = backend.irodoriTts.account()['irodori']
+        legacy['serverUrl'] = 'HTTP://127.0.0.1:7865'
+        legacy.pop('serverUrlExplicit', None)
+        backend.irodoriTts.changed.emit()
+        QTest.qWait(50)
+        assert not card.property('toolReady')
+        switch = require(card, 'speechToolEnabled')
+        assert not switch.isEnabled() and not switch.property('checked')
 
         assert not warnings, f'QML warnings/errors detected: {warnings}'
         print('IRODORI_TTS_UI_SMOKE_OK zh+en, recommended #1, language/expressive/voices/persistence, 0 QML warnings')
