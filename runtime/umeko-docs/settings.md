@@ -13,7 +13,9 @@ Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取�
 - `sessions.reasoning`：`value` 为 `off` 或目标模型实际支持的思考强度；`sessionId` 可指定会话，省略时使用当前调用会话。
 - `agent.defaultReasoning`：`value` 设置新桌面会话的默认思考强度，已有会话继续使用各自设置。模型映射中的自动思考能力设置仍通过 `models.mappings` 配置。
 
-## 设置 → Agent → Umeko Desktop
+## 桌面设置与对应入口
+
+在设置顶部按功能名搜索。任务完成提示音在「常规」，CLI 和资产库在「本地能力与环境」，工具与审批在「权限与工具」，Pi 运行选项在「内核与高级」。
 
 用 `settings.get` 读取 `config.desktop`，用 `desktop.configure` 的 `arguments.config` 局部更新。布尔开关传 JSON 的 `true` 或 `false`。
 
@@ -38,7 +40,7 @@ Agent 可以用 `{"operation":"help","arguments":{"topic":"settings"}}` 读取�
 
 Windows 上 Umeko 在界面线程渲染 Qt Quick 窗口（`QSG_RENDER_LOOP=basic`）。排查图形问题时，可在启动 Umeko 前设置环境变量 `QSG_RENDER_LOOP=threaded` 换回 Qt 的渲染线程。Cowork 的网页代理与额外 CA 在「Cowork 网络设置」配置。Windows 的「检查 Git Bash」在「命令行工具」中。「配置 CLI 到 PATH」在页面底部，用于安装包中的 CLI，详见 [Umeko CLI 与 ACP](cli-acp.md)。
 
-“设置 → Agent → Umeko Desktop”还提供“开机启动 Umeko”和“开机启动 API 代理”，默认均关闭。用户打开后登记当前用户的登录启动项，无需管理员权限。页面从系统注册读取开关状态；重新打开页面或启动新版本时，已启用的注册会更新为当前打包程序路径。源码运行时这两个开关不可用，并显示原因。
+“设置 → 常规”提供“开机启动 Umeko”，“设置 → API 代理服务”提供“开机启动 API 代理”，默认均关闭。用户打开后登记当前用户的登录启动项，无需管理员权限。页面从系统注册读取开关状态；重新打开页面或启动新版本时，已启用的注册会更新为当前打包程序路径。源码运行时这两个开关不可用，并显示原因。
 
 Windows 使用当前用户的 Run 项，macOS 使用 `~/Library/LaunchAgents`，Linux 使用 `$XDG_CONFIG_HOME/autostart`（未指定时为 `~/.config/autostart`）。两个开关共用一个登录启动项；关闭一个只撤销对应功能，两个都关闭才删除注册。登录启动时应用停留在托盘中，不显示主窗口；系统不支持托盘时最小化到任务栏；可从托盘打开或退出。手动启动总会打开应用，能取得实例锁时留下运行标记。登录启动发现同一数据目录已有运行标记时静默退出，已有实例的代理状态保持不变；进程退出遗留的锁会被忽略。如果用户在系统的启动项管理中禁用了 Umeko，需要在系统设置中重新启用。
 
@@ -54,7 +56,7 @@ Agent 可通过 `desktop.startup {"umeko":true,"proxy":false}` 设置这两个�
 
 ### 任务完成提示音
 
-“设置 → Agent → Umeko Desktop”中的提示音是全局偏好。用 `umeko_desktop` 的 `settings.get` 读取 `config.desktop`，再用 `desktop.configure` 更新需要改动的字段。
+“设置 → 常规”中的任务完成提示音是全局偏好。用 `umeko_desktop` 的 `settings.get` 读取 `config.desktop`，再用 `desktop.configure` 更新需要改动的字段。
 
 | 字段 | 默认值 | 可用值 |
 | --- | --- | --- |
@@ -73,7 +75,7 @@ Agent 可通过 `desktop.startup {"umeko":true,"proxy":false}` 设置这两个�
 
 ### 桌面小宠物说话
 
-对应“设置 → Agent → 插件管理 → 桌面小宠物”。用 `widgets.call` 调用 `desktop-pet` 的 `status` 查看当前 `config`，调用 `configure` 局部更新。用返回的 `requestId` 通过 `widgets.result` 确认完成。
+对应“设置 → 桌宠与陪伴”。用 `widgets.call` 调用 `desktop-pet` 的 `status` 查看当前 `config`，调用 `configure` 局部更新。用返回的 `requestId` 通过 `widgets.result` 确认完成。
 
 | 字段 | 默认值 | 可用值 |
 | --- | --- | --- |

@@ -1,0 +1,33 @@
+# Remote workspaces over SSH {#remote}
+
+When your source and build tools live on a server, point a chat at the remote directory. Verify that you have access and can sign in with OpenSSH from a local terminal. Target engines cover Linux and Windows on x64 and ARM64.
+
+[![Remote settings with host, port and platform controls](/images/remote-en.png)](/images/remote-en.png)
+
+## Connect to a host {#connect}
+
+1. Add a host in **Settings → Local & Environment → Remote environments** or from the remote tab in the working directory picker. Enter an SSH alias, hostname or `user@host` and choose the target operating system.
+2. An explicit port overrides the SSH configuration. Leave it blank to use the configured value or the default of 22. For a jump host, configure `ProxyJump` in your local OpenSSH configuration.
+3. Check the connection status and select an existing project directory on the server. Start with a read-only request.
+
+> Report the hostname, current directory, Git branch and uncommitted files. Leave files and dependencies unchanged.
+
+When remote workspaces are enabled, Umeko prepares target engines in the background. Downloading them alone does not connect to a server. Use the remote engine manager to retry or import offline files. Turning the feature off keeps existing downloads.
+
+## Know where files live {#location}
+
+| Operation | Location |
+| --- | --- |
+| Workspace file operations, shell commands, terminal, Git and change review | Selected remote host |
+| Model credentials, conversation history and metadata | Local computer |
+| Upload or download | Specify both local and remote paths |
+
+Try “Download `reports/summary.csv` from the remote project to my local Downloads folder. Keep the original and report both paths.” Use paths valid on each operating system. After switching projects, confirm the host and directory again before writing.
+
+## Recover a connection {#reconnect}
+
+- Check the OpenSSH executable and error shown in settings. Test the same alias and port in a terminal. Keep private key material out of chat.
+- Wait for reconnection. Pending operations can resume. After a timeout, check remote processes, files and Git status before retrying to avoid duplicate work.
+- Check whether local network sharing is enabled in remote settings. To distinguish SSH issues from download problems, ask Umeko to use `remote_network` to report the current route and test an address you are authorized to reach.
+
+See [remote commands, transfers and networking](https://github.com/umeiko/umeko-desktop/blob/main/runtime/umeko-docs/remote-environments.md) for tool details.

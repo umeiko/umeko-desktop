@@ -4,7 +4,7 @@
 
 # Umeko Desktop
 
-**A desktop home for your coding agent.**
+**Work with an AI agent on code, documents and data.**
 
 UMEKO: **Unified Multi-agent Execution Kernel & Orchestrator**
 
@@ -29,143 +29,75 @@ UMEKO: **Unified Multi-agent Execution Kernel & Orchestrator**
 
 </div>
 
----
+Umeko brings [Pi Coding Agent](https://github.com/earendil-works/pi) to Windows, macOS and Linux. Open a project, pick a model and follow the work from the first tool call to the finished file. Keep the conversation open while you review a diff, check a source in the browser or preview a report.
 
-Umeko is a native desktop app for working with [Pi Coding Agent](https://github.com/earendil-works/pi). Keep conversations beside their project folders, follow the agent's work, and connect the model services you choose. Built with Python and Qt Quick for Windows, macOS and Linux.
+![A project conversation with the agent in Umeko Desktop](docs-site/public/images/chat-en.png)
 
-![Project conversations in the pure white theme — English interface](docs/images/chat-white-en.png)
+[Quick start](https://umeiko.github.io/umeko-desktop/en/start/quick-start.html) · [Installation](https://umeiko.github.io/umeko-desktop/en/start/install.html) · [Source build & tests](docs/user-guide.md#run-from-source) · [Troubleshooting](https://umeiko.github.io/umeko-desktop/en/troubleshooting.html)
 
-<details>
-<summary>Explore the workflow · tools, subagents and custom providers</summary>
+## Start with one folder
 
-**See the work without losing the conversation.** Thinking and tool batches expand in place; click tool files to preview them, or right-click for file actions.
+1. **[Download Umeko](#downloads).** Run the Windows MSI, drag the macOS app to Applications or unpack the Linux archive and launch `Umeko/Umeko`. The [release page](https://github.com/umeiko/umeko-desktop/releases) also lists portable Windows ZIPs and earlier builds. Platform availability varies by release. Packages include Python, Qt, Node.js, npm and Pi.
+2. **Connect a model.** In **Settings → Models & Providers**, choose a common provider, add an OpenAI- or Anthropic-compatible API, or import a trusted provider ZIP. Use your own account or API key. [Provider setup](https://umeiko.github.io/umeko-desktop/en/guide/providers.html)
+3. **Drop a folder onto the sidebar**, choose a model and try a small task in a project you know.
 
-![Pure white theme with expanded thinking and grouped tool calls — English interface](docs/images/process-white-en.png)
+> Find where the app saves preferences. Trace one setting from the UI to disk and link to the relevant files. Suggest a regression test. Leave the files unchanged.
 
-**Work with a team of agents.** Open a subagent beside the main chat, queue follow-ups or interrupt its current task. Each conversation keeps its own draft and attachments.
+Expand the tool calls to check which files the agent read. While it works, **Enter** queues a follow-up by default. **Ctrl+S** sends guidance immediately. You can change the default in **Settings → General**.
 
-![Subagent conversation with queued guidance — English interface](docs/images/subagents-white-en.png)
+## From a question to a finished file
 
-**Bring your own provider.** Drop in a ZIP, sign in and configure its models on the same page. Export the SDK and developer Skill directly from the import dialog.
+**Review a change.** Ask a [subagent](https://umeiko.github.io/umeko-desktop/en/guide/subagents.html) to check the tests while the main agent traces the implementation. Inspect the changes in a [Widget](https://umeiko.github.io/umeko-desktop/en/guide/widgets.html), then ask for a summary with links to the files. The [artifact pane](https://umeiko.github.io/umeko-desktop/en/guide/artifacts.html) lets you inspect the result beside the conversation.
 
-![Custom provider import with ZIP drag-and-drop and SDK exports — English interface](docs/images/provider-white-en.png)
+**Repeat a task with Cowork.** Open [Cowork](https://umeiko.github.io/umeko-desktop/en/guide/cowork.html) and choose a role such as Office creator, Paper translator or Morning Briefing. For a recurring task, create a custom role with its own instructions, Skills and actions. Each instance keeps separate conversations and files.
 
-</details>
+![Cowork with built-in roles for everyday tasks](docs-site/public/images/cowork-en.png)
 
-Screenshots show the app in the pure white theme with demo data. The interface comes in Simplified Chinese and English and starts in your system language.
+**Check a number against its sources.** On Windows x64, use a build from `main` after v0.10.1. Open **Cowork → Data analysis** in a local workspace. With **Enable Rubik engine** on, add an orders spreadsheet and a returns policy. Ask for net sales by region and how refunds were counted. Review the sources and SQL in the [Database](https://umeiko.github.io/umeko-desktop/en/guide/database.html) query history. The first request may download the engine and embedding model. Turn Rubik off to work with ordinary attachments.
 
-## Why Umeko
+![The Database sidebar alongside a data analysis conversation](docs-site/public/images/database-en.png)
 
-| | What you get |
+## Choose what the agent can use
+
+| To… | Start here |
 | --- | --- |
-| **Pi, on your desktop** | Native file and shell tools, Skills, extensions, MCP, session branching and automatic context compaction. |
-| **A workspace for each conversation** | Project folders, independent tasks, persistent history and a resizable sidebar. Queue follow-ups or steer running work with **Ctrl+S**. |
-| **Readable agent work** | Foldable thinking and tool history, colored code blocks, inline attachments, stable scrolling and text selection across messages. |
-| **Your model services** | OpenAI-compatible and Anthropic providers, per-model context limits and vision settings, plus importable account-provider plugins. |
-| **An API for your other tools** | An optional OpenAI / Anthropic API proxy, model aliases, LAN access and named, revocable API keys. |
-| **A little personality** | Pure White (default), Grass Green, Dark and Sea-salt Blue themes, selectable characters and appearance packs. Select **Disable characters** in the main character picker for a simple robot, standard prompts and arrow controls. |
+| Work on another machine | Connect an [SSH workspace](https://umeiko.github.io/umeko-desktop/en/guide/remote.html). Check the selected host and working directory before running commands. |
+| Read images, dictate or generate media | Configure [multimodal capabilities](https://umeiko.github.io/umeko-desktop/en/guide/media.html) and manage optional [local components](https://umeiko.github.io/umeko-desktop/en/guide/local-capabilities.html). |
+| Reuse context and routine tasks | Explore [QuoteMem memory](https://umeiko.github.io/umeko-desktop/en/guide/memory.html), [automation](https://umeiko.github.io/umeko-desktop/en/guide/automation.html) and [Skills, extensions and MCP](https://umeiko.github.io/umeko-desktop/en/guide/skills.html). |
+| Use a terminal or editor | Try the experimental [CLI and ACP adapter](https://umeiko.github.io/umeko-desktop/en/guide/cli-acp.html). With the same profile, you can resume a desktop session from the terminal. |
+| Connect another client | Enable the [API proxy](https://umeiko.github.io/umeko-desktop/en/guide/api-proxy.html), map a model alias and issue a separate key for the client. |
+| Personalize the desktop | Choose a [theme or character](https://umeiko.github.io/umeko-desktop/en/guide/appearance.html) or turn on a [desktop pet](https://umeiko.github.io/umeko-desktop/en/guide/widgets.html). |
 
-Pi can deliver images and compact file cards directly with [`submit_to_chatbox`](docs/chatbox-media.md). Click a file to open it; right-click to copy it, reveal it or attach it to chat again. Image previews support wheel zoom, drag to pan and click to close. Drag files anywhere in the chat to attach them and focus the input. Queued messages sit above the composer, where you can edit or delete them; steering interrupts the active run and sends your message immediately. Hover a message for its timestamp and copy action. Double-click selects a word; triple-click selects a paragraph. Pi settings have searchable, nested sections.
-
-On wide windows, hover either blank side margin to reveal a Yanami control and expand or collapse that side. When a model reports an output-length limit, Umeko continues the reply automatically up to five times and keeps completed tools and code blocks together.
-
-Selecting a chat shows a Yanami loading cover while its history loads in the background; when you switch quickly, Umeko opens the last chat you picked. Selected chat text offers a Copy / Select all context menu.
-
-Refresh provider-reported context windows in model settings. Click the context-usage circle to compact an idle conversation; automatic compaction follows Pi's own policy. Each compaction appears as a collapsible history event. See [context windows and compaction](docs/context-compaction.md).
-
-Background task completion uses [native desktop notifications](docs/notifications.md) while the window is minimized or in the tray; tasks lasting more than three minutes also notify while the window is visible. Click a notification to return to its conversation. Closing the main window keeps agents running in the system tray; right-click the Yanami avatar to quit.
-
-## Get started
-
-Use the [download buttons above](#downloads) for your platform. For a portable Windows copy, download the ZIP from [Releases](https://github.com/umeiko/umeko-desktop/releases/latest), extract the entire folder and run `Umeko.exe`.
-
-| Platform | Package | Launch |
-| --- | --- | --- |
-| Windows x64 | `windows-x64-*.msi` | Run the installer, then open Umeko from the Start menu |
-| macOS Apple Silicon | `macos-arm64-*.dmg` or `.zip` | Drag `Umeko.app` to Applications |
-| macOS Intel | `macos-x64-*.dmg` or `.zip` | Drag `Umeko.app` to Applications |
-| Linux x64 | `linux-x64.tar.gz` | `Umeko/Umeko` |
-
-Package names include the version and source commit. **Node.js, npm, Python, Qt, Pi and file-search binaries are bundled**. Linux needs a graphical desktop and the Qt runtime libraries. macOS packages are ad-hoc signed and not notarized; install from the [drag-to-Applications DMG](docs/macos-dmg.md), while automatic updates use the ZIP. See the [platform notes](docs/user-guide.md#requirements).
-
-1. In **Settings → Accounts & Providers**, add a model API, or use **+** to import a trusted provider ZIP.
-2. Open a project folder from the sidebar, or drag one into it.
-3. Choose a model and start a conversation. While the agent is working, **Enter** queues your next message and **Ctrl+S** steers it.
-
-Umeko connects to the model services you configure, using your own accounts and API keys.
-
-**Common providers:** **Settings → Accounts & Providers → Common providers** offers Claude Code, Codex, Kimi Code, DeepSeek, GLM Coding Plan (including Z.ai) and MiniMax subscriptions (M Plan). For GLM and MiniMax, choose China (default) or International in the Key form. Enter an API Key and an optional account alias; endpoints and models are preconfigured, and each additional account gets its own name and model mappings. See [Common provider accounts](https://umeiko.github.io/umeko-desktop/en/guide/providers.html).
-
-Providers and imported plugins stay in your home directory across upgrades. Set a per-provider proxy from its gear, open redacted request details after a failure, and adjust language and text size (50%–200%) in Appearance. See [preferences and upgrades](docs/preferences-and-upgrades.md).
-
-Pi web extensions use the network. Set an npm mirror, an optional `.npmrc` and a CA file under **Settings → Agent → Pi**; see [npm and extension networking](docs/npm-and-network.md).
-
-To update a Windows MSI installation, quit Umeko and run the new MSI. For in-app updates, the separate Yanami installer stops all agents, installs the verified update and restarts Umeko. See [Updates and recovery](docs/updating.md).
-
-## Multimodal models
-
-Open **Settings → Accounts & Providers → Multimodal model options**. Image understanding uses a vision-capable chat model or a separately configured auxiliary vision model. Image generation, speech generation, speech transcription and video generation each have a default model. Add a compatible API provider or import a provider ZIP that supports that capability.
-
-In **Speech transcription**, choose a **Speech to text** model and optionally select a configured chat model for **Text correction**. Turn on **Enable voice input**, then click the composer microphone or hold Right Alt (Right Option on macOS) while Umeko is in the foreground. Transcription fills an editable draft. The optional correction model processes the text after recording ends. See [Multimodal model options](docs-site/en/guide/providers.md#multimodal-models).
-
-## Make it yours
-
-- **Keep a desktop companion:** the official desktop-pet Widget loads with its window hidden. Turn it on under **Settings → Agent → Plugin management → Desktop pet**. It follows task activity at a gentle pace, supports drag/click/right-click interactions, and accepts your own WebP/GIF/PNG or multi-action appearance ZIP. Agents manage it through the [Widget interface](runtime/umeko-docs/widget-plugins.md).
-- **Extend the agent.** Open the widget menu at the bottom right and select **Tools & MCP** to manage Pi extensions and tools. Use **Add MCP** there to connect a server. The embedded Pi terminal is available in **Settings → Agent → Pi**. [Connect MCP](docs-site/en/guide/skills.md#connect-mcp)
-- **Connect an account service:** build a provider ZIP with [umeko-provider-sdk](provider_dev/README.md). The [developer Skill](provider_dev/skills/develop-umeko-provider/SKILL.md) guides an AI through the same public interface; login implementations live in plugins.
-- **Use Umeko as a gateway:** enable **Settings → API Proxy Service**, configure model aliases and create an API key for your other clients. Aliases are organized in [provider submenus with automatic Base URLs](docs/api-proxy-menus.md).
-- **Make your own theme:** custom color themes are portable JSON files. Import, update or delete them under **Settings → Appearance**, and copy a complete creation prompt from the same page. See the [theme format and example](docs/themes.md). Reply mascots react to taps, click combos and holds.
-- **Let the agent manage the app:** with **`umeko_desktop`**, the agent manages providers, plugins, themes, settings, projects, chats and updates in the running app, and the UI refreshes right away. Operations that need idle tasks return a queued job. `/help` points to the bundled [Umeko management documentation](runtime/umeko-docs/README.md), which the agent reads by topic. Umeko provider and theme settings are kept apart from Pi's terminal configuration.
-
-Provider ZIPs and Pi extensions run as local code with your user permissions, so install them from sources you trust. Account credentials use Windows DPAPI or the macOS/Linux system keyring. Conversations stay as local Pi JSONL files. See [local data](docs/user-guide.md#local-data) and [recovery](docs/user-guide.md#factory-recovery).
+Conversations and attachment copies are stored locally. Requests can send project content to the model and tools you choose. Review **Settings → Permissions & Tools** and install extensions and provider plugins only from trusted sources. See [local data and recovery](docs/user-guide.md#local-data).
 
 ## Run from source
 
-Clone this repository, then run the setup for your operating system. Development requires Python 3.10+, Node.js 22.19+ and npm.
+From a clone of this repository, use Python 3.12 and Node.js 24 with npm. Install Rust 1.95+ with Cargo for native components. On Linux, check the [Qt build dependencies](docs/user-guide.md#fcitx5-on-linux) first. Run setup on the target OS to prepare the virtual environment and matching Pi runtime.
 
-**Windows · PowerShell**
+**Windows PowerShell**
 
 ```powershell
 ./setup.ps1
 ./Start-Umeko.cmd
 ```
 
-**macOS / Linux**
+**macOS and Linux**
 
 ```bash
 bash setup.sh
 bash Start-Umeko.sh
 ```
 
-Install Rust 1.88 or later for packaging, then build with `./build.ps1` on Windows or `bash build.sh` on macOS/Linux. CI builds each platform on its native runner and checks the packaged app before uploading it.
+See [build prerequisites](docs/user-guide.md#build), [validation](docs/user-guide.md#validation) and [CI packages](docs/user-guide.md#ci-packages). The screenshots and guides follow `main` and may show features ahead of the latest release.
 
-[Build and platform details](docs/user-guide.md#build) · [Tests](docs/user-guide.md#validation) · [CI packages](https://github.com/umeiko/umeko-desktop/actions/workflows/build.yml)
+## Build an integration
 
-## CLI (experimental)
-
-In the packaged app, open **Settings → Agent → Umeko Desktop → CLI and ACP** and click **Add CLI to PATH**. Close and reopen your terminal, then run the command for your platform in your project directory.
-
-| Platform | CLI launcher | Start a chat | Open the desktop |
-| --- | --- | --- | --- |
-| Windows | `Umeko-cli.exe` next to `Umeko.exe` | `Umeko-cli.exe` | `Umeko-cli.exe desktop` |
-| macOS | `Umeko.app/Contents/Resources/umeko` | `umeko` | `umeko desktop` |
-| Linux | `umeko` next to the `Umeko` desktop executable | `umeko` | `umeko desktop` |
-
-The terminal and desktop share the same profile, providers and Pi sessions. On Windows, substitute `Umeko-cli.exe` for `umeko` in the examples below. See [the setup screenshot and platform commands](docs-site/en/guide/cli-acp.md#add-cli-to-path).
-
-- Run `umeko session list` to find a session, then `umeko chat --resume <id>` to continue it.
-- Use `/models` to choose a model and thinking level or add a provider. Use `/compact [instructions]` to request context compaction.
-- Press **Enter** to queue a follow-up, **Ctrl+S** to steer running work, and **Ctrl+B** to view subagent status.
-- Use `umeko provider save <config.json>` for API providers and `umeko provider install <plugin.zip>` for provider plugins. See [CLI commands and provider configuration](docs-site/en/guide/cli-acp.md#cli).
-
-## ACP integration (experimental)
-
-Register Umeko as a local Agent in an editor that supports Agent Client Protocol. Set the command to the absolute path to `umeko` or `Umeko-cli.exe` on Windows and use `["acp"]` as the argument list. The editor connects over stdio and uses the Pi sessions and providers from the same Umeko profile.
-
-The adapter can create, list and resume sessions, stream text turns, cancel a turn, and switch models and thinking levels. Use an absolute working directory, match the saved directory when resuming, and pass an empty `mcpServers` array. See [ACP setup and example configuration](docs-site/en/guide/cli-acp.md#acp).
+- Connect a service with the [Provider SDK](provider_dev/README.md) or the [provider development Skill](provider_dev/skills/develop-umeko-provider/SKILL.md).
+- Build a side panel with the [Widget SDK](plugin-runtime/README.md) and [bundled examples](umeko-plugins/). See how agents [control Widgets](runtime/umeko-docs/widget-plugins.md), [deliver files](docs/chatbox-media.md) and [manage Umeko](runtime/umeko-docs/README.md).
+- [Report a problem](https://github.com/umeiko/umeko-desktop/issues/new), [open a pull request](https://github.com/umeiko/umeko-desktop/compare) or [improve the docs](https://umeiko.github.io/umeko-desktop/en/reference/contributing.html).
 
 ## Credits
 
-Created by [umeiko](https://github.com/umeiko). Powered by [Pi Coding Agent](https://github.com/earendil-works/pi), [Qt for Python](https://doc.qt.io/qtforpython-6/) and [Pygments](https://pygments.org/).
+Created by [umeiko](https://github.com/umeiko) with [Pi Coding Agent](https://github.com/earendil-works/pi), [Qt for Python](https://doc.qt.io/qtforpython-6/) and [Pygments](https://pygments.org/).
 
-The app logo is a geometric robot. Optional character artwork includes the [Yanami fan-art asset and provenance](app/icons/yanami-pixel.provenance.json). This project is unaffiliated with the character's rights holders. Dependencies retain their upstream licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
+The robot logo is separate from the optional [Yanami fan art](app/icons/yanami-pixel.provenance.json). This project is unaffiliated with the character's rights holders. See [third-party notices](THIRD_PARTY_NOTICES.md).

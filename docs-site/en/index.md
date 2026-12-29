@@ -1,38 +1,26 @@
 ---
 layout: home
-hero:
-  name: Umeko Desktop
-  text: From your first hello<br>to a team of agents.
-  tagline: Your projects. Your model providers. A desktop home for getting things done together.
-  image:
-    src: /logo.png
-    alt: Umeko robot
-  actions:
-    - theme: brand
-      text: Quick start
-      link: /en/start/quick-start
-    - theme: alt
-      text: Download & install
-      link: /en/start/install
-features:
-  - title: Start here
-    details: Install the app, connect a model provider and finish your first task in a project.
-    link: /en/start/quick-start
-    linkText: Get started
-  - title: Work with a team
-    details: Understand task states, delegate to subagents and guide them in independent side panes.
-    link: /en/guide/subagents
-    linkText: Learn about delegation
-  - title: Make it your own
-    details: Learn where Skills, Pi extensions, MCP servers and Widgets fit, and how to install them.
-    link: /en/guide/skills
-    linkText: Extend Umeko
-  - title: Need a hand?
-    details: Find help with updates, proxies, Linux input methods, keyrings and bug reports.
-    link: /en/troubleshooting
-    linkText: Troubleshoot
+markdownStyles: false
+title: User guide
+heading: Start a project
+intro: Connect your model and follow a task from the first question to a finished file. Review code, check a sales report or turn a routine into a custom assistant.
+start: Quick start
+install: Install & update
+explore: Browse by task
+switcher: Choose a screenshot
+note: These guides and screenshots track the main branch. Some features arrive later in stable builds. Check your version under Settings → About & Updates.
+scenes:
+  - [Chat, artifact-rendered, Review a report alongside your chat, artifacts]
+  - [Cowork, cowork, Choose a role in the workbench, cowork]
+  - [Data, database, Query local tables with Rubik, database]
+  - [Briefing, briefing, Schedule a morning briefing, cowork#briefing]
+topics:
+  - [Work in a project, Read files in chat and delegate tasks. Review the changes before moving on., [[Conversations, guide/conversations], [Subagents, guide/subagents], [Previews, guide/artifacts]]]
+  - [Get office work done, Choose a role and bring your own sources. Reconcile orders or prepare a briefing., [[Cowork, guide/cowork], [Sample orders, guide/database#example], [Briefings, guide/cowork#briefing]]]
+  - [Use apps and websites, Compare web pages or control local apps. Work on a remote host over SSH., [[Computer use, guide/automation], [Remote workspaces, guide/remote], [CLI & ACP, guide/cli-acp]]]
+  - [Set up models, Connect a provider and install local engines. Try voice input and long-term memory., [[Providers, guide/providers], [Local capabilities, guide/local-capabilities], [Media, guide/media], [Memory, guide/memory]]]
+  - [Customize Umeko, Choose tools and desktop plugins. Change the theme or develop an extension., [[Skills & MCP, guide/skills], [Widgets, guide/widgets], [Appearance, guide/appearance], [SDKs, reference/development]]]
+  - [Get help, Check connections and update issues. Collect the details needed for a bug report., [[FAQ, faq], [Troubleshooting, troubleshooting], [Contribute, reference/contributing]]]
 ---
 
-<div class="home-note">
-This guide follows Umeko Desktop’s `main` branch. Some newer features require the latest build. Switch to 简体中文 or use search at the top.
-</div>
+<GuideHome />

@@ -2,11 +2,11 @@
 
 ## Three entry points {#three-entry-points}
 
-In **Settings → Accounts and providers**, choose:
+In **Settings → Models & Providers**, choose:
 
 | Entry | Use it when |
 | --- | --- |
-| Common providers | A preset exists; enter its Key and an optional alias |
+| Common providers | A preset exists. Enter its Key and an optional alias |
 | API providers | You need to enter a protocol, Base URL and model configuration |
 | Custom providers | A trusted provider ZIP implements sign-in and model access |
 
@@ -14,7 +14,7 @@ In **Settings → Accounts and providers**, choose:
 
 *Common, API and custom providers have separate entry points. Use the plus button in Common providers to choose a brand.*
 
-Common presets include Claude Code, Codex, Kimi Code, DeepSeek, GLM Coding Plan and MiniMax subscriptions. Where domestic and international sites are available, a dropdown changes the API address and Key application link together.
+Common presets include Claude Code, OpenAI, Gemini (Google AI Studio), Kimi Code, DeepSeek, GLM Coding Plan and MiniMax subscriptions. Where domestic and international sites are available, a dropdown changes the API address and Key application link together.
 
 [![Common provider selection menu](/images/provider-choices-en.png)](/images/provider-choices-en.png)
 
@@ -25,36 +25,47 @@ Common presets include Claude Code, Codex, Kimi Code, DeepSeek, GLM Coding Plan 
 [![API Key and optional account alias form](/images/provider-key-en.png)](/images/provider-key-en.png)
 
 ::: tip Check the Key type
-Common presets connect with an API Key. Claude Code / Codex presets take official API Keys. The Kimi Code preset takes a Kimi Code Key, which is a different Key from a Moonshot platform Key. Subscription Keys and pay-as-you-go endpoints each have their own scope. Check the selected site and your account permissions.
+Common presets connect with an API Key. Claude Code / OpenAI presets take official API Keys. The Kimi Code preset takes a Kimi Code Key, which is a different Key from a Moonshot platform Key. Subscription Keys and pay-as-you-go endpoints each have their own scope. Check the selected site and your account permissions.
 :::
 
 ## Multiple accounts and aliases {#multiple-accounts-and-aliases}
 
-The first unnamed account appears as `Kimi`. An alias such as “Work” produces `Kimi(Work)`; a second unnamed account becomes `Kimi(2)`. You can add multiple accounts from one provider: unnamed accounts are numbered `(2)`, `(3)` and so on; an alias that is already taken shows a message asking for another.
+Account aliases distinguish credentials. Model aliases identify models in chat and in the [API proxy](./api-proxy). To connect a custom endpoint, replace the examples below with your service details.
 
-After you save an account, Umeko reads its model catalog in the background and sends small requests to detect which reasoning parameters each model accepts. Then pick a model in the chat's model selector; the provider's permissions determine which models work.
+1. Under **API providers → Add provider**, choose the supported OpenAI or Anthropic protocol. Enter the API root, such as `https://api.example.com/v1`. Leave off request paths like `/chat/completions`.
+2. Enter the key in its field and add at least one model. Copy the exact upstream ID and give it a unique alias such as `team-review`. Aliases must be unique across accounts and contain no spaces.
+3. Save the provider, select `team-review` in chat and send a short test message. To update the list, choose the account under **Model mappings & options**, refresh its model information, review the changes and save the mappings.
+
+The first unnamed account appears as `Kimi`. An alias such as “Work” produces `Kimi(Work)`. A second unnamed account becomes `Kimi(2)`. You can add multiple accounts from one provider: unnamed accounts are numbered `(2)`, `(3)` and so on. An alias that is already taken shows a message asking for another.
+
+Supported presets can synchronize model lists. For example, Kimi Code offers model ID synchronization on setup and daily refreshes. Account permissions determine which models work.
 
 ## Network and model settings {#network-and-model-settings}
 
-Use a provider card's small gear to choose the system proxy, a direct connection or a custom HTTP(S) proxy. Settings are saved per provider, separately from npm networking for Pi extensions.
+Open network settings from the account gear. Choose the system proxy, a direct connection or a custom HTTP(S) proxy. A trusted PEM CA file added here applies to this account on the next request. Extension downloads have separate npm settings.
 
-Model settings allow context-length and vision overrides. The upstream service determines what a model can do, so set these within what it supports.
+Select the provider under **Model mappings & options** and check the following against the upstream service.
+
+- **Context window** uses provider metadata first, then the original model name. Unknown models fall back to 128,000 tokens. Enter an integer, `256K` or `1M`. A larger value cannot raise the server limit.
+- **Vision, Audio input and Video input** should match actual capabilities. Check the selected alias and its switches if attachments fail. For a missing saved model, check **Hide model**.
+- **Reasoning levels** and the parameter format have separate automatic detection settings. Probing can send several requests. You can chat with reasoning off while detection runs. Manual levels survive refreshes.
+
+## Model groups and failover {#model-groups}
+
+In **Settings → Models & Providers → Model group**, add two models you have tested individually, order them, enable the group and select it in chat. Ordered failover starts with the first model. Round robin rotates the first choice per request. Both can try another member on network failure, rate limits or exhausted quota. Other providers in the group may receive the turn’s context. Include only accounts allowed to process it.
 
 ## Multimodal model options {#multimodal-models}
 
-Open **Settings → Accounts & Providers → Multimodal model options** and choose a page for your task.
+Choose models by task under **Settings → Multimodal capabilities**. For examples see [Media input and generation](./media).
 
-| Page | Settings and uses |
+| Goal | Settings page |
 | --- | --- |
-| Image understanding | Use a vision-capable chat model or an auxiliary model for image attachments and `analyze_image` requests |
-| Image generation | Choose a default image model and set count, size, quality and format |
-| Speech generation | Choose a default speech model and voice to generate audio with `voice_gen` |
-| Speech transcription | Choose a speech-to-text model and optionally enable voice input, audio recognition and text correction |
-| Video generation | Choose a default video model and set a duration or resolution |
-
-Generation and transcription pages have a default model selector at the top and provider management below. Configure a compatible API or import a provider ZIP that declares the selected capability. Image generation also offers Volcengine Ark and Alibaba Cloud Model Studio presets.
-
-Image generation defaults to one image. A compatible speech API requires a supported voice. A ZIP provider can supply its own default voice. Speech defaults to `mp3` and a speed of `1`. Video generation asks for confirmation before submission. Image and speech generation follow the conversation's permission mode and plugin requirements.
+| Examine a screenshot or video | Image & video understanding, with separate image and video models |
+| Recognize tone, sounds or speakers | Audio understanding, after enabling Audio input on a compatible chat model |
+| Classify or score a fixed set of choices with `fast_decision` | Fast decision |
+| Select a vector service for memory | Embedding models, then finish [memory setup](./memory) |
+| Generate images, narration or video | Image generation, Speech generation and Video generation each have separate settings |
+| Dictate a draft or transcribe a recording | Speech transcription |
 
 ### Speech transcription and text correction {#speech-transcription}
 
@@ -69,13 +80,9 @@ To let the agent transcribe an audio file, turn on **Enable audio recognition to
 
 ### Video and generated files {#generated-files}
 
-Video has optional duration (seconds) and resolution (for example `1280x720`) defaults; leave either blank for the provider default. `video_gen` creates an asynchronous provider job within one tool call. The tool header shows queued/generating state and the provider's progress percentage. The Stop button ends polling, discards the result and tries to delete the provider job; local cancellation takes effect either way. Running video jobs do not resume after an app restart.
+Select a model and enable the tool under **Video generation**. Leave duration and resolution blank for provider defaults. Check parameters and charges before confirming. Stop ends local polling and attempts to cancel the remote job. Polling does not resume after a restart.
 
-Files are saved in the current chat workspace, adding a suffix if a name already exists. Images appear as thumbnails; audio and MP4 video appear as file cards that open in the default system app when clicked. Completed file cards are preserved in session history. The Agent receives only the paths of generated files; the media itself stays in the files.
-
-The video default follows the [OpenAI Videos protocol](https://developers.openai.com/api/reference/resources/videos/methods/create): `POST /videos` to create, `GET /videos/{id}` to poll and `GET /videos/{id}/content` to download. The selected provider needs to offer this compatible protocol (OpenAI has shut down its own API). Other task protocols belong in provider plugins through the optional `video` capability.
-
-Under **Image understanding**, configure automatic attachment analysis and the optional `analyze_image` tool independently. Native vision models receive the original images, and Umeko saves and reuses prior observations.
+Generated files go in the current chat’s working directory, with a suffix for duplicate names. Back up the originals along with the project. See [artifact previews](./artifacts).
 
 ## Custom providers {#custom-providers}
 

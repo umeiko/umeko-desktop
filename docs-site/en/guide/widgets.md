@@ -4,15 +4,27 @@ A Widget is an Umeko desktop plugin: a side page, a headless service or a constr
 
 ## Open and manage {#open-and-manage}
 
-Open enabled plugins through Widgets at the bottom-right of chat. **Settings → Agent → Widgets** lets you import trusted ZIPs, configure or disable Widgets, and export the SDK with examples.
+Open enabled plugins through Widgets at the bottom-right of chat. **Settings → Plugins (Widgets)** lets you import trusted ZIPs, install from Git, configure or disable Widgets, and export the SDK with examples.
 
-[![Widget management and desktop pet settings](/images/widgets-en.png)](/images/widgets-en.png)
+[![Plugin management and Desktop Companion entry](/images/widgets-en.png)](/images/widgets-en.png)
 
-*Choose a Widget on the left, inspect its state and settings on the right, or use Import ZIP / Export SDK at the top. The current UI labels this entry Widgets.*
+If **Widget Market** is missing from the menu, enable it in plugin settings. Open it to review versions, descriptions and permissions. Check the download verification and permissions before confirming an install or update. Enable newly imported session Widgets in the current chat. Check the global switch in Settings for application plugins.
 
-Bundled Widgets include a file tree, Git viewer, terminal, Skill manager, Tools & MCP and Super Agent. Check your build's plugin management page for the actual list.
+| Task | Widget |
+| --- | --- |
+| Preview project files or attach them to a draft | File Manager |
+| Inspect staging, see commit history or commit files | Version Control |
+| Share a terminal with an agent | Terminal, with split panes and chat links |
+| Track goals, review deliverables and confirm results | Task records |
+| Inspect workspace instructions by source | System Prompt |
+| Query tables or compare web pages | [Database](./database) and [Web browser](./automation) |
 
-Closing a page and disabling a plugin have different effects, and each Widget defines its own background behavior: Super Agents keep working with their page closed and stop when disabled; closing Tools & MCP cancels installations it started.
+Super Agents and scheduled tasks keep running after their panels close. Closing Tools & MCP cancels installations started there. Check the relevant plugin switch to stop a service.
+
+## Review changes and schedule follow-ups {#review-and-schedule}
+
+- **Turn review** is on by default. Ask for a change to a sample file. Click the summary below the reply and select the file to inspect the diff. Local checkpoints support review and restoration after restart. The app targets the latest 20 checkpoints and 512 MiB across chats. Pinned and active records can exceed this budget. Before restoring, check for later edits and back up anything you need.
+- **Scheduled Tasks** is on by default. Click the clock, target the current main agent and enter “Draft a weekly summary of completed work and pending decisions.” Choose Fridays at 17:00 and check your computer’s time zone and next run. One-time, interval, daily and monthly schedules are also available. Each chat has five slots including global and disabled timers. Quitting Umeko stops scheduling.
 
 ## Super Agent self-management {#self-management}
 
@@ -24,7 +36,7 @@ Changes trigger an automatic reload. You can also ask the agent to reload its Pi
 
 ## Connect Weixin, Feishu, QQ and custom bots with IMBot {#imbot}
 
-IMBot is off by default. Enable IMBot and Super Agent under **Settings → Agent → Widgets** and configure a Super Agent with a working model. Open **IMBot** at the bottom-right of chat and choose an agent on each tab. All four channels can stay online together, each paired with one private account.
+IMBot is off by default. Enable Super Agent in **Settings → Plugins (Widgets)** and create an agent with a working model in its panel. Open **Settings → IMBot**, enable messaging and choose the agent on each channel. Four channels can stay online together, each paired with one private account.
 
 - **Weixin** — Click **Connect Weixin**, scan with your Weixin account and confirm on your phone. Enter the verification code in the sidebar if prompted. Message ClawBot from that account.
 - **Feishu** — Create an internal app on the [Feishu Open Platform](https://open.feishu.cn/app). Enable bot capabilities, private messaging and image and file permissions. Enter the App ID and App Secret in IMBot and connect. Keep the connection open while selecting a persistent connection in Events & Callbacks. Subscribe to `im.message.receive_v1`, publish the app and include your account in its availability scope. IMBot supports mainland Feishu.
@@ -45,14 +57,16 @@ Closing the sidebar keeps IMBot running. Pause to switch agents. Disconnect remo
 
 ## Desktop pet {#desktop-pet}
 
-The official pet loads hidden by default. Enable its display in its plugin settings to drag it, interact with it and use its context menu. Its character selection is independent of the main interface. It can import WebP, GIF, PNG and multi-action character ZIPs.
+The built-in pet starts visible and stays on top by default. Hiding the pet leaves background task monitoring active. Disable Desktop Companion in plugin settings to stop monitoring. After tasks lasting over 90 seconds, the floating assistant may call its configured model to prepare a brief.
 
-Showing or hiding the pet is independent of agent permissions. Configure reminders and related features in the pet's own settings.
+Open **Settings → Pet & Companion** to adjust visibility, size, voice and persona. Change the pet independently under **Settings → Appearance → Appearances & Skins**. Frame animation v1 accepts transparent WebP, GIF, PNG or multi-action ZIP packs. Live2D v2 uses a compatible skin ZIP.
+
+When the pet is visible and Super Agent is enabled, Umeko links the floating assistant automatically. Drag the pet, use its context menu, set a reminder or attach a sample file. If you enable persona memory, clearing the assistant’s chat leaves those memories intact. Manage them separately in persona settings.
 
 ## Let an agent use a Widget {#let-an-agent-use-a-widget}
 
-> Open the file tree and help me find this project's configuration directory.
+> Open File Manager and help me find this project's configuration directory.
 
-Agents use `umeko_desktop` operations under `widgets.*` to read documentation, open pages or call public methods. Through the host interface, a third-party Widget can use only the capabilities it declares and you approve; the host does not hand it application keys.
+Agents use `umeko_desktop` operations under `widgets.*` to read documentation, open pages or call public methods. Through the host interface, a third-party Widget can use only the capabilities it declares and you approve. The host does not hand it application keys.
 
 To build one, export the SDK and development Skill, then validate and package it using the [development guide](../reference/development). Check sources and permissions before installing third-party plugins.
