@@ -1077,20 +1077,23 @@ class PiControllerMixin:
                 return False
             self._pool.retire(record)
         self._reconcile_reasoning(record)
-        record.action, record.failed, record.cancelled = action, False, False
+        passive = action == 'widget-notify' and values.get('notification', {}).get('wake') is False
+        record.action = 'widget-record' if passive else action
+        record.failed, record.cancelled = False, False
         record.preparing_tools = []
         if getattr(record, 'active_tool_ids', None):
             record.active_tool_ids.clear()
-        if getattr(record, 'recovery_pending_queue', None):
+        if not passive and getattr(record, 'recovery_pending_queue', None):
             record.recovery_pending_queue.clear()
-        if getattr(record, 'resume_inflight_queue', None):
+        if not passive and getattr(record, 'resume_inflight_queue', None):
             record.resume_inflight_queue.clear()
-        record.stop_token = record.stop_state = record.stop_detail = ''
-        record.stop_requested_at = 0.0
+        if not passive:
+            record.stop_token = record.stop_state = record.stop_detail = ''
+            record.stop_requested_at = 0.0
         if action != "prompt":
             record.optimistic_composer_prompt = False
         record.pet_activity = 'thinking'
-        record.prompt_started = time.monotonic() if action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') else None
+        record.prompt_started = time.monotonic() if record.action in ('prompt', 'widget-notify', 'resume-model', 'staged-continue') else None
         record.prompt_started_at = int(time.time() * 1000) if record.prompt_started is not None else 0
         _set_command_phase(record, loading=not record.ready)
         if getattr(self, '_reasoning_discovery', None):
@@ -1105,7 +1108,7 @@ class PiControllerMixin:
             )
         try:
             payload = self._pi_command_payload(record, action, plugin_policy=plugin_policy, **values)
-            if action == 'widget-notify' and values.get('notification', {}).get('wake') is False:
+            if passive:
                 # A cold worker may be supplied by the warm pool. It still owes us done.
                 payload['standaloneNotification'] = True
             if plugin_policy:
@@ -1806,10 +1809,98 @@ class PiControllerMixin:
         if record is self._view:
             self.approvalChanged.emit()
 
+    def _settle_turn_inputs(self, record, kind, was_cancelled):
+        pending_pre_echo = list(getattr(record, 'recovery_pending_queue', None) or ())
+        if getattr(record, 'recovery_pending_queue', None):
+            record.recovery_pending_queue.clear()
+        if record.queue:
+            queued_items, record.queue = record.queue, []
+            try:
+                self._restore_queued(record, queued_items)
+            except OSError:
+                log.warning("Failed to restore queued inputs on %s for session %s", kind, record.id, exc_info=True)
+        recovery = getattr(self, '_task_recovery', None)
+        if recovery is not None and record.action != 'fork':
+            try:
+                recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
+            except OSError:
+                log.warning("Failed to clear task recovery on %s for session %s", kind, record.id, exc_info=True)
+        if record.action == 'fork':
+            record.fork_source_id = ''
+        inflight_queue = getattr(record, 'resume_inflight_queue', None)
+        queued_inputs = getattr(record, 'resume_queued_inputs', None)
+        after_done = getattr(record, 'resume_followup_after_done', None)
+        if kind == 'done' and not was_cancelled and not record.failed:
+            if inflight_queue and (getattr(record, 'stale', False) or not getattr(record, 'process', None) or not getattr(record, 'ready', False)):
+                _record_list(record, 'resume_followup_after_done').extend(inflight_queue.values())
+                inflight_queue.clear()
+                after_done = getattr(record, 'resume_followup_after_done', None)
+            elif inflight_queue:
+                stale_ids = tuple(inflight_queue.keys())
+                def expire_unacked_inflight(rec=record, ids=stale_ids):
+                    q = getattr(rec, 'resume_inflight_queue', None)
+                    if not self._closing and not rec.busy and q:
+                        for mid in ids:
+                            q.pop(mid, None)
+                QTimer.singleShot(500, self, expire_unacked_inflight)
+            if queued_inputs:
+                _record_list(record, 'resume_followup_after_done').extend(queued_inputs)
+                queued_inputs.clear()
+                after_done = getattr(record, 'resume_followup_after_done', None)
+            if after_done:
+                self._schedule_resume_followup(record)
+        else:
+            # On a live non-cancelled done (even when record.failed is True),
+            # Node will either promote unacked in-flight follow-ups into a
+            # fresh turn via agent_run or reject them via queue_rejected.
+            keep_pending_for_bridge = (
+                kind == 'done' and not record.cancelled
+                and bool(getattr(record, 'inflight_sends', None))
+                and record.process is not None and record.ready
+            )
+            leftover = self._dedupe_queued_items((
+                inflight_queue.values() if inflight_queue else (),
+                queued_inputs or (),
+                after_done or (),
+                () if keep_pending_for_bridge else pending_pre_echo,
+            ))
+            if queued_inputs:
+                queued_inputs.clear()
+            if after_done:
+                after_done.clear()
+            if inflight_queue:
+                inflight_queue.clear()
+            if leftover:
+                try:
+                    self._restore_queued(record, leftover)
+                except OSError:
+                    log.warning("Failed to restore leftover inputs on %s for session %s", kind, record.id, exc_info=True)
+        inflight_sends = getattr(record, 'inflight_sends', None)
+        if inflight_sends:
+            if kind == 'exit' or record.cancelled or record.process is None or not record.ready:
+                inflight_sends.clear()
+            else:
+                stale_send_ids = tuple(inflight_sends.keys())
+                def expire_unacked_sends(rec=record, ids=stale_send_ids):
+                    pending_sends = getattr(rec, 'inflight_sends', None)
+                    if self._closing or not pending_sends:
+                        return
+                    changed = False
+                    if not rec.busy:
+                        for mid in ids:
+                            if pending_sends.pop(mid, None) is not None:
+                                changed = True
+                    if changed and not rec.busy and not pending_sends:
+                        self._finish_idle_pool_cleanup(rec, allow_unready_retire=True)
+                QTimer.singleShot(1000, self, expire_unacked_sends)
+
     def _handle_pi_event(self, record, event):
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == 'done' and event.get('action') == 'background-job-results':
+            # Only adopted report turns emit agent-run completion.
+            return
         if kind == 'browser_granted':
             if visible and record.phase == 'running' and not record.cancelled and self._browser_control.available(record):
                 self._browser_control.set_granted(record, True)
@@ -2705,89 +2796,8 @@ class PiControllerMixin:
                     self.database.cleanup_documents(record)
                 except OSError:
                     log.warning("Failed to clean up database documents for session %s", record.id, exc_info=True)
-            pending_pre_echo = list(getattr(record, 'recovery_pending_queue', None) or ())
-            if getattr(record, 'recovery_pending_queue', None):
-                record.recovery_pending_queue.clear()
-            if record.queue:
-                queued_items, record.queue = record.queue, []
-                try:
-                    self._restore_queued(record, queued_items)
-                except OSError:
-                    log.warning("Failed to restore queued inputs on %s for session %s", kind, record.id, exc_info=True)
-            recovery = getattr(self, '_task_recovery', None)
-            if recovery is not None and record.action != 'fork':
-                try:
-                    recovery.clear_session(getattr(record, 'id', ''), session_key=getattr(record, 'key', ''))
-                except OSError:
-                    log.warning("Failed to clear task recovery on %s for session %s", kind, record.id, exc_info=True)
-            if record.action == 'fork':
-                record.fork_source_id = ''
-            inflight_queue = getattr(record, 'resume_inflight_queue', None)
-            queued_inputs = getattr(record, 'resume_queued_inputs', None)
-            after_done = getattr(record, 'resume_followup_after_done', None)
-            if kind == 'done' and not was_cancelled and not record.failed:
-                if inflight_queue and (getattr(record, 'stale', False) or not getattr(record, 'process', None) or not getattr(record, 'ready', False)):
-                    _record_list(record, 'resume_followup_after_done').extend(inflight_queue.values())
-                    inflight_queue.clear()
-                    after_done = getattr(record, 'resume_followup_after_done', None)
-                elif inflight_queue:
-                    stale_ids = tuple(inflight_queue.keys())
-                    def expire_unacked_inflight(rec=record, ids=stale_ids):
-                        q = getattr(rec, 'resume_inflight_queue', None)
-                        if not self._closing and not rec.busy and q:
-                            for mid in ids:
-                                q.pop(mid, None)
-                    QTimer.singleShot(500, self, expire_unacked_inflight)
-                if queued_inputs:
-                    _record_list(record, 'resume_followup_after_done').extend(queued_inputs)
-                    queued_inputs.clear()
-                    after_done = getattr(record, 'resume_followup_after_done', None)
-                if after_done:
-                    self._schedule_resume_followup(record)
-            else:
-                # On a live non-cancelled done (even when record.failed is True),
-                # Node will either promote unacked in-flight follow-ups into a
-                # fresh turn via agent_run or reject them via queue_rejected.
-                keep_pending_for_bridge = (
-                    kind == 'done' and not record.cancelled
-                    and bool(getattr(record, 'inflight_sends', None))
-                    and record.process is not None and record.ready
-                )
-                leftover = self._dedupe_queued_items((
-                    inflight_queue.values() if inflight_queue else (),
-                    queued_inputs or (),
-                    after_done or (),
-                    () if keep_pending_for_bridge else pending_pre_echo,
-                ))
-                if queued_inputs:
-                    queued_inputs.clear()
-                if after_done:
-                    after_done.clear()
-                if inflight_queue:
-                    inflight_queue.clear()
-                if leftover:
-                    try:
-                        self._restore_queued(record, leftover)
-                    except OSError:
-                        log.warning("Failed to restore leftover inputs on %s for session %s", kind, record.id, exc_info=True)
-            inflight_sends = getattr(record, 'inflight_sends', None)
-            if inflight_sends:
-                if kind == 'exit' or record.cancelled or record.process is None or not record.ready:
-                    inflight_sends.clear()
-                else:
-                    stale_send_ids = tuple(inflight_sends.keys())
-                    def expire_unacked_sends(rec=record, ids=stale_send_ids):
-                        pending_sends = getattr(rec, 'inflight_sends', None)
-                        if self._closing or not pending_sends:
-                            return
-                        changed = False
-                        if not rec.busy:
-                            for mid in ids:
-                                if pending_sends.pop(mid, None) is not None:
-                                    changed = True
-                        if changed and not rec.busy and not pending_sends:
-                            self._finish_idle_pool_cleanup(rec, allow_unready_retire=True)
-                    QTimer.singleShot(1000, self, expire_unacked_sends)
+            if record.action != 'widget-record':
+                self._settle_turn_inputs(record, kind, was_cancelled)
             legacy_pending, record.prompt_after_stop = getattr(record, 'prompt_after_stop', None), None
             pending_prompts = getattr(record, 'pending_prompts', None)
             if legacy_pending is not None and not pending_prompts:

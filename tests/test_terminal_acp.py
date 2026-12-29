@@ -15,7 +15,7 @@ class TerminalACPTests(unittest.TestCase):
         from app.terminal_host import TerminalHost
         for acp in (True, False):
             for warm in (True, False):
-                host = Mock(history_error={}, loading=set(), waiting={}, pending={}, peers={}, protocol_peers=set())
+                host = Mock(history_error={}, stop_pending=set(), loading=set(), waiting={}, pending={}, peers={}, protocol_peers=set())
                 host._return_pending = lambda record, **kw: TerminalHost._return_pending(host, record, **kw)
                 host.controller._send.return_value = True
                 record = SessionState(model='demo', phase='running', action='prompt', cancelled=True,
@@ -31,6 +31,65 @@ class TerminalACPTests(unittest.TestCase):
                 self.assertFalse(host.pending)
                 TerminalHost._input(host, record, 'send', 'later', False, acp=acp)
                 host.controller._send.assert_called_with('later', terminal_record=record, hold=False, acp=acp)
+
+    def test_prompt_during_cancel_keeps_rpc_ids_and_dispatches_in_order(self):
+        adapter = ACP()
+        adapter.initialized = True
+        adapter.write = Mock()
+        client = adapter.sessions["s"] = Mock()
+        client.call.return_value = {"busy": False}
+        def prompt(identifier):
+            adapter.handle({"id": identifier, "method": "session/prompt", "params": {
+                "sessionId": "s", "prompt": [{"type": "text", "text": str(identifier)}]}})
+        prompt(1)
+        adapter.handle({"method": "session/cancel", "params": {"sessionId": "s"}})
+        prompt("two")
+        prompt(3)
+        adapter.write.assert_not_called()
+        self.assertEqual(client.send.call_count, 2)
+        for identifier, reason in [(1, "cancelled"), ("two", "end_turn"), (3, "end_turn")]:
+            self.assertEqual(adapter.turns["s"]["id"], identifier)
+            client.send.assert_any_call("send", text=str(identifier))
+            client.read.return_value = [{"event": "runtime", "value": {"type": "done"}}]
+            adapter.poll()
+            adapter.write.assert_called_with(id=identifier, result={"stopReason": reason})
+        self.assertFalse(adapter.waiting)
+
+    def test_external_stop_defers_prompt_but_ordinary_busy_rejects(self):
+        adapter = ACP()
+        adapter.initialized = True
+        adapter.write = Mock()
+        client = adapter.sessions["s"] = Mock()
+        request = {"method":"session/prompt", "params":{"sessionId":"s", "prompt":[{"type":"text","text":"later"}]}}
+        client.call.return_value = {"busy": True}
+        adapter.handle(dict(request, id=1))
+        self.assertEqual(adapter.write.call_args.kwargs["error"]["code"], -32602)
+        client.call.return_value = {"busy": True, "stopping": True}
+        adapter.handle(dict(request, id=2))
+        client.send.assert_not_called()
+        client.read.return_value = [{"event":"runtime", "value":{"type":"exit"}}]
+        adapter.poll()
+        client.send.assert_called_once_with("send", text="later")
+        self.assertEqual(adapter.turns["s"]["id"], 2)
+
+    def test_loading_stop_pending_separates_old_and_new_input(self):
+        from app.pi_sessions import SessionState
+        from app.terminal_host import TerminalHost
+        rec = SessionState(model="demo", phase="loading", action="prompt")
+        host = Mock(history_error={}, loading=set(), waiting={}, pending={}, peers={"peer": rec},
+                    stop_pending={rec.key}, protocol_peers=set())
+        host._return_pending = lambda record, **kw: TerminalHost._return_pending(host, record, **kw)
+        host.pending[rec.key] = [{"mode": "followUp", "text": "old"}]
+        TerminalHost._input(host, rec, "send", "new", False)
+        rec.phase = "running"
+        TerminalHost._drain(host, rec)
+        host.controller._send.assert_not_called()
+        host.stop_pending.clear()
+        rec.phase, rec.cancelled = "idle", True
+        TerminalHost._event(host, rec, {"type": "done"})
+        host._write.assert_called_with("peer", {"event": "queue_returned", "followUp": ["old"]})
+        TerminalHost._drain(host, rec)
+        host.controller._send.assert_called_once_with("new", terminal_record=rec, hold=False, acp=False)
 
     def test_acp_forwards_computer_control_approval_and_cancellation(self):
         for outcome, expected in (({'outcome':'selected', 'optionId':'allow'}, True),

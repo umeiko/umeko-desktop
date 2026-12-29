@@ -59,6 +59,7 @@ class SessionGroup(QObject):
         self.database = self.root / 'group.sqlite3'
         self.aliases = {}
         self.outbox = OrderedDict()
+        self.failed_deliveries = deque(maxlen=256)
         self._ui_writes = deque()
         self.turns = {}
         self.reload_pending = set()
@@ -271,6 +272,21 @@ class SessionGroup(QObject):
         if not self.timer.isActive():
             self.timer.start()
 
+    def _fail(self, key, item, reason):
+        self.outbox.pop(key, None)
+        target = item['target']
+        self.failed_deliveries.append(dict(id=key, target=target, sequence=item['message']['id'],
+                                           status='failed', error=reason))
+        self.b.toast.emit(f"群聊消息 #{item['message']['id']} 未送达 {self.aliases.get(target, target)}：{reason}")
+
+    def _retry(self, key, item, reason):
+        item.pop('sending', None)
+        failures = item['failures'] = item.get('failures', 0) + 1
+        if failures >= 4:
+            self._fail(key, item, reason)
+        else:
+            item['retryAt'] = time.monotonic() + 2 ** (failures - 1)
+
     def drain(self):
         if self.b._closing:
             self.outbox.clear()
@@ -280,7 +296,9 @@ class SessionGroup(QObject):
             identifier = item['target']
             row = sessions.get(identifier)
             if identifier not in self.aliases or not row or item['expires'] <= time.monotonic():
-                self.outbox.pop(key, None)
+                self._fail(key, item, '目标不可用或投递超时')
+                continue
+            if item.get('retryAt', 0) > time.monotonic():
                 continue
             record = self.b._pool.find(identifier)
             # Starting several Pi turns in one timer callback blocks the GUI.
@@ -293,7 +311,7 @@ class SessionGroup(QObject):
                 record = self.b._saved_pi_record(row, read_transcript=False)
                 self.b._pool.touch(record, dirty=False)
             if not self.active_for(record):
-                self.outbox.pop(key, None)
+                self._fail(key, item, '目标会话已退出群聊')
                 continue
             if record.busy and (not record.process or record.cancelled or record.action not in ('prompt', 'widget-notify', 'resume-model', 'staged-continue')):
                 continue
@@ -310,17 +328,21 @@ class SessionGroup(QObject):
             update = {'id': key, 'widgetId': 'session-group', 'name': 'Workspace group chat',
                       'message': '(from group chat) Read the structured data. Post visible updates with submit_to_chatgroup. A poke is a brief steering signal.',
                       'data': data}
-            if record.busy:
-                self.b._pool.write(record, {'type': 'widget-notify', 'notification': update})
-                accepted = True
-            else:
-                accepted = self.b._command_pi('widget-notify', record, notification=update)
-                started_turn = accepted
-            if accepted:
-                item["sending"] = record.key
-                turn = self.turns.setdefault(record.key, {'chain': item['chain'], 'files': set()})
-                turn['chain'] = item['chain']
-                turn['files'].update(file['path'] for file in message['files'])
+            try:
+                if record.busy:
+                    self.b._pool.write(record, {'type': 'widget-notify', 'notification': update})
+                elif self.b._command_pi('widget-notify', record, notification=update):
+                    started_turn = True
+                else:
+                    self._retry(key, item, '目标内核不可用')
+                    continue
+            except (OSError, RuntimeError, ValueError) as error:
+                self._retry(key, item, str(error))
+                continue
+            item["sending"] = record.key
+            turn = self.turns.setdefault(record.key, {'chain': item['chain'], 'files': set()})
+            turn['chain'] = item['chain']
+            turn['files'].update(file['path'] for file in message['files'])
         if not self.outbox:
             self.timer.stop()
 
@@ -331,14 +353,19 @@ class SessionGroup(QObject):
             if item and item.get('sending') == record.key:
                 if event.get('status') == 'delivered':
                     self.outbox.pop(key)
-                elif event.get('status') in ('failed', 'cancelled'):
+                elif event.get('status') == 'failed':
+                    self._retry(key, item, event.get('error') or '投递失败')
+                elif event.get('status') == 'cancelled':
                     item.pop('sending')
             return
         if event.get('type') not in ('done', 'exit'):
             return
-        for item in self.outbox.values():
+        for key, item in list(self.outbox.items()):
             if item.get('sending') == record.key:
-                item.pop('sending')
+                if record.cancelled:
+                    item.pop('sending')
+                else:
+                    self._retry(key, item, '未收到投递回执')
         self.turns.pop(record.key, None)
         if record.key not in self.reload_pending:
             return

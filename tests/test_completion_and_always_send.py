@@ -94,6 +94,70 @@ class CompletionAndAlwaysSendTests(unittest.TestCase):
                     self.assertEqual(payload["type"], action)
                     rec.phase = "idle"
 
+    def test_late_background_receipt_cannot_finish_new_turn(self):
+        c, rec = self.controller, self.record
+        self.assertTrue(c.send("second"))
+        with patch.object(c._task_recovery, "clear_session") as clear:
+            c._handle_pi_event(rec, {"type":"done", "action":"background-job-results"})
+            self.assertEqual(rec.phase, "running")
+            self.assertIsNotNone(rec.prompt_started)
+            clear.assert_not_called()
+
+    def test_passive_widget_preserves_terminal_status_and_recovery(self):
+        c, rec = self.controller, self.record
+        meta = c.store.data["sessionMeta"][rec.id]
+        with patch.object(c._task_recovery, "clear_session") as clear, patch.object(c, "_start_pi"):
+            for state in ("stop_failed", "stop_timed_out", "stopped"):
+                for warm in (True, False):
+                    rec.process, rec.ready = _live_process() if warm else None, warm
+                    rec.stop_state, rec.cancelled = state, True
+                    meta["lastTurn"] = {"state": state, "detail": "prior"}
+                    self.assertTrue(c._command_pi("widget-notify", rec, notification={
+                        "id":"b"*32, "widgetId":"test", "message":"silent", "data":{}, "wake":False}))
+                    self.assertIsNone(rec.prompt_started)
+                    c._handle_pi_event(rec, {"type":"done", "action":"widget-notify"})
+                    self.assertEqual(rec.phase, "idle")
+                    self.assertEqual(rec.stop_state, state)
+                    self.assertEqual(meta["lastTurn"], {"state":state, "detail":"prior"})
+                    clear.assert_not_called()
+
+    def test_workspace_dispatch_error_is_reported_on_expiry(self):
+        c, rec = self.controller, self.record
+        group = c.sessionGroup
+        group.aliases[rec.id] = "member"
+        with patch.object(group, "sessions", return_value={rec.id: {"id":rec.id}}), patch.object(
+                c, "_command_pi", side_effect=OSError("offline")):
+            group.enqueue(rec.id, {"author":"user", "id":2, "text":"hello", "files":[]}, "chain")
+            group.drain()
+            item = next(iter(group.outbox.values()))
+            self.assertEqual(item["failures"], 1)
+            item["expires"] = 0
+            group.drain()
+            self.assertEqual(group.failed_deliveries[-1]["sequence"], 2)
+            self.assertFalse(group.outbox)
+
+    def test_workspace_failed_receipts_back_off_then_report(self):
+        c, rec = self.controller, self.record
+        group = c.sessionGroup
+        group.aliases[rec.id] = "member"
+        notices = []
+        c.toast.connect(notices.append)
+        with patch.object(group, "sessions", return_value={rec.id: {"id":rec.id}}), patch.object(
+                c, "_command_pi", return_value=True) as command, patch("app.session_group.time") as clock:
+            clock.monotonic.return_value = 10
+            group.enqueue(rec.id, {"author":"user", "id":1, "text":"hello", "files":[]}, "chain")
+            key = next(iter(group.outbox))
+            for attempt, delay in enumerate((1, 2, 4, 0), 1):
+                group.drain()
+                group.observe(rec, {"type":"widget_delivery", "id":key, "status":"failed", "error":"offline"})
+                clock.monotonic.return_value += delay - 0.1
+                group.drain()
+                self.assertEqual(command.call_count, attempt)
+                clock.monotonic.return_value += 0.1
+            self.assertFalse(group.outbox)
+            self.assertEqual(group.failed_deliveries[-1]["status"], "failed")
+            self.assertIn("offline", notices[-1])
+
     def test_workspace_messages_wait_for_delivery_after_stop(self):
         c, rec = self.controller, self.record
         group = c.sessionGroup
@@ -110,6 +174,8 @@ class CompletionAndAlwaysSendTests(unittest.TestCase):
                     command.assert_not_called()
                     rec.phase = "idle"
                     for attempt, status in enumerate(("cancelled", "failed", "delivered"), 1):
+                        if attempt == 3:
+                            group.outbox[key]["retryAt"] = 0
                         group.drain()
                         group.drain()
                         self.assertEqual(command.call_count, attempt)

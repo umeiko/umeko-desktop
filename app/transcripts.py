@@ -202,9 +202,9 @@ def widget_message_view(entry):
 
 
 def background_job_view(entry):
-    if entry.get('type') != 'custom_message' or entry.get('customType') != 'umeko-background-job-result':
+    if entry.get('type') not in ('custom', 'custom_message') or entry.get('customType') != 'umeko-background-job-result':
         return None
-    details = entry.get('details')
+    details = entry.get('data' if entry['type'] == 'custom' else 'details')
     if not isinstance(details, dict) or details.get('version') != 1 or not isinstance(details.get('jobs'), list):
         return None
     jobs = [job for job in details['jobs'] if isinstance(job, dict) and isinstance(job.get('id'), str)

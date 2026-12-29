@@ -165,6 +165,23 @@ class PetAssistantTests(unittest.TestCase):
         self.assertIn('16', self.helper.error)
         self.assertEqual(len(self.bus.agents), 16)
 
+    def test_time_hook_marks_day_only_after_deferred_kernel_acceptance(self):
+        from datetime import datetime
+        record = self.bind()
+        hook = {'id':'daily_first_greeting', 'name':'Morning', 'prompt':'hello'}
+        with patch.object(self.helper.time_hooks, 'mark_triggered') as mark:
+            for accepted in (False, True):
+                record.phase, record.cancelled = 'running', True
+                self.host._command_pi.return_value = accepted
+                self.assertTrue(self.helper._deliver_time_hook(hook, now=datetime(2026, 12, 24)))
+                mark.assert_not_called()
+                record.phase = 'idle'
+                self.bus.tick()
+                if accepted:
+                    mark.assert_called_once_with(hook['id'], '2026-12-24')
+                else:
+                    mark.assert_not_called()
+
     def test_pet_input_reminders_briefing_and_hook_after_stop(self):
         record = self.bind()
         for warm in (True, False):

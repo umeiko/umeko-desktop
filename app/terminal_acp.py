@@ -19,6 +19,7 @@ class ACP:
         self.connect_only = connect_only
         self.sessions = {}
         self.turns = {}
+        self.waiting = {}
         self.deletions = {}
         self.permissions = {}
         self.sequence = 0
@@ -58,7 +59,7 @@ class ACP:
         if not Path(params["cwd"]).is_absolute():
             raise ValueError("cwd must be absolute")
         identifier = params.get("sessionId", "") if load else ""
-        if identifier in self.turns:
+        if identifier in self.turns or identifier in self.waiting:
             raise ValueError("The session already has an active ACP prompt")
         client = TerminalClient(start=not self.connect_only)
         try:
@@ -102,7 +103,7 @@ class ACP:
     def _delete_session(self, session, identifier):
         if not isinstance(session, str) or not session.strip():
             raise ValueError("sessionId must be a non-empty string")
-        if session in self.turns:
+        if session in self.turns or session in self.waiting:
             raise ValueError("Cancel the active prompt before deleting")
         if session in self.deletions:
             raise ValueError("The session is already being deleted")
@@ -113,6 +114,22 @@ class ACP:
             client.close()
             raise
         self.deletions[session] = (client, identifier, request)
+
+    def _start_prompt(self, session, identifier, text):
+        message = self.sessions[session].send("send", text=text)
+        self.turns[session] = {"id": identifier, "message": message, "approval": None, "tools": set()}
+
+    def _advance(self, session):
+        queue = self.waiting.get(session)
+        while queue:
+            identifier, text = queue.pop(0)
+            if not queue:
+                del self.waiting[session]
+            try:
+                self._start_prompt(session, identifier, text)
+                return
+            except (OSError, RuntimeError, ValueError) as error:
+                self.error(identifier, str(error), -32603)
 
     def handle(self, request):
         identifier = request.get("id")
@@ -145,16 +162,26 @@ class ACP:
                     for row in rows if row["workspace"] and (not cwd or Path(row["workspace"]).resolve() == Path(cwd).resolve())]})
             elif method == "session/prompt":
                 session = params["sessionId"]
-                if session in self.turns or self.sessions[session].call("state")["busy"]:
-                    raise ValueError("This Umeko session is already active")
                 blocks = params["prompt"]
                 if any(block["type"] != "text" for block in blocks):
                     raise ValueError("The Umeko ACP preview accepts text prompts")
                 text = "\n".join(block["text"] for block in blocks).strip()
                 if not text:
                     raise ValueError("The prompt is empty")
-                message = self.sessions[session].send("send", text=text)
-                self.turns[session] = {"id": identifier, "message": message, "approval": None, "tools": set()}
+                turn = self.turns.get(session)
+                state = {} if turn and turn.get("cancelled") else self.sessions[session].call("state")
+                stopping = state.get("stopping") or (state.get("busy") and state.get("cancelled"))
+                if (turn and turn.get("cancelled")) or stopping:
+                    if turn:
+                        turn["cancelled"] = True
+                    queue = self.waiting.setdefault(session, [])
+                    if len(queue) >= 20:
+                        raise ValueError("The pending queue is full")
+                    queue.append((identifier, text))
+                elif turn or state.get("busy"):
+                    raise ValueError("This Umeko session is already active")
+                else:
+                    self._start_prompt(session, identifier, text)
             elif method == "session/cancel":
                 session = params["sessionId"]
                 if session in self.turns:
@@ -162,7 +189,7 @@ class ACP:
                     self.sessions[session].send("abort")
             elif method == "session/close":
                 session = params["sessionId"]
-                if session in self.turns:
+                if session in self.turns or session in self.waiting:
                     raise ValueError("Cancel the active prompt before closing")
                 self.sessions.pop(session).close()
                 self.respond(identifier, {})
@@ -223,6 +250,7 @@ class ACP:
                 self.error(turn["id"], turn.get("error") or "Umeko Pi runtime exited", -32603)
             else:
                 self.respond(turn["id"], {"stopReason": "end_turn"})
+            self._advance(session)
         elif kind == "error":
             turn["error"] = event.get("message", "Umeko Pi error")
 
@@ -251,15 +279,20 @@ class ACP:
                 turn = self.turns.pop(session, None)
                 if turn:
                     self.error(turn["id"], "Umeko Desktop disconnected", -32603)
+                for identifier, _ in self.waiting.pop(session, []):
+                    self.error(identifier, "Umeko Desktop disconnected", -32603)
                 del self.sessions[session]
                 continue
             for frame in client.read():
                 turn = self.turns.get(session)
                 if not turn:
+                    if frame.get("event") == "runtime" and frame["value"]["type"] in ("done", "exit"):
+                        self._advance(session)
                     continue
                 if frame.get("id") == turn["message"] and frame.get("error"):
                     self.error(turn["id"], frame["error"])
                     del self.turns[session]
+                    self._advance(session)
                 elif frame.get("event") == "runtime":
                     self._runtime(session, frame["value"], turn)
                 elif frame.get("event") == "state":

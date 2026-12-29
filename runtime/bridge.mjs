@@ -584,9 +584,10 @@ const activeBackgroundJobs = new Map();
 const steeredBackgroundResults = new Map();
 const backgroundOutputReads = new Set();
 function backgroundResultView(entry) {
-  if (entry?.type !== "custom_message" || entry.customType !== backgroundResultType ||
-      entry.details?.version !== 1 || !Array.isArray(entry.details.jobs)) return undefined;
-  return { role: "notice", text: "", customType: backgroundResultType, backgroundJobs: entry.details.jobs,
+  const details = entry?.type === "custom" ? entry.data : entry?.details;
+  if (entry?.customType !== backgroundResultType ||
+      details?.version !== 1 || !Array.isArray(details.jobs)) return undefined;
+  return { role: "notice", text: "", customType: backgroundResultType, backgroundJobs: details.jobs,
     entryId: entry.id, timestamp: entry.timestamp };
 }
 let backgroundResults = [], backgroundResultSession, backgroundDelivery, backgroundDispatch;
@@ -646,10 +647,19 @@ function scheduleBackgroundResults() {
       if (contextId === selectedKey) continue;
       backgroundResults.push(...group);
     }
-    backgroundDelivery = sessionId;
     const owner = backgroundResultContexts.get(selected[0]);
+    if (owner?.turnSignal?.aborted) {
+      // Pi custom entries are visible to transcript readers but never to the model.
+      const manager = session.sessionManager;
+      const id = manager.appendCustomEntry(backgroundResultType, {version: 1, jobs: selected});
+      emit({type: "background_job_receipt", row: backgroundResultView(manager.getEntry(id))});
+      publishBackgroundJobs(sessionId);
+      scheduleBackgroundResults();
+      return;
+    }
+    backgroundDelivery = sessionId;
     void execute({ type: "background-job-results", generationContextId: owner?.generationContextId || "",
-      ...owner?.config, recordOnly: !!owner?.turnSignal?.aborted, results: selected }).finally(() => {
+      ...owner?.config, results: selected }).finally(() => {
       backgroundDelivery = undefined;
       if (runtime?.session.sessionManager.getSessionId() === sessionId) publishBackgroundJobs(sessionId);
       scheduleBackgroundResults();
@@ -3124,7 +3134,7 @@ async function executeInContext(input) {
   run.hooks = (run.desktopPrompt && !input.trackTask) || input.type === "compact";
   currentRun = run;
   adoptedRun = input.type === "agent-run" || input.promotedFromQueue === true ||
-    (input.type === "background-job-results" && !input.recordOnly && !blockedSessions.has(runtime?.session) && !!runtime?.session.model);
+    (input.type === "background-job-results" && !blockedSessions.has(runtime?.session) && !!runtime?.session.model);
   if (adoptedRun) emit({ type: "agent_run" });
   trackingTask = input.type === "prompt" && input.trackTask === true;
   let snapshotForked = false;
@@ -3295,9 +3305,10 @@ async function executeInContext(input) {
       if (runtime) exposeNativeTools(runtime.session);
     }
     if (currentRun === run) currentRun = undefined;
+    const action = adoptedRun && input.type === "background-job-results" ? "agent-run" : input.type;
     executing = false; adoptedRun = false;
     const adopting = Boolean(runtime && !closing && !runtime.session.isIdle && !blockedSessions.has(runtime.session));
-    emit({ type: "done", action: input.type, ...(adopting ? { adopting: true } : {}) });
+    emit({ type: "done", action, ...(adopting ? { adopting: true } : {}) });
     // A run Pi started while this action was finishing still needs tracking.
     if (adopting) adoptAgentRun(runtime.session);
     scheduleBackgroundResults();

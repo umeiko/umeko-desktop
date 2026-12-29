@@ -35,6 +35,10 @@ def message_rows(messages, *, terminal=False):
     return rows
 
 
+def _stopping(host, record):
+    return is_stopping(record) or record.key in host.stop_pending
+
+
 class TerminalHost(QObject):
     historyReady = Signal(object, object, object)
 
@@ -274,7 +278,7 @@ class TerminalHost(QObject):
             "phase": ("loading-history" if record.key in self.loading and not record.loaded else
                       "waiting" if record.key in self.waiting else record.phase),
             "busy": record.busy or (record.key in self.loading and not record.loaded), "failed": record.failed,
-            "cancelled": record.cancelled, "compacting": record.compaction_running,
+            "stopping": _stopping(self, record), "cancelled": record.cancelled, "compacting": record.compaction_running,
             "historyError": self.history_error.get(record.key, ""),
             "historyEarlier": self._has_earlier(record),
             "queue": [{**row, "text": row["text"][:500]} for row in [*record.queue, *self.pending.get(record.key, [])][:100]],
@@ -413,7 +417,7 @@ class TerminalHost(QObject):
 
     def _drain(self, record):
         queue = self.pending.get(record.key)
-        if not queue or record.key in self.loading or record.approval or is_stopping(record):
+        if not queue or record.key in self.loading or record.approval or _stopping(self, record):
             return
         if record.busy and (record.phase != "running" or record.action != "prompt"):
             return
@@ -564,7 +568,7 @@ class TerminalHost(QObject):
             if c._view is record:
                 c.approvalChanged.emit()
         elif operation == "abort":
-            if not is_stopping(record):
+            if not _stopping(self, record):
                 self._return_pending(record)
             if record.phase == "loading":
                 self.stop_pending.add(record.key)
@@ -606,7 +610,7 @@ class TerminalHost(QObject):
         if operation == "compact" and (compact_queued or (record.busy and record.action == "compact")):
             raise ValueError("A /compact is already running or queued.")
         if operation == "steer" and compact_queued:
-            if record.phase == "running" and record.action == "prompt" and record.queue and not is_stopping(record):
+            if record.phase == "running" and record.action == "prompt" and record.queue and not _stopping(self, record):
                 self.controller._write_pi({"type": "terminal-steer"}, record)
             if not text:
                 return
@@ -614,7 +618,7 @@ class TerminalHost(QObject):
         if (operation == "send" and not hold and record.key in self.waiting and text
                 and self._steerable([*record.queue, {"text": text}]) and not self.pending.get(record.key)):
             operation = "steer"
-        if operation == "steer" and record.phase == "running" and record.action == "prompt" and not is_stopping(record):
+        if operation == "steer" and record.phase == "running" and record.action == "prompt" and not _stopping(self, record):
             if not text:
                 self.controller._write_pi({"type": "terminal-steer"}, record)
                 return
@@ -630,7 +634,7 @@ class TerminalHost(QObject):
             record.terminal_owned = True
             record.stale = bool(record.process)
         queue = self.pending.get(record.key)
-        if not queue and record.key not in self.loading and not is_stopping(record):
+        if not queue and record.key not in self.loading and not _stopping(self, record):
             if operation == "compact" and not record.busy:
                 if record.file and self.controller._request_compaction(record, text):
                     return
@@ -643,7 +647,7 @@ class TerminalHost(QObject):
         if len(queue) >= 20:
             raise ValueError("The pending queue is full")
         queue.append({"id": str(time.monotonic_ns()), "text": text, "mode": operation if operation == "compact" else "followUp",
-                      "afterStop": is_stopping(record), "hold": hold, "acp": acp, "autoSerial": record.auto_compaction_serial})
+                      "afterStop": _stopping(self, record), "hold": hold, "acp": acp, "autoSerial": record.auto_compaction_serial})
 
     def close(self):
         self.flush.stop()

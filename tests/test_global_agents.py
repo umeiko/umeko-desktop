@@ -371,6 +371,29 @@ class GlobalAgentTests(unittest.TestCase):
             self.g.observe(caller, {'type':'widget_delivery', 'id':reply['id'], 'status':'delivered'})
             self.b._command_pi.reset_mock()
 
+    def test_failed_reply_and_cancelled_group_are_reported(self):
+        self.b.toast = Mock()
+        key = self.dispatch()['requestId']
+        self.g.tick()
+        update = self.b._command_pi.call_args.kwargs['notification']
+        self.g.observe(self.b._view, {'type':'widget_delivery','id':update['id'],'status':'delivered'})
+        self.g.execute('reply', {'requestId':key,'result':'answer'}, self.b._view)
+        self.g.tick()
+        reply = self.b._command_pi.call_args.kwargs['notification']
+        self.g.observe(self.source, {'type':'widget_delivery','id':reply['id'],'status':'failed','error':'offline'})
+        self.assertEqual(self.g.requests[key]['status'], 'failed')
+        self.assertEqual(self.g.requests[key]['replyDelivery'], 'failed')
+        self.assertIn('offline', self.g.error)
+        self.g.enqueue_group_message({'targetId':'agent:'+self.id, 'name':'one'},
+            {'author':'user','id':42,'text':'group','poke':False}, 'user',
+            {'members':[], 'files':[], 'instruction':'read', 'chain':'chain'})
+        self.g.tick()
+        group = self.b._command_pi.call_args.kwargs['notification']
+        self.g.observe(self.source, {'type':'widget_delivery','id':group['id'],'status':'cancelled'})
+        self.assertEqual(self.g.group_deliveries[group['id']]['status'], 'cancelled')
+        self.assertIn('#42', self.g.error)
+        self.assertEqual(self.b.toast.emit.call_count, 2)
+
     def test_cancelled_delivery_settles_without_timeout(self):
         key = self.dispatch()['requestId']
         self.g.tick()

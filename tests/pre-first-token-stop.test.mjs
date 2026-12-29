@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -759,10 +759,28 @@ test("standalone silent notification completes on cold and reused workers withou
   }
 });
 
+test("cold redelivery acknowledges a persisted widget without another turn", {timeout:60000}, async t => {
+  const first = await startBridge(t);
+  const notification = {id:"c".repeat(32), widgetId:"session-group", message:"hello", data:{groupChat:true}};
+  first.send({...first.basePayload, type:"widget-notify", notification});
+  await first.wait(() => first.events.some(e => e.type === "done"), "original delivery");
+  first.send({type:"shutdown"});
+  await once(first.bridge, "exit");
+  const dir = first.basePayload.sessionDir;
+  const sessionFile = join(dir, readdirSync(dir).find(name => name.endsWith(".jsonl")));
+  const second = await startBridge(t);
+  second.send({...second.basePayload, workspace:first.dir, sessionDir:dir, sessionFile, type:"widget-notify", notification});
+  await second.wait(() => second.events.some(e => e.type === "done"), "replayed delivery");
+  assert.ok(second.events.some(e => e.id === notification.id && e.status === "delivered"));
+  assert.equal(first.requests.length + second.requests.length, 1);
+  const entries = readFileSync(sessionFile, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(entries.filter(e => e.details?.widgetEventId === notification.id).length, 1);
+});
+
 test("a background job from the aborted turn is recorded without waking a reopened session", {timeout:60000}, async t => {
   const run = await startBridge(t, {onRequest({res}, count) {
     if (count === 2) return; // Hold the parent open after the job started.
-    const command = 'node -e \'setInterval(()=>{if(require("node:fs").existsSync("release-job")) process.exit(0)},30)\'';
+    const command = 'node -e \'setInterval(()=>{if(require("node:fs").existsSync("release-job")) {console.log("cancelled"+"-output");process.exit(0)}},30)\'';
     const delta = count === 1 ? {role:"assistant", content:null, tool_calls:[{id:"job", index:0, type:"function",
       function:{name:"background_job", arguments:JSON.stringify({action:"start", command})}}]} : {role:"assistant",content:"ok"};
     const chunk = (delta, finish_reason) => "data: " + JSON.stringify({id:"fixture", model:MODEL,
@@ -775,11 +793,15 @@ test("a background job from the aborted turn is recorded without waking a reopen
   assert.ok(run.events.some(e => e.type === "tool" && e.name === "background_job" && e.state === "done"));
   run.send({type:"abort"});
   await run.wait(() => run.events.some(e => e.type === "done" && e.action === "prompt"), "parent stopped");
-  run.send({type:"widget-notify", notification:{id:"b".repeat(32), widgetId:"inbox", message:"resume", data:{}}});
-  await run.wait(() => run.events.some(e => e.type === "done" && e.action === "widget-notify"), "resumed");
   writeFileSync(join(run.dir, "release-job"), "");
-  await run.wait(() => run.events.some(e => e.type === "done" && e.action === "background-job-results"), "job recorded");
-  assert.ok(run.events.some(e => e.type === "background_job_receipt"));
+  await run.wait(() => run.events.some(e => e.type === "background_job_receipt"), "job recorded");
+  assert.equal(run.events.some(e => e.type === "done" && e.action === "background-job-results"), false);
+  const start = run.events.length;
+  run.send({type:"prompt", text:"unrelated fresh task", model:MODEL});
+  await run.wait(() => run.events.slice(start).some(e => e.type === "done"), "new turn");
+  const messages = JSON.stringify(run.requests[2].body.messages);
+  assert.match(messages, /unrelated fresh task/);
+  assert.doesNotMatch(messages, /Continue the user's task|Background command results|cancelled-output/);
   assert.equal(run.events.some(e => e.type === "agent_run"), false);
   assert.equal(run.requests.length, 3);
 });

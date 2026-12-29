@@ -78,6 +78,12 @@ class TranscriptWorkerTests(unittest.TestCase):
             base = Path(td)
             jsonl = base / 'sample.jsonl'
             self._make_transcript(jsonl, turns=80)
+            with jsonl.open('a', encoding='utf-8') as stream:
+                stream.write(json.dumps({
+                    'type': 'custom', 'customType': 'umeko-background-job-result',
+                    'id': 'audit', 'parentId': 't79',
+                    'data': {'version': 1, 'jobs': [{'id': 'job', 'command': 'echo', 'status': 'killed'}]},
+                }) + '\n')
 
             with repository_worker(True) as worker:
                 self.assertIsNotNone(worker)
