@@ -119,7 +119,7 @@ def collect_assets(incoming, output, platforms, commit):
         require(report['archive'] == f'Umeko-{version}-{platform}-{commit[:7]}{suffix}',
                 'Unexpected archive name')
         assets = checked_asset(folder, report['archive'], report['sha256'])
-        if 'windowsInstaller' in report:
+        if platform == 'windows-x64' or 'windowsInstaller' in report:
             assets += checked_windows_installer(folder, report)
         assets += checked_git_bash(folder, report)
         assets += checked_ora_plugin(folder, report)

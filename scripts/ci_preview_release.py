@@ -165,7 +165,7 @@ def publish(environment=None, client=None, base=None):
               '--dir', incoming / 'Preview-windows-x64')
     version = collect_assets(incoming, output, PLATFORMS, commit)
     notes = (f'## Umeko {version} Preview\n\n'
-             'main 的最新已验证 Windows x64 预览包，后续成功 CI 会替换此预发布版本。\n\n'
+             'main 的最新已验证 Windows x64 预览包（ZIP 和 MSI），后续成功 CI 会替换此预发布版本。\n\n'
              f'- Source: https://github.com/{repo}/commit/{commit}\n'
              f'- Verified CI: https://github.com/{repo}/actions/runs/{run}\n'
              '- GUI、Pi、终端与完整 CI 测试已通过；附构建信息和 SHA-256 校验文件。\n')
