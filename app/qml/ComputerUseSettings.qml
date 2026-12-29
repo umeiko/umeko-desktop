@@ -189,7 +189,7 @@ Column {
                 HelpButton {
                     objectName: "browserScopeHelp"
                     help: I18n.t("仅控制 Umeko 内置浏览器，无需安装 CUA 或授予系统权限。")
-                        + "\n" + I18n.t("新建本机对话首次使用时需单独授权，网页内容可能发送给模型。关闭后立即撤销授权。")
+                        + "\n" + I18n.t("每个会话只需授权一次，重启后仍有效。网页内容可能发送给模型。关闭此功能会撤销所有会话的网页授权。")
                 }
                 LabelText {
                     objectName: "browserUseStatus"
@@ -223,7 +223,7 @@ Column {
                 HelpButton {
                     objectName: "browserReadOnlyHelp"
                     help: browser.readOnly ? I18n.t("只读时可浏览和滚动，不能操作控件或开启网页诊断。")
-                        : I18n.t("点击、输入、选择和按键均需逐次确认。网页诊断沿用会话授权，按需采集，本轮结束自动清空。")
+                        : I18n.t("会话授权后可点击、填写、选择和按键。网页诊断按需采集，本轮结束自动清空。")
                 }
                 Toggle {
                     objectName: "browserUseReadOnly"

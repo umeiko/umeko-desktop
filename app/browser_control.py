@@ -264,12 +264,32 @@ class BrowserControl(QObject):
             self._respond(self._owner, self._pending, _error('Browser timed out. Inspect the tab before retrying.'))
             self.stop()
 
+    def set_granted(self, record, granted):
+        if not record.id:
+            return
+        store = self._backend.store
+        meta = store.data['sessionMeta'].setdefault(record.id, {})
+        if granted:
+            meta['browserUseSession'] = record.id
+        elif not meta.pop('browserUseSession', None):
+            return
+        try:
+            store.save()
+        except OSError as error:
+            self._backend.toast.emit(str(error))
+
     @Slot()
-    def stop(self):
+    def revoke(self):
+        if self.active:
+            self.set_granted(self._owner, False)
+            self.stop(keep_session=False)
+
+    @Slot()
+    def stop(self, *, keep_session=True):
         if self.active:
             # Another request may already be buffered on Pi's stdout.
             self._owner._stopped_browser_turn = self._turn
-            self._backend._write_pi({'type': 'browser_revoke'}, self._owner)
+            self._backend._write_pi({'type': 'browser_revoke', 'keepSession': keep_session}, self._owner)
             self.finish()
 
     def finish(self, record=None):

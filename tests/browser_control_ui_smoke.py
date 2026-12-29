@@ -71,8 +71,12 @@ def smoke(base_url):
     turn = "first"
     results = {}
     revoked = []
+    approved = []
 
     def write(payload, owner=None):
+        if payload["type"] == "ui_response":
+            approved.append(payload["value"])
+            return True
         assert owner is record
         if payload["type"] == "browser_revoke":
             revoked.append(True)
@@ -155,6 +159,15 @@ def smoke(base_url):
         assert pointer.isVisible() and pointer.parentItem() == find("webSurfaceLoader")
         flags = pointer.property("window").flags()
         assert flags & Qt.WindowTransparentForInput and flags & Qt.WindowDoesNotAcceptFocus
+        # With a native view already loaded, both actions must remain reachable.
+        backend._handle_pi_event(record, {"type":"ui_request", "method":"confirm", "id":"test-approval",
+                                        "title":"Allow this session to use the embedded browser?", "desktopOnly":True})
+        QTest.qWait(180)
+        allow = find("allowToolButton")
+        assert allow.isVisible() and find("denyToolButton").isVisible()
+        assert allow.window() != window or app.platformName() in ("offscreen", "minimal")
+        click("allowToolButton", popup=True)
+        assert approved == [True] and not backend.pendingApproval
         start = pointer.property("position")
         if os.environ.get("UMEKO_BROWSER_UI_PREVIEW"):
             window.grabWindow().save(str(ROOT / "build/browser-control-toolbar.png"))

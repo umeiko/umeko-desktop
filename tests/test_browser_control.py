@@ -68,7 +68,7 @@ class BrowserControlTests(TestCase):
         self.assertTrue(self.bridge.active)
         self.backend.viewAboutToChange.emit()
         self.assertFalse(self.bridge.active)
-        self.backend._write_pi.assert_called_once_with({'type': 'browser_revoke'}, self.record)
+        self.backend._write_pi.assert_called_once_with({'type': 'browser_revoke', 'keepSession': True}, self.record)
         self.bridge.reply('one', '{"ok":true}')
         self.assertEqual(self.backend._write_pi.call_count, 1)
         self.request('two')
@@ -77,6 +77,28 @@ class BrowserControlTests(TestCase):
         self.assertEqual([key for key, _ in self.requests], ['one', 'three'])
         self.bridge._timeout()
         self.assertFalse(self.bridge.active)
+
+    def test_browser_consent_is_saved_per_chat_and_revoked_only_on_request(self):
+        b = self.backend
+        self.record.id = 'chat-a'
+        def saved():
+            return json.loads((b.store.directory / 'settings.json').read_text())['sessionMeta']
+        b._handle_pi_event(self.record, {'type': 'browser_granted'})
+        self.assertEqual(saved()['chat-a']['browserUseSession'], 'chat-a')
+        self.request()
+        b.viewAboutToChange.emit()
+        self.assertEqual(saved()['chat-a']['browserUseSession'], 'chat-a')
+        self.request('two', 'new-turn')
+        self.bridge.revoke()
+        b._write_pi.assert_called_with({'type': 'browser_revoke', 'keepSession': False}, self.record)
+        self.assertNotIn('browserUseSession', saved()['chat-a'])
+        for self.record.id in ('chat-a', 'chat-b'):
+            b._handle_pi_event(self.record, {'type': 'browser_granted'})
+        self.assertTrue(b.saveDesktopSettings('{"browserUseReadOnly":true}'))
+        self.assertEqual(saved()['chat-b']['browserUseSession'], 'chat-b')
+        self.assertTrue(b.saveDesktopSettings('{"browserUseEnabled":false}'))
+        for key in ('chat-a', 'chat-b'):
+            self.assertNotIn('browserUseSession', saved()[key])
 
     def test_live_settings_and_inventory(self):
         b = self.backend

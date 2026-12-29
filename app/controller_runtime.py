@@ -828,6 +828,7 @@ class PiControllerMixin:
             computerUseEntry=self.localCapabilities.paths('umeko-cua').get('entry', ''),
             localCapabilitiesRoot=getattr(self.localCapabilities, 'root', ''),
             mcpEnv={} if plugin_policy and plugin_policy.get('isolatedContext') else self._mcp_environment(record.workspace),
+            browserUseSession=self.store.data.get('sessionMeta', {}).get(record.id, {}).get('browserUseSession', ''),
             webview={**webview_configuration(self.store.data.get('desktop')),
                      'managedInstalled': bool(self.localCapabilities.paths('html-webview'))},
             loopReview=True)
@@ -1670,6 +1671,10 @@ class PiControllerMixin:
         if self._closing:
             return
         kind, visible = event.get("type"), record is self._view
+        if kind == 'browser_granted':
+            if visible and record.phase == 'running' and not record.cancelled and self._browser_control.available(record):
+                self._browser_control.set_granted(record, True)
+            return
         if kind == 'browser_request':
             self._browser_control.handle(record, event)
             return

@@ -148,7 +148,7 @@ FocusScope {
     readonly property Item controlTarget: control.target
     readonly property bool controlActive: control.active
     function controlled(tab) { return control.controlled(tab) }
-    function stopControl() { control.bridge.stop() }
+    function stopControl() { control.bridge.revoke() }
 
     BrowserTabBar {
         id: strip

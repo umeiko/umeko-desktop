@@ -29,13 +29,14 @@ function setup(overrides = {}) {
         queueMicrotask(() => adapter.receive({id:event.id, result}));
       }
     },
-    currentTurn:() => state.turn, language:() => 'zh', policy:() => state.policy, timeoutMs:200,
+    currentTurn:() => state.turn, language:() => 'zh', policy:() => state.policy, timeoutMs:200, granted:state.granted,
+    onConsent:state.onConsent,
   });
   return {tool, adapter, ctx, state, events, approvals, hooks,
     use:(args, signal) => tool.execute('test', args, signal, undefined, ctx)};
 }
 
-test('browser permission is desktop-only, bound to the session, and separate for each write', async () => {
+test('browser permission is desktop-only, reused for every action in the same chat', async () => {
   const {tool,use,approvals,events,hooks,state} = setup();
   assert.equal(tool.exposure, 'model-only');
   assert.equal(tool.executionMode, 'sequential');
@@ -43,9 +44,10 @@ test('browser permission is desktop-only, bound to the session, and separate for
   const result = await use(snapshot);
   assert.deepEqual(JSON.parse(result.content[0].text), response);
   await use(click);
-  assert.equal(approvals.length, 2);
-  assert.ok(approvals.every(a => a.options.desktopOnly));
-  assert.match(approvals[1].detail, /https:\/\/example.org\n点击 · Book A · Add/);
+  assert.equal(approvals.length, 1);
+  assert.ok(approvals[0].options.desktopOnly);
+  assert.match(approvals[0].detail, /只需授权一次.*点击、填写、选择和按键/);
+  assert.equal(events.filter(e => e.type === 'browser_granted').length, 1);
   assert.deepEqual(events.at(-1).params, {...click,url});
   await assert.rejects(use(click), /fresh snapshot/);
   await use(snapshot);
@@ -55,11 +57,46 @@ test('browser permission is desktop-only, bound to the session, and separate for
   await assert.rejects(use(click), /fresh snapshot/);
   await use(snapshot);
   await use({...click, action:'press', key:'Enter'});
-  assert.equal(approvals.length,3);
-  hooks.session_shutdown();
-  state.turn = 'turn3';
   await use(snapshot);
-  assert.equal(approvals.length,4);
+  await use({...click, action:'select', value:'x'});
+  await use({action:'open',url:'https://example.com/'});
+  assert.equal(approvals.length,1);
+  hooks.session_shutdown();
+  const other = setup();
+  await other.use(snapshot);
+  assert.equal(other.approvals.length,1);
+});
+
+test('reloading tools in place retains the grant and cannot restore a revoked one', async () => {
+  const session = {onConsent: value => { session.granted = value; }};
+  const original = setup(session);
+  await original.use(snapshot);
+  original.hooks.session_shutdown();
+  const reloaded = setup(session);
+  await reloaded.use(snapshot);
+  assert.equal(reloaded.approvals.length,0);
+  reloaded.adapter.revoke();
+  reloaded.hooks.session_shutdown();
+  const again = setup(session);
+  await again.use(snapshot);
+  assert.equal(again.approvals.length,1);
+});
+
+test('resuming a granted chat and interrupting the turn preserve consent until explicit revocation', async () => {
+  const {use,approvals,adapter,state,events} = setup({granted:true});
+  await use(snapshot);
+  await use(click);
+  adapter.interrupt();
+  await assert.rejects(use(snapshot), /stopped/);
+  state.turn = 'resume';
+  await use(snapshot);
+  await use(click);
+  assert.equal(approvals.length,0);
+  assert.ok(!events.some(e => e.type === 'browser_granted'));
+  adapter.revoke();
+  state.turn = 'again';
+  await use(snapshot);
+  assert.equal(approvals.length,1);
 });
 
 test('strict command schema, no script, custom schemes, credentials, unknown fields or hidden arguments', async () => {
@@ -98,14 +135,18 @@ test('policy and user denial fail closed, including late confirmations', async (
   state.policy.browserUseReadOnly = false;
   await assert.rejects(use(click), /fresh snapshot/);
   await use(snapshot);
+  adapter.revoke();
+  await assert.rejects(use(click), /stopped/);
+  state.turn = 'third';
   ctx.ui.confirm = async () => { adapter.revoke(); return true; };
-  await assert.rejects(use(click));
+  await assert.rejects(use(snapshot));
+  assert.equal(events.filter(e => e.type === 'browser_granted').length,1);
   assert.ok(!events.some(e => e.params?.action === 'click'));
   assert.equal(events.at(-1).type,'browser_end');
 });
 
 test('wrong tab, duplicate or stale references, policy changes and invalid results', async () => {
-  const {use,state,ctx,events} = setup();
+  const {use,state,events} = setup();
   state.result = {...response,elements:[...response.elements,...response.elements]};
   await assert.rejects(use(snapshot),/Invalid browser snapshot/);
   await assert.rejects(use(click),/fresh snapshot/);
@@ -114,16 +155,16 @@ test('wrong tab, duplicate or stale references, policy changes and invalid resul
   state.result = undefined;
   await use(snapshot);
   await assert.rejects(use({...click,tabId:'t2'}),/fresh snapshot/);
-  ctx.ui.confirm = async () => { state.policy.browserUseReadOnly = true; return true; };
+  state.policy.browserUseReadOnly = true;
   await assert.rejects(use(click), /read-only/);
-  assert.equal(events.length, 3);
+  assert.equal(events.filter(e => e.type === 'browser_request').length, 3);
 });
 
 test('stop, timeout and abort cancel pending requests, stale replies never satisfy later calls', async () => {
   const {use,state,events,adapter} = setup({hold:true});
   const first = use(snapshot);
   await new Promise(resolve => setImmediate(resolve));
-  const id = events[0].id;
+  const id = events.at(-1).id;
   adapter.receive({id:'other',result:response});
   await assert.rejects(use(snapshot), /pending browser/);
   adapter.revoke();
@@ -141,12 +182,12 @@ test('stop, timeout and abort cancel pending requests, stale replies never satis
   assert.equal(events.at(-1).type, 'browser_end');
 });
 
-test('the user sees the entire value before it is entered', async () => {
+test('fill passes the exact value to the browser without another dialog', async () => {
   const {use,approvals,events} = setup();
   const text = '  <book>\n' + 'x'.repeat(130) + ' end ';
   await use(snapshot);
   await use({...click,action:'fill',text});
-  assert.ok(approvals.at(-1).detail.endsWith(JSON.stringify(text)));
+  assert.equal(approvals.length, 1);
   assert.equal(events.at(-1).params.text,text);
 });
 
@@ -195,8 +236,7 @@ test('diagnostics reuses session approval but requires a fresh exact tab, URL an
   await use(snapshot);
   state.result = page;
   await use(click);
-  assert.equal(approvals.length, 2);
-  assert.match(approvals[1].detail, /点击/);
+  assert.equal(approvals.length, 1);
 });
 
 test('diagnostics read, clear and stop consume snapshots without a new prompt and work in read-only mode', async () => {

@@ -11,7 +11,7 @@ const fields = {
   select: ['tabId', 'ref', 'value'], press: ['tabId', 'ref', 'key'],
   diagnostics: ['tabId', 'mode'],
 };
-const writes = {click:'点击', fill:'填写', select:'选择', press:'按键'};
+const writes = new Set(['click', 'fill', 'select', 'press']);
 const keys = ['Enter', 'Escape', 'ArrowDown', 'ArrowUp', 'Tab'];
 const directions = ['up', 'down', 'top', 'bottom'];
 const modes = ['start', 'read', 'clear', 'stop'];
@@ -51,21 +51,6 @@ function validate(args) {
     throw new Error('Invalid browser arguments. Use only the fields for one supported action.');
 }
 
-const clean = v => v.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029<>]/gu, ' ').trim();
-function confirmAction(zh, params, element) {
-  const target = [element.context, element.name || element.role].filter(Boolean)
-    .map(part => clean(part).slice(0, 100)).join(' · ');
-  const origin = new URL(params.url).origin;
-  const action = zh ? writes[params.action] : params.action;
-  const value = params.text ?? params.value ?? params.key;
-  // The dialog is scrollable plain text. Show the exact value, including
-  // leading/trailing whitespace and line breaks, before asking for a write.
-  const detail = value === undefined ? '' : '\n' + JSON.stringify(value)
-    .replace(/[\p{Bidi_Control}\u2028\u2029]/gu, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
-  return [zh ? '允许本次网页操作？' : 'Allow this browser action?',
-    origin + '\n' + action + ' · ' + target + detail];
-}
-
 // Keep only the newest events that fit the model-facing budget. All page
 // output is untrusted, even though Desktop already validates the records.
 const metrics = ['domContentLoadedMs', 'loadMs', 'firstPaintMs', 'firstContentfulPaintMs', 'resourceCount'];
@@ -95,22 +80,26 @@ function diagnosticResult(result, params) {
   return reply;
 }
 
-export function registerBrowserUse(pi, { emit, language, policy, currentTurn, timeoutMs }) {
+export function registerBrowserUse(pi, { emit, language, policy, currentTurn, timeoutMs, granted = false, onConsent }) {
   // Current turn is a host identity, never a model-provided session ID.
-  let consent = false, deniedTurn, snapshot, call, pending, active = false;
+  let consent = granted, deniedTurn, snapshot, call, pending, active = false;
   function finish() {
     call?.abort();
     snapshot = undefined;
     if (active) emit({type:'browser_end'});
     active = false;
   }
-  function revoke() {
+  function interrupt() {
     deniedTurn = currentTurn();
-    consent = false;
     finish();
   }
+  function revoke() {
+    consent = false;
+    onConsent?.(false);
+    interrupt();
+  }
   pi.on('agent_end', finish);
-  pi.on('session_shutdown', revoke);
+  pi.on('session_shutdown', interrupt);
 
   function request(params, signal) {
     const id = randomUUID();
@@ -118,7 +107,7 @@ export function registerBrowserUse(pi, { emit, language, policy, currentTurn, ti
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         settle(null, 'Browser timed out. Inspect the tab before retrying.');
-        revoke();
+        interrupt();
       }, timeoutMs ?? (['open','switch','snapshot','text','screenshot'].includes(params.action) ? 68000 : 18000));
       const abort = () => settle(null, 'Browser operation cancelled.');
       function settle(result, error) {
@@ -150,7 +139,7 @@ export function registerBrowserUse(pi, { emit, language, policy, currentTurn, ti
     async execute(_id, args, signal, _update, ctx) {
       validate(args);
       const turn = currentTurn();
-      const write = Object.hasOwn(writes, args.action);
+      const write = writes.has(args.action);
       const diagnostics = args.action === 'diagnostics';
       const start = diagnostics && args.mode === 'start';
       const check = () => {
@@ -168,10 +157,9 @@ export function registerBrowserUse(pi, { emit, language, policy, currentTurn, ti
         params.kind ??= 'all';
         params.limit ??= 20;
       }
-      let element;
       if (write || args.action === 'scroll' || start) {
         if (!previous || previous.turn !== turn || previous.tabId !== args.tabId ||
-            (write && !(element = previous.elements.find(row => row.ref === args.ref))))
+            (write && !previous.elements.some(row => row.ref === args.ref)))
           throw new Error('Stale tab or element. Take a fresh snapshot.');
         params.url = previous.url;
       }
@@ -179,28 +167,25 @@ export function registerBrowserUse(pi, { emit, language, policy, currentTurn, ti
       snapshot = undefined;
       const controller = new AbortController();
       call = controller;
-      signal?.addEventListener('abort', revoke, {once:true});
-      const zh = language()?.startsWith('zh');
-      async function approve(title, detail) {
-        const ok = await ctx.ui.confirm(title, detail, {signal:controller.signal, desktopOnly:true});
-        controller.signal.throwIfAborted();
-        check();
-        if (ok !== true) {
-          revoke();
-          throw new Error('Browser access declined. Stop here.');
-        }
-      }
+      signal?.addEventListener('abort', interrupt, {once:true});
       try {
         if (!consent) {
-          await approve(...(zh ? ['允许此会话操纵内置浏览器？',
-            '可以打开网页、切换标签页和滚动。可将网页截图保存到本机。网页地址、标题、内容（含已登录页面）及按需采集的诊断信息（控制台、异常和请求元数据）可能发送给当前模型。点击、输入、选择和按键会单独询问。可随时停止。']
-            : ['Allow this session to use the embedded browser?',
-              'It can navigate, switch tabs and scroll. Page screenshots can be saved locally. URLs, titles, page content (including signed-in pages) and on-demand diagnostics (console messages, errors and request metadata) may be sent to the model. Clicks, typing, selections and keys require separate confirmation. You can stop at any time.']));
+          const zh = language()?.startsWith('zh');
+          const allowed = await ctx.ui.confirm(
+            zh ? '允许此会话操纵内置浏览器？' : 'Allow this session to use the embedded browser?',
+            zh ? '本会话只需授权一次。可浏览网页、保存截图，非只读时还可点击、填写、选择和按键。网页内容（含已登录页面）及按需采集的诊断信息（控制台、异常和请求元数据）可能发送给当前模型。可右键标签页停止并撤销授权。'
+               : 'Allow once for this chat, including after restart. Umeko can browse, save screenshots and, outside read-only mode, click, type, select and press keys. Page content (including signed-in pages) and on-demand diagnostics (console, errors and request metadata) may be sent to the model. Right-click a tab to stop and revoke access.',
+            {signal:controller.signal, desktopOnly:true});
+          controller.signal.throwIfAborted();
+          check();
+          if (allowed !== true) {
+            revoke();
+            throw new Error('Browser access declined. Stop here.');
+          }
           consent = true;
+          onConsent?.(true);
+          emit({type:'browser_granted'});
         }
-        if (write) await approve(...confirmAction(zh, params, element));
-        controller.signal.throwIfAborted();
-        check();
         const result = await request(params, controller.signal);
         controller.signal.throwIfAborted();
         check();
@@ -216,12 +201,12 @@ export function registerBrowserUse(pi, { emit, language, policy, currentTurn, ti
         }
         return {content:[{type:'text', text:JSON.stringify(diagnostics ? diagnosticResult(result, params) : result)}]};
       } finally {
-        signal?.removeEventListener('abort', revoke);
+        signal?.removeEventListener('abort', interrupt);
         call = undefined;
       }
     },
   });
-  return {revoke, receive(input) {
+  return {revoke, interrupt, receive(input) {
     if (pending && input.id === pending.id) pending.settle(input.result);
   }};
 }

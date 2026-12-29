@@ -736,7 +736,7 @@ const computerUseStops = new WeakMap();
 const browserSessions = new WeakMap();
 const activeBrowser = () => browserSessions.get(runtime?.session.sessionManager);
 function stopComputerUse() {
-  activeBrowser()?.revoke();
+  activeBrowser()?.interrupt();
   computerUseStops.get(runtime?.session.sessionManager)?.();
 }
 let permissionPolicy = { mode: "auto", language: "en" };
@@ -1682,6 +1682,8 @@ async function init(input, testExtensions = []) {
   selectedModel = modelRuntime.getModel("umeko", input.model);
   if (!selectedModel) throw new Error("请选择已配置的模型");
   const restrictedCowork = input.cowork && !input.cowork.fullTools;
+  // Pi can recreate tool extensions while keeping the same chat open.
+  let browserUseSession = input.browserUseSession;
   let importSource;
   const factory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
     let boundSession;
@@ -1863,6 +1865,8 @@ async function init(input, testExtensions = []) {
             const visibleACP = input.terminalOwned && input.acpSession === true && input.acpBrowserVisible === true;
             if (((!input.terminalOwned && !input.acpSession) || visibleACP) && localControlSession(input, sideWorker)) {
               browserSessions.set(sessionManager, registerBrowserUse(pi, {
+                granted: !!browserUseSession && browserUseSession === sessionManager.getSessionId(),
+                onConsent: allowed => { browserUseSession = allowed ? sessionManager.getSessionId() : undefined; },
                 emit, language: () => permissionPolicy.language, policy: () => config?.webview,
                 currentTurn: () => !closing && executing && currentRun?.desktopPrompt && (!currentRun.acpPrompt || visibleACP) &&
                   !currentRun.cancelled && !isExternalImTurn() && !windowsSandbox?.enabled &&
@@ -2793,7 +2797,8 @@ async function executeInContext(input) {
       const changed = ["available", "display", "browserUseEnabled", "browserUseReadOnly"]
         .some(key => previous?.[key] !== config.webview[key]);
       if (changed) {
-        activeBrowser()?.revoke();
+        if (browserUseAvailable(config.webview)) activeBrowser()?.interrupt();
+        else activeBrowser()?.revoke();
         if (runtime) exposeNativeTools(runtime.session);
       }
     }
@@ -2805,7 +2810,11 @@ async function executeInContext(input) {
   }
   if (input.type === "loop_review_response") { loopReview.response(input); return; }
   if (input.type === "browser_response") { activeBrowser()?.receive(input); return; }
-  if (input.type === "browser_revoke") { activeBrowser()?.revoke(); return; }
+  if (input.type === "browser_revoke") {
+    if (input.keepSession) activeBrowser()?.interrupt();
+    else activeBrowser()?.revoke();
+    return;
+  }
   if (input.type === "umeko_response") { umekoControl.response(input); return; }
   if (input.type === "system_subagent_counts") {
     emit({ type: input.type, id: input.id, counts: subagents.loadedSessionCounts() });

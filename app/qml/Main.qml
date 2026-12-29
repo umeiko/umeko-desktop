@@ -2783,7 +2783,11 @@ ApplicationWindow {
             composer.contextMenu.dismissMenu()
         }
     }
-    ApprovalDialog { parent: Overlay.overlay }
+    ApprovalDialog {
+        parent: Overlay.overlay
+        // A native WebView can cover an in-scene popup, including its Allow button.
+        popupType: webPane.opened && webPane.mode === "web" ? Popup.Window : Popup.Item
+    }
     ApprovalDialog {
         objectName: "sideChatApproval"; actionPrefix: "sideChat_"; parent: Overlay.overlay
         approvalBackend: backend.sideChat

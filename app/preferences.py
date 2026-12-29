@@ -298,6 +298,7 @@ class PreferencesMixin:
         policy = patch.pop('agent', {}).get('compaction')
         agent = self.store.data.get('agent', {})
         previous = agent.get('compaction')
+        revoked = []
         try:
             value = normalize({**old, **patch})
             if sys.platform == 'win32' and value['preferGitBash'] and {'preferGitBash', 'gitBashPath'} & patch.keys():
@@ -309,8 +310,15 @@ class PreferencesMixin:
                 agent['compaction'] = {**DEFAULTS, **(previous or {}), **policy}
             if value == old and previous == agent.get('compaction'): return True
             self.store.data['desktop'] = value
+            if (old.get('browserUseEnabled') and not value['browserUseEnabled']
+                    or old['webDisplay'] != value['webDisplay'] and value['webDisplay'] == 'external'):
+                for meta in self.store.data.get('sessionMeta', {}).values():
+                    if 'browserUseSession' in meta:
+                        revoked.append((meta, meta.pop('browserUseSession')))
             self.store.save()
         except (ValueError, OSError, RuntimeError) as error:
+            for meta, grant in revoked:
+                meta['browserUseSession'] = grant
             self.store.data['desktop'] = old
             if previous is None:
                 agent.pop('compaction', None)
