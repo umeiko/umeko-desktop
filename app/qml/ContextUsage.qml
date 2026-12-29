@@ -8,7 +8,19 @@ Item {
     property var controller: backend
     property bool menuBelow: false
     property bool showCompaction: true
-    property string selectedModel: controller === backend && !backend.modelGroupSelected ? backend.config.selectedModel : ""
+    property var compactionModel: null
+    signal configureProvider()
+    readonly property bool menuOpen: compactPopup.desiredOpen
+    function dismissMenu() { compactPopup.close() }
+    function back() {
+        if (compactPopup.choosingModel) {
+            compactPopup.choosingModel = false
+            modelChoice.forceActiveFocus()
+        } else {
+            dismissMenu()
+        }
+    }
+    property string selectedModel: controller === backend && !backend.modelGroupSelected ? backend.modelSelection.model : ""
     property var usage: {
         const current = root.controller.contextUsage
         return !root.selectedModel || current.model === root.selectedModel ? current : ({})
@@ -86,16 +98,52 @@ Item {
         background: Rectangle { radius: 8; color: Theme.ink }
         contentItem: Text { font.family: Theme.fontFamily; text: root.description; color: Theme.bg; font.pixelSize: Theme.font(11, visible); lineHeight: 1.5 }
     }
+    // Both levels use one popup. Consume an outside click on the picker so it
+    // cannot also trigger the underlying control or dismiss the parent menu.
+    MouseArea {
+        parent: Overlay.overlay
+        anchors.fill: parent
+        z: -1
+        visible: compactPopup.desiredOpen && compactPopup.choosingModel
+        acceptedButtons: Qt.AllButtons
+        onClicked: mouse => {
+            if (root.contains(mapToItem(root, mouse.x, mouse.y))) root.dismissMenu()
+            else root.back()
+        }
+    }
     AnchoredPidPopup {
         id: compactPopup; objectName: "compactContextPopup"
         parent: root
         openBelow: root.menuBelow
-        fullWidth: 320
-        fullHeight: popupContents.implicitHeight + padding * 2
+        property bool choosingModel: false
+        onAboutToShow: choosingModel = false
+        onClosed: choosingModel = false
+        closePolicy: desiredOpen && !choosingModel ? Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent : Popup.NoAutoClose
+        fullWidth: choosingModel ? 365 : 320
+        fullHeight: choosingModel && picker.item ? picker.item.implicitHeight : popupContents.implicitHeight + padding * 2
         contentItem: Item {
             clip: true
+            Loader {
+                id: picker
+                anchors.fill: parent
+                active: compactPopup.choosingModel
+                onLoaded: item.focusSearch()
+                Keys.onEscapePressed: event => {
+                    event.accepted = true
+                    root.back()
+                }
+                sourceComponent: ModelPickerContent {
+                    popup: compactPopup
+                    compactionMode: true
+                    scopedModel: root.compactionModel
+                    allowModelGroup: false
+                    onModelRequested: (provider, alias) => backend.setCompactionModel(provider, alias)
+                    onConfigure: root.configureProvider()
+                }
+            }
             ColumnLayout {
                 id: popupContents
+                visible: !compactPopup.choosingModel
                 width: compactPopup.expandedWidth - compactPopup.padding * 2
                 spacing: 10; opacity: compactPopup.contentOpacity
                 Text { font.family: Theme.fontFamily;
@@ -132,12 +180,12 @@ Item {
                         Toggle {
                             id: asyncCompactionToggle
                             objectName: "asyncAutoCompactionToggle"
-                            checked: backend.config.agent.asyncAutoCompaction === true
-                            enabled: backend.config.agent.autoCompaction !== false
+                            checked: UiSettings.agent.asyncAutoCompaction === true
+                            enabled: UiSettings.agent.autoCompaction !== false
                             Accessible.name: I18n.t("异步自动压缩")
                             onClicked: {
                                 const value = checked
-                                checked = Qt.binding(function() { return backend.config.agent.asyncAutoCompaction === true })
+                                checked = Qt.binding(function() { return UiSettings.agent.asyncAutoCompaction === true })
                                 backend.setAsyncAutoCompaction(value)
                             }
                         }
@@ -146,13 +194,48 @@ Item {
                         font.family: Theme.fontFamily
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
-                        text: backend.config.agent.autoCompaction === false
+                        text: UiSettings.agent.autoCompaction === false
                             ? I18n.t("需先在设置中开启自动压缩上下文。")
                             : I18n.t("上下文接近阈值时在后台自动压缩，不打断当前对话。")
                         color: Theme.muted
                         font.pixelSize: Theme.font(10, visible)
                         lineHeight: 1.4
                     }
+                }
+                Rectangle { visible: modelChoice.visible; Layout.fillWidth: true; height: 1; color: Theme.line }
+                AbstractButton {
+                    id: modelChoice
+                    objectName: "chooseCompactionModel"
+                    visible: root.showCompaction && root.compactionModel?.supported === true
+                    Layout.fillWidth: true
+                    implicitHeight: Theme.control(32)
+                    hoverEnabled: true
+                    Accessible.name: modelLabel.text + " " + modelValue.text
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    background: Rectangle {
+                        radius: 7
+                        color: modelChoice.down ? Theme.accentBg : modelChoice.hovered ? Theme.hover : "transparent"
+                    }
+                    contentItem: RowLayout {
+                        spacing: 6
+                        Text {
+                            id: modelLabel
+                            text: I18n.t("选择压缩模型")
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+                            color: modelChoice.hovered ? Theme.accent : Theme.ink
+                        }
+                        Text {
+                            id: modelValue
+                            objectName: "compactionModelValue"
+                            Layout.fillWidth: true
+                            text: root.compactionModel?.alias || I18n.t("跟随主会话")
+                            textFormat: Text.PlainText; elide: Text.ElideRight; horizontalAlignment: Text.AlignRight
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                            color: root.compactionModel?.alias ? Theme.accent : Theme.muted
+                        }
+                        Glyph { name: "chevron-right"; width: Theme.icon(13); height: Theme.icon(13); color: Theme.muted }
+                    }
+                    onClicked: compactPopup.choosingModel = true
                 }
                 Rectangle { visible: root.showCompaction; Layout.fillWidth: true; height: 1; color: Theme.line }
                 ActionButton {

@@ -16,7 +16,7 @@ function palette(tone, dark) {
     return pair[dark ? 1 : 0]
 }
 
-const illustratedRoles = ["study", "office", "papers", "ocr", "knowledge", "media", "data"]
+const illustratedRoles = ["study", "office", "papers", "ocr", "knowledge", "media", "data", "briefing"]
 
 function artwork(typeId) {
     return illustratedRoles.includes(typeId) ? "cowork-" + typeId : ""

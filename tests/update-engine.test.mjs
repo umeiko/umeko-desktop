@@ -11,7 +11,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {selectAsset, download, install, prepare, platformKey, safeName, windowsProcessGuard, renameRetry} from '../runtime/update-engine.mjs';
+import {selectAsset, download, install, prepare, platformKey, safeName, windowsProcessGuard, renameRetry, verifyMacAppSignature} from '../runtime/update-engine.mjs';
 import {acquireUpdateLock, cleanupStartup} from '../runtime/update-cleanup.mjs';
 
 const sha = b => createHash('sha256').update(b).digest('hex');
@@ -20,6 +20,28 @@ const url = name => `https://github.com/umeiko/${repo}/releases/download/${versi
 const exe = process.platform === 'win32' ? 'UmekoCpp.exe' : 'UmekoCpp';
 const system = {linux:'Linux',darwin:'Darwin',win32:'Windows'}[process.platform];
 const info = {version:'0.3.0',system,architecture:process.arch};
+
+test('macOS updates require a successful strict signature check even on slow hosts', t => {
+  const payload = '/tmp/fixture/Umeko.app';
+  const log = t.mock.method(console, 'error', () => {});
+  verifyMacAppSignature(payload, 'en', (executable, args, options) => {
+    assert.equal(executable, '/usr/bin/codesign');
+    assert.deepEqual(args, ['--verify', '--deep', '--strict', payload]);
+    assert.ok(options.timeout > 45000 && options.timeout <= 180000);
+    return {status:0};
+  });
+  assert.throws(() => verifyMacAppSignature(payload, 'zh', () => ({
+    status:null, error:{code:'ETIMEDOUT'}, signal:'SIGTERM'
+  })), /校验超时/);
+  assert.throws(() => verifyMacAppSignature(payload, 'en', () => ({
+    status:1, stderr:payload + ': sealed resource is missing'
+  })), /verification failed/);
+  assert.equal(log.mock.calls[1].arguments[2], 'Umeko.app: sealed resource is missing');
+  assert.throws(() => verifyMacAppSignature(payload, 'zh', () => ({
+    status:null, error:{code:'ENOENT'}
+  })), /校验失败/);
+});
+
 function zip(entries) {
   const parts=[], central=[]; let offset=0;
   for (const e of entries) {
@@ -1275,4 +1297,43 @@ test('Windows startup cleanup killed while it retries a busy file does not block
   const lines=await startupCleanup(context);
   assert.ok(lines.some(line=>line.kind==='reclaimed'),JSON.stringify(lines));
   for(const item of [backup,job.cache,lock])assert.equal(await present(item),false,item);
+});
+
+test('prepare and install default autoLaunch to true and preserve explicit false',async t=>{
+  for (const explicit of [undefined, true, false]) {
+    const {job,jobFile}=await fixture(t,zip(entries()));
+    await fs.writeFile(path.join(job.installDir,'build-info.json'),JSON.stringify(info));
+    if (explicit !== undefined) job.autoLaunch = explicit;
+    await prepare(job,jobFile);
+    const prepared=JSON.parse(await fs.readFile(jobFile,'utf8'));
+    const expected = explicit !== false;
+    assert.equal(prepared.autoLaunch, expected);
+    // Remove dummy non-executable helperExe so Windows uses the Python process helper.
+    delete prepared.helperExe;
+    await fs.writeFile(jobFile,JSON.stringify(prepared));
+    const worker=spawn(process.execPath,[fileURLToPath(new URL('../runtime/update-engine.mjs',import.meta.url)),'install',jobFile],{windowsHide:true,stdio:['ignore','pipe','pipe']});
+    let stdout=''; worker.stdout.on('data',chunk=>stdout+=chunk);
+    const [code]=await once(worker,'exit');
+    assert.equal(code,0,stdout);
+    const events=stdout.trim().split('\n').map(line=>JSON.parse(line));
+    const final=events.at(-1);
+    assert.equal(final.state,'complete');
+    assert.equal(final.autoLaunch,expected);
+  }
+});
+
+test('desktop startup deletes downloaded archives when keepDownloadedArchives is false',async t=>{
+  const {job,context,backup}=await cleanupFixture(t);
+  const older=path.join(context.downloadsDir,`Umeko-0.2.0-${platformKey()}-123abcd.zip`);
+  const newer=path.join(context.downloadsDir,`Umeko-0.4.0-${platformKey()}-123abcd.zip`);
+  const unrelated=path.join(context.downloadsDir,'notes.zip');
+  for(const file of [older,newer,unrelated])await fs.writeFile(file,'fixture');
+  const result=await cleanupStartup({...context,keepDownloadedArchives:false},{cutoff:Date.now()+1000,log:()=>{}});
+  assert.deepEqual(result.failed,[]);
+  assert.equal(await present(backup),false);
+  assert.equal(await present(job.cache),false);
+  assert.equal(await present(job.archive),false);
+  assert.equal(await present(older),false);
+  assert.equal(await fs.readFile(newer,'utf8'),'fixture');
+  assert.equal(await fs.readFile(unrelated,'utf8'),'fixture');
 });

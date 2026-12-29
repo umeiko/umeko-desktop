@@ -106,6 +106,29 @@ class _Thinking:
     def __init__(self):
         self.buffer = ''
         self.thinking = False
+        self.google_prefix = ''
+        self.google_wrapped = False
+
+    def google_content(self, value, marked, final):
+        # Some Gemini streams wrap the marked summary in <thought> but put
+        # the closing tag at the start of the first unmarked answer chunk.
+        # Only trim a matching boundary, never tags in ordinary model output.
+        value = self.google_prefix + value
+        self.google_prefix = ''
+        tag = '</thought>' if self.google_wrapped else '<thought>'
+        if (marked or self.google_wrapped) and value:
+            if not final and tag.startswith(value) and value != tag:
+                self.google_prefix = value
+                return ''
+            if value.startswith(tag):
+                self.google_wrapped = not self.google_wrapped
+                value = value[len(tag):]
+            elif not marked:
+                self.google_wrapped = False
+            if marked and self.google_wrapped and value.endswith('</thought>'):
+                self.google_wrapped = False
+                value = value[:-len('</thought>')]
+        return value
 
     def feed(self, value, final=False):
         self.buffer += value
@@ -128,6 +151,12 @@ class _Thinking:
             self.buffer = self.buffer[-keep:] if keep else ''
             break
         return ''.join(text), ''.join(reasoning)
+
+
+def _google_metadata(part):
+    extra = part.get('extra_content')
+    google = extra.get('google') if isinstance(extra, dict) else None
+    return google if isinstance(google, dict) else {}
 
 
 def normalize_openai_events(events):
@@ -161,7 +190,14 @@ def normalize_openai_events(events):
             # Providers such as vLLM use stop_reason for a token ID or stop string.
             finish = finish_reason(choice.get('finish_reason'))
             parser = thoughts.setdefault(index, _Thinking())
-            text, tagged = parser.feed(raw.get('content') or '', final=bool(full or finish))
+            marked = _google_metadata(raw).get('thought') is True
+            content = parser.google_content(raw.get('content') or '', marked, bool(full or finish))
+            # Google streams thought summaries as marked content. Keep the
+            # flag for Pi and never append this text to the final answer.
+            if marked:
+                reason = reason or content
+                content = ''
+            text, tagged = parser.feed(content, final=bool(full or finish))
             if text or (full and raw.get('content') is not None):
                 delta['content'] = text
             if reason or tagged:
@@ -237,6 +273,9 @@ def collect_openai(events):
                 reasoning.append(delta['reasoning_content'])
             for call in delta.get('tool_calls') or []:
                 slot = calls.setdefault(call['index'], dict(id='', type='function', function=dict(name='', arguments='')))
+                signature = _google_metadata(call).get('thought_signature')
+                if isinstance(signature, str) and signature:
+                    slot['extra_content'] = {'google': {'thought_signature': signature}}
                 if call.get('id') and call['id'] != slot['id']:
                     slot['id'] += call['id']
                 function = call.get('function') or {}

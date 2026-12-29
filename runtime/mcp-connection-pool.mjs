@@ -52,6 +52,10 @@ export function withMcpToolAllowlist(pi, allowed, registeredServers = new Map())
 }
 
 function connectionKey({ entry, transportEntry = entry, cwd, projectTrusted }) {
+  // The Database transport owns a session-scoped daemon lease and credentials.
+  // Sharing it would leak RUBIK_SESSION_TOKEN, grants, and export directories
+  // across chats that happen to use the same workspace.
+  if (entry?.name === 'umeko_database' || transportEntry?.name === 'umeko_database') return Symbol();
   const config = transportEntry.config;
   // 凭据和动态环境由各会话按原有规则解析。
   if ('url' in config || config.auth ||

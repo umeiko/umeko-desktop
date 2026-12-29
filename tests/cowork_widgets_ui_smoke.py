@@ -163,9 +163,12 @@ def test():
             assert backend._command_pi('inspect', record)
             wait(lambda: not record.busy and record.resources.get('allTools'), 'Pi resource inventory')
             assert {skill['name'] for skill in record.resources['skills']} == {'private-guide'}
-            unavailable = {'analyze_image', 'image_gen', 'voice_gen', 'video_gen', 'apply_patch'}
+            # Text-only Study Buddy offers auxiliary vision setup before a model
+            # is configured. Local computer control stays outside Cowork.
+            unavailable = {'image_gen', 'voice_gen', 'video_gen', 'apply_patch'}
             active = set(record.resources['tools'])
             assert {'subagent', 'get_subagent_result', 'steer_subagent', 'scheduled_task'} <= active
+            assert 'analyze_image' in active and 'computer_use' not in active
             assert active - {'powershell'} == (
                 set(cowork.role['tools']) | {'subagent', 'get_subagent_result', 'steer_subagent'}
             ) - unavailable - {'powershell'}
@@ -254,7 +257,8 @@ def test():
             assert {skill['name'] for skill in record.resources['skills']} == ocr_skills
             shell = 'powershell' if sys.platform == 'win32' else 'bash'
             assert {'read', shell} <= set(record.resources['tools'])
-            assert 'analyze_image' in record.resources['tools']
+            assert 'ocr_image' in record.resources['tools']
+            assert 'analyze_image' not in record.resources['tools']
 
             image = workspace / 'sample text.png'
             fixture = QImage(24, 24, QImage.Format_RGB32)
@@ -266,6 +270,7 @@ def test():
             with patch.object(backend, '_command_pi', return_value=True) as command:
                 assert backend._send('Read this screenshot.')
                 assert command.call_args.kwargs['images'] == []
+                assert command.call_args.kwargs['ocrFiles'] == [str(image)]
                 assert str(image) in command.call_args.kwargs['text']
 
             # An inherited role can opt in to a Cowork tool while disabling

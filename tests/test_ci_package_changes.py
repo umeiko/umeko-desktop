@@ -26,6 +26,15 @@ class PackageChangesTests(unittest.TestCase):
         self.assertEqual({row['platform'] for row in full},
                          {'windows-x64','linux-x64','macos-arm64','macos-x64'})
 
+    def test_optional_apple_silicon_is_limited_to_manual_builds(self):
+        def targets(event, all_platforms='false'):
+            matrix = scope.package_matrix(event, all_platforms, version='0.9.12', macos_arm64=True)
+            return {job['platform'] for job in matrix['include']}
+        self.assertEqual(targets('workflow_dispatch'), {'windows-x64', 'macos-arm64'})
+        self.assertEqual(targets('workflow_dispatch', 'true'), {'windows-x64', 'macos-arm64', 'linux-x64'})
+        for event in ('push', 'pull_request'):
+            self.assertEqual(targets(event), {'windows-x64'})
+
     def test_main_push_plans_windows_package_without_a_pr_diff_base(self):
         import sys
         with tempfile.TemporaryDirectory() as temporary:
@@ -55,6 +64,7 @@ class PackageChangesTests(unittest.TestCase):
     def test_build_dependencies_resources_and_unknown_inputs_request_packages(self):
         for path in ('build.ps1','build.sh','setup.sh','requirements.txt','requirements-dev.txt',
                      'runtime/package-lock.json','runtime/umeko-docs/help.md','runtime/webview-component.json',
+                     'docs/releases/v0.9.15.md',
                      'app/icons/app.ico','app/qml/qmldir','app/qml/skill.svg','app/new-data.json',
                      'runtime/new-data.json','app/native-adapter.cpp','app/theme-prompt.txt','README.md',
                      'plugin-runtime/sdk.js','umeko-plugins/terminal/main.qml','licenses/MPL.txt',

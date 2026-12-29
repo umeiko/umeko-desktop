@@ -2,6 +2,8 @@
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -141,20 +143,37 @@ def test():
             assert backend.desktopSettings['coworkEnabled']
             assert find('openCoworkButton').isVisible()
             click('settingsButton')
-            click('settingsTab_3')
-            click('openUmekoDesktopSettingsButton')
+            click('settingsTab_11')
             click('openCoworkWebNetwork')
             assert find('coworkWebProxyMode').property('currentIndex') == 0
+            assert find('coworkWebTlsVersion').property('currentIndex') == 0
+            web = cowork.webNetwork
+            method = 'ntlm' if sys.platform == 'win32' else 'auto'
+            assert web.route({'scope': web.coding_scope, 'toolPreferences': {
+                'proxy': 'proxy.test:8080', 'proxyAuth': method, 'search': 'papers'}})['ok']
+            wait(lambda: find('coworkWebProxyMode').property('currentIndex') == 1, 'live agent proxy')
+            assert find('coworkWebProxyAuth').property('currentIndex') == (2 if method == 'ntlm' else 0)
+            assert find('coworkWebSearch').property('currentIndex') == 2
+            address = find('coworkWebProxyAddress')
+            address.setProperty('text', r'TEST\agent:fake%40pass@proxy.test:8080')
+            address.editingFinished.emit()
+            assert address.property('text') == 'http://proxy.test:8080'
+            assert find('coworkWebProxyUser').property('text') == r'TEST\agent'
+            assert find('coworkWebProxyPassword').property('text') == 'fake@pass'
+            find('coworkWebProxyMode').setProperty('currentIndex', 0)
             click('coworkWebProxyDns')
             find('coworkWebProxyMode').setProperty('currentIndex', 2)
+            find('coworkWebTlsVersion').setProperty('currentIndex', 1)
             find('coworkWebProbeUrl').setProperty('text', 'https://127.0.0.1')
             click('coworkWebProbeRun')
             wait(lambda: cowork.webNetwork.result.get('code') == 'ADDRESS_DENIED', 'web access diagnostic', timeout=30)
             assert find('coworkWebProbeResult').isVisible()
             click('coworkWebSave')
             assert cowork.webNetwork.settings['mode'] == 'direct'
+            assert cowork.webNetwork.settings['tlsVersion'] == '1.2'
             assert cowork.webNetwork.settings['proxyDns'] is True
-            click('settingsButton')
+            assert web.route({'scope': web.scope, 'toolPreferences': {}})['toolPreferences']['mode'] == 'direct'
+            click('settingsBackButton')
             ordinary = backend._view
             ordinary.resources['toolCatalog'] = [
                 {'name': name, 'owner': f'builtin:{name}',
@@ -162,10 +181,9 @@ def test():
                 for name in ('codemode', 'tool_search')
             ]
             click('openCoworkButton')
-            # Every feature is listed before any instance exists, all empty.
+            # The full catalog remains on the workbench, not in the session list.
             assert cowork.active and not cowork.activeRole
-            assert [row['id'] for row in cowork.rows] == ['cowork-type:' + row['id'] for row in cowork.catalog]
-            assert all(row['empty'] and row['count'] == 0 for row in cowork.rows)
+            assert cowork.rows == []
             assert find('coworkHome').isVisible() and not find('promptInput').isVisible()
             assert find('coworkHomeNewType').isEnabled()
             assert find('coworkCard_study').isVisible() and find('coworkCard_office').isVisible()
@@ -189,14 +207,15 @@ def test():
                 assert not cowork.study.generate('video', {'topic': 'First-time video setup'})
                 send.assert_not_called()
                 assert 'Windows x64' in notify.call_args.args[0]
-            assert [row['id'] for row in cowork.rows][:3] == ['cowork-type:study', identifier, 'cowork-type:office']
+            assert [row['id'] for row in cowork.rows] == ['cowork-type:study', backend._view.id]
             assert cowork.role['workspace'] == str(workspace)
-            # The open unsent conversation is a draft row; one instance needs no instance label.
-            assert (cowork.rows[0]['title'], cowork.rows[1]['title']) == ('学习助手', '新会话')
+            # A newly created Coworker instance materializes a persisted initial session.
+            assert (cowork.rows[0]['title'], cowork.rows[1]['title']) == ('学习助手', '学习助手')
             assert 'path' not in cowork.rows[0] and cowork.rows[1]['path'] == str(workspace)
             assert 'instanceLabel' not in cowork.rows[1] and 'displayTitle' not in cowork.rows[1]
-            assert cowork.rows[1]['kind'] == 'coworkDraft' and cowork.rows[1]['draft']
-            assert not find('newProjectSession_' + identifier).isVisible()
+            assert cowork.rows[1]['kind'] == 'session' and not cowork.rows[1].get('draft')
+            assert not find('newProjectSession_' + backend._view.id).isVisible()
+            assert not find('newProjectSession_cowork-type:study').isVisible()
             assert not find('openWorkspacePickerButton').isVisible() and not find('createCoworkerButton')
             assert cowork.sidebarView == 'feature' and not find('coworkGroupRolesButton')
             context('cowork-type:study', 'coworkTypeConfigure')
@@ -335,13 +354,15 @@ def test():
             click('coworkInstanceConfirm')
             other = cowork.activeRole
             assert other != identifier and cowork.role['name'] == '学习助手'
-            # No placeholder row for the first instance; the new one shows its draft
-            # with the folder as instance label, since both use the feature name.
-            assert [row['id'] for row in cowork.rows][:3] == ['cowork-type:study', other, 'cowork-type:office']
-            assert cowork.rows[1]['instanceLabel'] == 'folder-b'
+            # Both instances materialize initial persisted sessions; since both use
+            # the feature name, their folder names appear as instance labels.
+            assert [row['id'] for row in cowork.rows][:2] == ['cowork-type:study', backend._view.id]
+            assert cowork.rows[1]['instanceId'] == other and cowork.rows[1]['instanceLabel'] == 'folder-b'
+            assert cowork.rows[2]['instanceId'] == identifier and cowork.rows[2]['instanceLabel'] == 'folder-a'
+            assert len(cowork.rows) == 3
             assert cowork.role['subagents'] == cowork.roleDetails(identifier)['subagents']
             click('toggleCoworkType_study')
-            assert [row['id'] for row in cowork.rows][:2] == ['cowork-type:study', 'cowork-type:office']
+            assert [row['id'] for row in cowork.rows] == ['cowork-type:study']
             click('toggleCoworkType_study')
             current = backend._view
             backend.setDraft('Keep this draft')
@@ -362,7 +383,7 @@ def test():
             backend._index_record(backend._view)
             cowork.refresh_rows()
             # The folder prefix is gone; the instance label names the instance's folder.
-            assert [(row['title'], row.get('instanceLabel')) for row in cowork.rows if row['kind'] == 'session'] == [('资料复核', 'folder-a')]
+            assert ('资料复核', 'folder-a') in [(row['title'], row.get('instanceLabel')) for row in cowork.rows if row['kind'] == 'session']
             assert not any(row['id'] == identifier for row in cowork.rows)
             instance_action('study', identifier, 'Clone')
             assert find('coworkInstanceTitle').property('text') == '学习助手 副本'
@@ -370,7 +391,7 @@ def test():
             click('coworkInstanceConfirm')
             clone = cowork.activeRole
             assert clone not in (identifier, other)
-            assert [row['kind'] for row in cowork.rows if row.get('instanceId') == clone] == ['coworkDraft']
+            assert [row['kind'] for row in cowork.rows if row.get('instanceId') == clone] == ['session']
             assert cowork.role['subagents'] == cowork.roleDetails(identifier)['subagents']
             instance_action('study', clone, 'Rename')
             find('renameInput').setProperty('text', '读书笔记')
@@ -382,12 +403,12 @@ def test():
             assert backend._view.workspace == str(third)
             assert cowork.profiles[clone]['workspace'] == str(third)
             assert cowork.profiles[identifier]['workspace'] == str(workspace)
-            assert [(row['title'], row.get('instanceLabel')) for row in cowork.rows if row['kind'] == 'session'] == [('资料复核', 'folder-a')]
+            assert ('资料复核', 'folder-a') in [(row['title'], row.get('instanceLabel')) for row in cowork.rows if row['kind'] == 'session']
 
             source = third / 'source.txt'
             source.write_text('keep')
             history = cowork.session_directory(clone) / 'archived.jsonl'
-            history.parent.mkdir(parents=True)
+            history.parent.mkdir(parents=True, exist_ok=True)
             chat_id = str(uuid.uuid4())
             history.write_text(json.dumps({'type': 'session', 'id': chat_id, 'cwd': str(third)}) + '\n')
             backend._sessions.insert(0, {'id': chat_id, 'cowork': clone, 'workspace': str(third),
@@ -406,9 +427,7 @@ def test():
             assert not cowork.activeRole
             assert not find('coworkInstanceTitle') or not find('coworkInstanceTitle').isVisible()
             custom_type = next(row['id'] for row in cowork.templates if row['label'] == '资料归纳')
-            # A new custom feature is listed at once, empty and marked by its first character.
-            custom_row = next(row for row in cowork.rows if row['id'] == 'cowork-type:' + custom_type)
-            assert custom_row['empty'] and custom_row['letter'] == '资' and cowork.rows[-1] is custom_row
+            assert not any(row['typeId'] == custom_type for row in cowork.rows)
             wait(lambda: find('coworkHome') and find('coworkHome').isVisible(), 'return to cowork overview')
             assert find('coworkInstanceCard_' + identifier).isVisible()
             assert find('coworkInstanceIcon_' + identifier).property('artwork') == 'cowork-study'
@@ -419,6 +438,10 @@ def test():
             click('coworkCard_' + custom_type)
             assert find('coworkInstanceTitle').property('text') == '资料归纳'
             click('coworkInstanceCancel')
+            assert not find('coworkCardDelete_study').isVisible()
+            click('coworkCardDelete_' + custom_type)
+            click('confirmDeleteTypeButton')
+            wait(lambda: custom_type not in cowork.categories, 'delete unused custom role')
             scroller.setProperty('contentY', 0)
             click('coworkInstanceCard_' + identifier)
             wait(lambda: cowork.activeRole == identifier, 'open instance from overview')
@@ -548,7 +571,33 @@ def test():
                     assert (folder / 'index.json').is_file()
                     click('studyOpenArtifact_' + study.artifacts[0]['id'])
                     click('studyBackHome')
-            assert not [warning for warning in notices if 'StudyBuddyPane.qml' in warning or 'CoworkEditor.qml' in warning or 'CoworkSessionDialog.qml' in warning or 'CoworkOverview.qml' in warning], notices[-15:]
+                    if role == 'media':
+                        clip = folder / 'output' / 'sample.MP4'
+                        ffmpeg = shutil.which('ffmpeg')
+                        if ffmpeg:
+                            subprocess.run([ffmpeg, '-v', 'error', '-nostdin', '-f', 'lavfi', '-i',
+                                            'color=royalblue:s=320x180:r=10:d=8', '-c:v', 'mpeg4', str(clip)],
+                                           check=True, timeout=15)
+                        else:
+                            clip.write_bytes(b'icon only')
+                        study.refreshFiles('output')
+                        wait(lambda: not study.refreshing and len(study.artifacts) == 2, 'refresh video')
+                        video = next(row for row in study.artifacts if row['name'] == clip.name)
+                        icon = 'studyArtifactIcon_' + video['id']
+                        wait(lambda: find(icon) and find(icon).isVisible(), icon)
+                        assert find(icon).property('artwork') == 'file-video'
+                        if ffmpeg:
+                            click('studyOpenArtifact_' + video['id'])
+                            wait(lambda: find('studyVideoPlayer') and find('studyVideoPlayer').property('playing'),
+                                 'start video without another click')
+                            assert find('studyVideoPlayer').width() == window.width()
+                            assert find('studyBuddyWidget').property('route') == 'home'
+                            click('studyVideoPicture')
+                            wait(lambda: not find('studyVideoPlayer').property('playing'), 'pause video')
+                            QTest.keyClick(window, Qt.Key_Escape)
+                            wait(lambda: not find('studyVideoPlayer'), 'unload video')
+                            assert find(icon).isVisible()
+            assert not [warning for warning in notices if 'StudyBuddyPane.qml' in warning or 'VideoPreview.qml' in warning or 'CoworkEditor.qml' in warning or 'CoworkSessionDialog.qml' in warning or 'CoworkOverview.qml' in warning], notices[-15:]
             print('COWORK_CREATION_UI_OK: flat categories, shared subagent preferences, instance actions and configured conversations')
         finally:
             window.hide()

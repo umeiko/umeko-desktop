@@ -9,7 +9,7 @@ import subprocess
 import time
 from release_downloads import release_notes, refresh_readmes
 from release_platforms import ALL_PLATFORMS, asset_count, select_platforms, require_verified_jobs
-from preview_release import checked_git_bash, checked_ora_plugin
+from preview_release import checked_git_bash, checked_ora_plugin, checked_windows_installer
 
 REPO=os.environ['GITHUB_REPOSITORY']
 RUN=os.environ['RELEASE_BUILD_RUN']
@@ -64,6 +64,10 @@ for metadata in incoming.rglob('build.json'):
         shutil.copy2(file, publish/file.name)
     component_asset_count += len(component_files)
     sizes.append((target,archive.stat().st_size))
+    if target=='windows-x64':
+        installer,check = checked_windows_installer(metadata.parent, report)
+        for file in (installer,check):shutil.copy2(file,publish/file.name)
+        sizes.append((target+' (MSI)',installer.stat().st_size))
     if target.startswith('macos-'):
         image = report['diskImage']
         assert image['name'] == archive.name.removesuffix('.zip')+'.dmg'
@@ -148,7 +152,7 @@ from release_retention import prune_releases
 if platforms == select_platforms('all', version):
     prune_releases(REPO, TAG, api, gh, verified_assets={row['name']: row['digest'] for row in actual['assets']})
 else:
-    print('Retaining older platform releases while publishing Windows first',flush=True)
+    print('Retaining older releases for platforms outside this build',flush=True)
 print('Published:',published['html_url'],flush=True)
 with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as out:
     out.write('Published ['+TAG+']('+published['html_url']+') from verified build ['+RUN+'](https://github.com/'+REPO+'/actions/runs/'+RUN+f'). All {len(files)} server-side asset digests verified.\n')

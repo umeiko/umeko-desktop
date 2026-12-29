@@ -20,6 +20,14 @@ SectionCard {
     }
 
     function editProvider(account) {
+        if (account.presetId === "irodori-tts" || account.localCapability === "speech-irodori-service") {
+            backend.toast(I18n.t("请在上方 Irodori-TTS 面板中配置本地目录、服务地址与自定义音色。"))
+            return
+        }
+        if (account.reusedFromChat) {
+            backend.toast(I18n.t("该账号复用对话供应商的 API Key，请在「模型与供应商」中管理。"))
+            return
+        }
         if (account.api === "plugin") pluginEditor.begin(account.id)
         else nativeEditor.openFor(kind, account)
     }
@@ -86,7 +94,8 @@ SectionCard {
                             id: setupHint
                             objectName: "haidassSetupHint"
                             Layout.fillWidth: true
-                            text: row.modelData.pluginId === "haidass-asr" ? root.haidassSetupHint : ""
+                            text: row.modelData.pluginId === "haidass-asr" ? root.haidassSetupHint
+                                : (row.modelData.reusedFromChat ? I18n.t("复用对话账号密钥") : "")
                             visible: text !== ""; elide: Text.ElideRight
                             font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); color: Theme.muted
                         }

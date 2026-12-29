@@ -4,9 +4,41 @@ Pi remains the sole owner of transcript writes, context assembly and branching.
 """
 import json
 import math
+import os
+import re
+import stat
 from pathlib import Path
 from uuid import UUID
 from .chatbox import result_media
+from . import remote_paths
+
+_PATH_CACHE_LIMIT = 256
+
+# Set by the desktop controller: maps a session cwd (a remote project's local
+# mirror folder) to its remote project ``{environment, host, platform,
+# remotePath[, home]}``, or ``None`` for a local folder. Tool rows of remote
+# sessions then carry the server path and explicit source fields.
+_remote_lookup = None
+
+
+def set_remote_lookup(lookup):
+    global _remote_lookup
+    _remote_lookup = lookup
+
+
+def _remote_for(cwd):
+    if _remote_lookup is None or not cwd:
+        return None
+    try:
+        return _remote_lookup(str(cwd))
+    except Exception:  # A lookup failure must never break transcript display.
+        return None
+
+
+def remote_tool_path(remote, raw, cwd):
+    """Server path, display text and source fields of a tool path in a remote session."""
+    server = remote_paths.server_path_for(remote, raw, mirror_dir=str(cwd or ''), home_dir=remote.get('home') or '')
+    return {'path': server, 'display': remote_paths.display(remote, server), **remote_paths.source_fields(remote, server)}
 
 
 def patch_files(value):
@@ -15,7 +47,50 @@ def patch_files(value):
     return [item['path'] for item in value if isinstance(item, dict) and isinstance(item.get('path'), str)]
 
 
-def tool_view(tool_id, name, arguments, cwd, result=None):
+def _still_direct(path):
+    """A file or any parent may have become a link since the last group."""
+    while path:
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            # resolve(strict=False) also permits a missing suffix.
+            pass
+        except (OSError, ValueError):
+            return False
+        else:
+            if (stat.S_ISLNK(info.st_mode)
+                    or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                return False
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return True
+
+
+def _local_tool_path(raw, cwd, cache):
+    key = (str(cwd), raw)
+    cached = cache.get(key) if cache is not None else None
+    if cached is not None:
+        if _still_direct(cached):
+            return cached
+        del cache[key]
+    try:
+        value = Path(raw).expanduser()
+        candidate = value if value.is_absolute() else Path(cwd) / value
+        resolved = str(candidate.resolve())
+    except (OSError, ValueError, RuntimeError):
+        return ""
+    # Only memoize direct, absolute spellings. Never retain a link target,
+    # network path, home expansion or process-relative resolution.
+    if (cache is not None and len(cache) < _PATH_CACHE_LIMIT and candidate.is_absolute()
+            and not raw.startswith('~') and not resolved.startswith(('\\\\', '//'))
+            and resolved == str(candidate)):
+        cache[key] = resolved
+    return resolved
+
+
+def tool_view(tool_id, name, arguments, cwd, result=None, *, _path_cache=None):
     arguments = arguments if isinstance(arguments, dict) else {}
     result = result if isinstance(result, dict) else None
     details = result.get('details') if result is not None else None
@@ -24,13 +99,18 @@ def tool_view(tool_id, name, arguments, cwd, result=None):
     path = arguments.get("path") or arguments.get("file_path") or arguments.get("filePath") or ""
     if not isinstance(path, str) or "://" in path or "\0" in path:
         path = ""
-    if path:
+    remote = _remote_for(cwd) if path else None
+    location = {}
+    if remote:
+        # The tool ran on the server: never resolve its path on this PC.
         try:
-            value = Path(path).expanduser()
-            path = str((value if value.is_absolute() else Path(cwd) / value).resolve())
-        except (OSError, ValueError, RuntimeError):
-            path = ""
-    row = {"id": tool_id, "name": name, "arguments": arguments, "path": path,
+            location = remote_tool_path(remote, path, cwd)
+            path = location.pop('path')
+        except (ValueError, KeyError):
+            path, location = "", {}
+    elif path:
+        path = _local_tool_path(path, cwd, _path_cache)
+    row = {"id": tool_id, "name": name, "arguments": arguments, "path": path, **location,
         "state": "running" if result is None else "error" if result.get("isError") else "done",
         "result": content_text(result.get("content", []))[:8192] if result else ""}
     media = result_media(name, result)
@@ -71,7 +151,7 @@ def automatic_vision_view(entry):
         return None
     data = entry.get('data')
     tool = data.get('tool') if isinstance(data, dict) else None
-    if not isinstance(tool, dict) or data.get('version') != 1 or tool.get('name') != 'analyze_image' or not isinstance(tool.get('id'), str) or tool.get('state') not in ('done', 'error', 'interrupted'):
+    if not isinstance(tool, dict) or data.get('version') != 1 or tool.get('name') not in ('analyze_image', 'ocr_image') or not isinstance(tool.get('id'), str) or tool.get('state') not in ('done', 'error', 'interrupted'):
         return None
     target = data.get('target') if isinstance(data.get('target'), dict) else {}
     arguments = {**tool.get('arguments', {}), 'model':target.get('modelName') or target.get('model') or tool.get('arguments', {}).get('model'),
@@ -80,15 +160,43 @@ def automatic_vision_view(entry):
             'tools':[{**tool, 'arguments':arguments, 'path':'', 'result':str(tool.get('result', ''))[:8192]}]}
 
 
-def scheduled_wake_view(entry):
+def widget_message_view(entry):
+    """Match widgetMessageView in the bridge when replaying Pi JSONL without Node."""
     if entry.get('type') != 'custom_message' or entry.get('customType') != 'umeko-widget-update':
         return None
     details = entry.get('details')
-    prompt = details.get('scheduledWakePrompt') if isinstance(details, dict) else None
-    if not isinstance(prompt, str) or not prompt.strip():
+    if not isinstance(details, dict):
         return None
-    return {'role': 'user', 'text': prompt, 'scheduledWake': True, 'entryId': entry['id'],
-            'timestamp': entry.get('timestamp')}
+    base = {'role': 'user', 'entryId': entry['id'], 'timestamp': entry.get('timestamp')}
+    prompt = details.get('scheduledWakePrompt')
+    if isinstance(prompt, str) and prompt.strip():
+        return {**base, 'text': prompt, 'scheduledWake': True}
+    widget, data = details.get('widgetId'), details.get('data')
+    if not isinstance(data, dict) or widget not in ('session-group', 'global-agents', 'session-message'):
+        return None
+    group = data.get('groupChat') is True
+    agent_message = widget == 'global-agents' and (data.get('requestId') or data.get('bridgeRequestId'))
+    if not group and widget != 'session-message' and not agent_message:
+        return None
+    reply = not group and data.get('status') in ('running', 'completed', 'failed', 'cancelled', 'interrupted', 'paused')
+    sender = data.get('senderId') or (group and data.get('author')) or data.get('target' if reply else 'source')
+    identifier = sender[:128] if isinstance(sender, str) and sender != 'user' else ''
+    name = data.get('sender')
+    if agent_message and not group and not name:
+        # Older agent deliveries stored the sender only in the Widget preamble.
+        name = data.get('senderName')
+        if not name and not reply and identifier.startswith('agent:') and isinstance(entry.get('content'), str):
+            header = entry['content'][:1024].partition('\nStructured data:')[0]
+            if legacy := re.search(r'\nIncoming message from ([^\r\n]{1,60})\. Read data\.task\.', header):
+                name = legacy[1]
+    origin = {'kind': 'group' if group else 'agent' if identifier.startswith('agent:') else 'session',
+              'id': identifier, 'name': name[:128] if isinstance(name, str) else ''}
+    body = data.get('text' if group or widget == 'session-message' else 'result' if reply else 'task')
+    parts = [body] if isinstance(body, str) and body else []
+    if group and isinstance(data.get('files'), list):
+        parts.extend(f['name'] for f in data['files'] if isinstance(f, dict) and isinstance(f.get('name'), str) and f['name'])
+    text = '\n'.join(parts)
+    return {**base, 'text': text, 'origin': origin} if text.strip() else None
 
 
 def background_job_view(entry):
@@ -158,10 +266,21 @@ def compaction_status(row, active_compactions=()):
     return {**row, "compaction": {**details, "state": "failure", "error": "Compaction interrupted"}}
 
 
-def preview(file, leaf=None):
+def preview(file, leaf=None, *, tail_bytes=None):
     entries = []
     cwd = str(Path(file).parent)
     with Path(file).open(encoding="utf-8", errors="replace") as handle:
+        if tail_bytes and (size := Path(file).stat().st_size) > tail_bytes:
+            # For the IM overlay keep the native header (cwd), then begin
+            # at the first complete JSONL entry in the bounded byte window.
+            try:
+                header = json.loads(handle.readline(65536))
+                if isinstance(header, dict) and isinstance(header.get('cwd'), str):
+                    cwd = header['cwd']
+            except ValueError:
+                pass
+            handle.seek(size - tail_bytes)
+            handle.readline()
         for line in handle:
             try:
                 entry = json.loads(line)
@@ -185,16 +304,25 @@ def preview(file, leaf=None):
     return present(list(reversed(branch)), cwd)
 
 
-def present(entries, cwd, active_compactions=()):
+def present(entries, cwd, active_compactions=(), *, _path_cache=None):
     """Project an already ordered branch or a bounded group and its tool results."""
     messages, tree = [], []
     call_rows, subagents, compactions = {}, [], {}
+    path_cache = {} if _path_cache is None else _path_cache
     previous_assistant = None
     valid_entries = [e for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"]]
     omissions = {
         e["targetId"] for e in valid_entries
         if e.get("type") == "context_edit" and e.get("replacement") is None and isinstance(e.get("targetId"), str)
     }
+    # Pi can omit a failed attempt and then find nothing to compact. Mirror
+    # bridge.state() for that terminal edit only, never for a recovered turn.
+    if len(valid_entries) >= 2 and valid_entries[-1].get('type') == 'context_edit':
+        previous, edit = valid_entries[-2:]
+        message = previous.get('message')
+        if (edit.get('targetId') == previous['id'] and isinstance(message, dict)
+                and message.get('role') == 'assistant' and message.get('stopReason') == 'error'):
+            omissions.discard(previous['id'])
     results = {
         msg.get("toolCallId"): msg
         for e in valid_entries
@@ -214,8 +342,16 @@ def present(entries, cwd, active_compactions=()):
         and isinstance(data.get("toolCallId"), str) and isinstance(data.get("subagentId"), str)
         and data["subagentId"].startswith("subagent:")
     }
+    batches = {data["id"]: entry for entry in valid_entries if entry.get("type") == "custom"
+               and entry.get("customType") == "umeko-batch" and isinstance(data := entry.get("data"), dict)
+               and isinstance(data.get("id"), str) and isinstance(data.get("text"), str)}
     for entry in valid_entries:
-        wake = scheduled_wake_view(entry)
+        if entry.get("customType") == "umeko-batch":
+            data = entry.get("data")
+            if isinstance(data, dict) and isinstance(data.get("id"), str) and batches.get(data["id"]) is entry:
+                messages.append({"role": "assistant", "text": data["text"], "entryId": entry["id"], "error": False})
+            continue
+        wake = widget_message_view(entry)
         if wake:
             messages.append(wake)
             tree.append({'id': entry['id'], 'role': 'user', 'text': wake['text'][:80]})
@@ -241,6 +377,17 @@ def present(entries, cwd, active_compactions=()):
                 tool = data.get("tool")
                 if isinstance(tool, dict) and tool.get("name") == "subagent" and isinstance(tool.get("id"), str) and isinstance(tool.get("subagent"), dict):
                     subagents.append((data, previous_assistant))
+            elif entry.get("type") == "custom" and entry.get("customType") == "umeko-write-interrupted" and isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("name"), str) and data["name"]:
+                raw_args = data.get("args") if isinstance(data.get("args"), dict) else {}
+                if data.get("path") and isinstance(data["path"], str) and not raw_args.get("path"):
+                    raw_args = {**raw_args, "path": data["path"]}
+                result_text = data.get("result") if isinstance(data.get("result"), str) else ""
+                tool_id = data.get("id") if isinstance(data.get("id"), str) and data["id"] else entry["id"]
+                tool = tool_view(tool_id, data["name"], raw_args, cwd, {"isError": True, "content": [{"type": "text", "text": result_text}]}, _path_cache=path_cache)
+                row = {"role": "assistant", "text": "", "error": False, "entryId": entry["id"],
+                       "timestamp": data.get("timestamp") or entry.get("timestamp"), "tools": [tool]}
+                messages.append(row)
+                previous_assistant = row
             continue
         raw_message = entry.get("message")
         message = raw_message if isinstance(raw_message, dict) else {}
@@ -275,6 +422,8 @@ def present(entries, cwd, active_compactions=()):
         ] if isinstance(content, list) else []
         if role in ("user", "assistant") and (text or thinking or calls):
             row = {"role": role, "text": text, "error": message.get("stopReason") != "aborted" and bool(error_text), "entryId": entry["id"], "timestamp": message.get("timestamp") or entry.get("timestamp")}
+            if role == "user" and isinstance(message.get("fromPet"), bool):
+                row["fromPet"] = message["fromPet"]
             if role == "assistant":
                 stop_reason = message.get("stopReason", "")
                 row["stopReason"] = stop_reason if isinstance(stop_reason, str) else ""
@@ -282,11 +431,14 @@ def present(entries, cwd, active_compactions=()):
                     row["errorMessage"] = error_text
             if thinking:
                 row["thinking"] = thinking
+                if any(isinstance(block, dict) and block.get("type") == "thinking"
+                       and block.get("thinkingSignature") == "google.thought" for block in content):
+                    row["thinkingSummary"] = True
             if calls:
                 row["tools"] = []
                 for call in calls:
                     call_rows[call["id"]] = row
-                    tool = tool_view(call["id"], call["name"], call.get("arguments", {}), cwd, results.get(call["id"]))
+                    tool = tool_view(call["id"], call["name"], call.get("arguments", {}), cwd, results.get(call["id"]), _path_cache=path_cache)
                     if tool["id"] not in results: tool["state"] = "interrupted"
                     if tool["name"] == "subagent" and (child_id := continuations.get(tool["id"])):
                         args = tool["arguments"]
@@ -324,8 +476,10 @@ def present(entries, cwd, active_compactions=()):
         if isinstance(call_id, str):
             launches.add(call_id)
     for row in messages:
-        if "tools" in row:
+        if launches and "tools" in row:
             row["tools"] = [tool for tool in row["tools"] if not (tool.get("name") == "subagent"
                             and tool["id"] in launches and tool["id"] not in children
                             and not tool.get("subagent", {}).get("resumeCall"))]
+    if active_compactions is None:
+        return messages, tree
     return [compaction_status(row, active_compactions) for row in messages], tree

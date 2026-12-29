@@ -5,17 +5,31 @@ on:
     branches: [main]
     paths-ignore:
       - 'docs/**'
+      - '!docs/releases/**'
       - 'docs-site/**'
       - 'scripts/capture-documentation.py'
   pull_request:
     paths-ignore:
       - 'docs/**'
+      - '!docs/releases/**'
       - 'docs-site/**'
       - 'scripts/capture-documentation.py'
   workflow_dispatch:
     inputs:
+      database_offline:
+        description: Upload optional Database engine and embedding archives
+        type: boolean
+        default: false
       all_platforms:
         description: Build stable release platforms (macOS Intel only for versions ending in .0)
+        type: boolean
+        default: false
+      macos_arm64:
+        description: Add macOS Apple Silicon to Windows x64 (already included in all_platforms)
+        type: boolean
+        default: false
+      macos_26:
+        description: Use the macOS 26 runner for Apple Silicon when macOS 15 is unavailable
         type: boolean
         default: false
 
@@ -51,6 +65,7 @@ jobs:
           # main may advance after the event; compare this tested merge's base.
           PR_BASE: HEAD^1
           CI_ALL_PLATFORMS: ${{ inputs.all_platforms }}
+          CI_MACOS_ARM64: ${{ inputs.macos_arm64 }}
         run: python3 scripts/ci-package-changes.py
 
   checks-runtime:
@@ -84,9 +99,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             build/pet-speech/target
+            build/pet-soul/target
             build/umeko-core/target
             build/transcript-worker/target
-          key: cargo-checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/pet-speech/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
+          key: cargo-checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/pet-speech/Cargo.*', 'native/pet-soul/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
           restore-keys: |
             cargo-checks-${{ runner.os }}-${{ runner.arch }}-
 
@@ -98,7 +114,10 @@ jobs:
 
       - name: Rust native crate tests
         run: |
+          cargo test --locked --manifest-path native/command-host/Cargo.toml --target-dir build/command-host/target
+          python3 scripts/build-command-host.py
           cargo test --locked --manifest-path native/pet-speech/Cargo.toml --target-dir build/pet-speech/target
+          cargo test --locked --manifest-path native/pet-soul/Cargo.toml --target-dir build/pet-soul/target
           cargo test --locked --manifest-path native/umeko-core/Cargo.toml --target-dir build/umeko-core/target
           cargo test --locked --manifest-path native/transcript-worker/Cargo.toml --target-dir build/transcript-worker/target
 
@@ -116,11 +135,17 @@ jobs:
       - name: Node tests
         run: |
           node --test \
+            tests/quotemem.test.mjs \
             tests/read-tool.test.mjs \
             tests/async-compaction.test.mjs \
             tests/apply-patch.test.mjs \
             tests/apply-patch-bridge.test.mjs \
             tests/model-selection-queue.test.mjs \
+            tests/running-input-delivery-queue.test.mjs \
+            tests/running-input-delivery-bridge.test.mjs \
+            tests/external-pi-bridge.test.mjs \
+            tests/completion-and-always-send-bridge.test.mjs \
+            tests/pre-first-token-stop.test.mjs \
             tests/cowork-subagents.test.mjs \
             tests/cowork-web-network.test.mjs \
             tests/study-pdf.test.mjs \
@@ -128,14 +153,24 @@ jobs:
             tests/side-chat-bridge.test.mjs \
             tests/system-prompt.test.mjs \
             tests/session-files.test.mjs \
+            tests/context-tokens.test.mjs \
+            tests/session-archive-foundation.test.mjs \
+            tests/session-fork.test.mjs \
+            tests/tool-spill.test.mjs \
+            tests/session-archive-integration.test.mjs \
             tests/pi-upgrade.test.mjs \
             runtime/test-remote-*.mjs \
             tests/windows-sandbox.test.mjs \
+            tests/database-settings.test.mjs \
+            tests/database-bridge.test.mjs \
+            tests/database-transport.test.mjs \
+            tests/database.test.mjs \
             tests/windows-sandbox-mcp.test.mjs \
             tests/mcp-connection-pool.test.mjs \
             runtime/test-plugin-session-permissions.mjs \
             tests/auxiliary-vision.test.mjs \
             tests/auxiliary-vision-bridge.test.mjs \
+            tests/vision-priority-prompt.test.mjs \
             tests/video-generation.test.mjs \
             tests/generation.test.mjs \
             tests/markdown-preview.test.mjs \
@@ -154,22 +189,31 @@ jobs:
             tests/package-install.test.mjs \
             tests/pi-widget-command.test.mjs \
             tests/extension-metadata.test.mjs \
+            tests/update-cleanup.test.mjs \
             tests/update-engine.test.mjs \
             tests/update-download.test.mjs \
             tests/update-network.test.mjs \
             tests/webview.test.mjs \
+            tests/browser-use.test.mjs \
             tests/pi-commands.test.mjs \
             tests/pi-commands-integration.test.mjs \
             tests/umeko-control.test.mjs \
+            tests/user-hooks.test.mjs \
+            tests/im-isolation.test.mjs \
             tests/global-agents.test.mjs \
             tests/umeko-documents.test.mjs \
+            tests/im-bot.test.mjs \
             tests/widget-messages.test.mjs \
             tests/subagents.test.mjs \
+            tests/batch.test.mjs \
             tests/subagent-context.test.mjs \
             tests/subagent-ui.test.mjs \
             tests/subagent-queue.test.mjs \
             tests/subagent-report-bridge.test.mjs \
+            tests/conversation-title-bridge.test.mjs \
+            tests/subagent-approval-interrupt-bridge.test.mjs \
             tests/rpc-ui.test.mjs \
+            tests/compaction-policy.test.mjs \
             tests/compaction-bridge.test.mjs \
             tests/recent-images.test.mjs \
             tests/recent-images-bridge.test.mjs \
@@ -211,9 +255,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             build/pet-speech/target
+            build/pet-soul/target
             build/umeko-core/target
             build/transcript-worker/target
-          key: cargo-checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/pet-speech/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
+          key: cargo-checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/pet-speech/Cargo.*', 'native/pet-soul/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
           restore-keys: |
             cargo-checks-${{ runner.os }}-${{ runner.arch }}-
 
@@ -232,6 +277,7 @@ jobs:
       - name: Set up Linux
         run: |
           bash setup.sh
+          .venv/bin/python scripts/build-command-host.py
           .venv/bin/python scripts/build-transcript-worker.py
           .venv/bin/python scripts/package-codearts-provider.py
           .venv/bin/python -m pip install unittest-parallel==1.8.6 Pillow==13.0.0
@@ -281,9 +327,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             build/pet-speech/target
+            build/pet-soul/target
             build/umeko-core/target
             build/transcript-worker/target
-          key: cargo-checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/pet-speech/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
+          key: cargo-checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/pet-speech/Cargo.*', 'native/pet-soul/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
           restore-keys: |
             cargo-checks-${{ runner.os }}-${{ runner.arch }}-
 
@@ -302,6 +349,7 @@ jobs:
       - name: Set up Linux
         run: |
           bash setup.sh
+          .venv/bin/python scripts/build-command-host.py
           .venv/bin/python scripts/build-transcript-worker.py
           .venv/bin/python scripts/package-codearts-provider.py
           .venv/bin/python -m pip install Pillow==13.0.0
@@ -358,6 +406,16 @@ jobs:
       - name: Set up Windows
         shell: pwsh
         run: ./setup.ps1
+      - name: Database offscreen UI
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          .venv/Scripts/python.exe tests/database_ui_offscreen.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .venv/Scripts/python.exe tests/database_chips_offscreen.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .venv/Scripts/python.exe tests/database_materials_offscreen.py
       - name: Verify long paths, native argv and running-tool layout
         shell: pwsh
         run: |
@@ -370,8 +428,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.packages == 'true'
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ startsWith(matrix.platform, 'windows-') && 45 || 35 }}
+    runs-on: ${{ matrix.platform == 'macos-arm64' && inputs.macos_26 && 'macos-26' || matrix.runner }}
+    # Intel runners also compile cryptography from source before building both archives.
+    timeout-minutes: ${{ matrix.platform == 'macos-x64' && 55 || startsWith(matrix.platform, 'windows-') && 45 || 35 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
@@ -409,6 +468,7 @@ jobs:
             build/system-snapshot/target
             build/local-capabilities/target
             build/pet-speech/target
+            build/pet-soul/target
             build/umeko-core/target
             build/transcript-worker/target
           key: cargo-pkg-${{ matrix.platform }}-${{ hashFiles('native/**/Cargo.lock', 'native/**/Cargo.toml') }}
@@ -442,7 +502,7 @@ jobs:
       - name: Linux desktop libraries
         if: runner.os == 'Linux'
         timeout-minutes: 5
-        run: bash scripts/ci-linux-libraries.bash xterm gnome-keyring dbus-x11 extra-cmake-modules libgl1-mesa-dev libxkbcommon-dev libxcb1-dev libx11-dev libegl1 libopengl0 libgl1 libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-image0 libxcb-render-util0 libxcb-randr0 libxcb-xfixes0 libnss3 libasound2 libpulse0
+        run: bash scripts/ci-linux-libraries.bash python3-gi gir1.2-atspi-2.0 at-spi2-core g++ pkg-config libxext-dev libxcomposite-dev libxfixes-dev libxres-dev libpng-dev xterm gnome-keyring dbus-x11 extra-cmake-modules libgl1-mesa-dev libxkbcommon-dev libxcb1-dev libx11-dev libegl1 libopengl0 libgl1 libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-image0 libxcb-render-util0 libxcb-randr0 libxcb-xfixes0 libnss3 libasound2 libpulse0
 
       - name: Set up Windows
         if: runner.os == 'Windows'
@@ -492,6 +552,11 @@ jobs:
             if [ "$RUNNER_OS" = Windows ]; then python_bin=.venv/Scripts/python.exe; fi
             # Linux discovery already exercised this host's native unit tests.
             if [ "$RUNNER_OS" != Linux ]; then "$python_bin" scripts/ci-native-tests.py; fi
+            if [ "$RUNNER_OS" = Windows ]; then
+              "$python_bin" tests/database_ui_offscreen.py
+              "$python_bin" tests/database_chips_offscreen.py
+              "$python_bin" tests/database_materials_offscreen.py
+            fi
             "$python_bin" tests/input_method_ui_smoke.py
           }
           export -f verify_desktop
@@ -500,6 +565,43 @@ jobs:
           else
             verify_desktop
           fi
+
+      - name: Verify Database schemas against the published Windows engine
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path build/database-offline | Out-Null
+          $assets = (Get-Content -Raw native/local-capabilities/catalog.json | ConvertFrom-Json).assets
+          $variant = ($assets | Where-Object id -eq 'data-qa-engine').variants.'windows-x64'
+          $zip = 'build/database-offline/data-qa-engine.zip'
+          Invoke-WebRequest -Uri $variant.url -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $variant.sha256) {
+            throw 'Database engine SHA-256 mismatch'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath build/database-contract
+          $env:RUBIK_V030_EXE = (Resolve-Path "build/database-contract/$($variant.paths.engine)").Path
+          node --test --test-timeout=60000 --test-name-pattern="Database schemas" tests/database.test.mjs
+
+      - name: Download optional Database weights
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.database_offline
+        shell: pwsh
+        run: |
+          $assets = (Get-Content -Raw native/local-capabilities/catalog.json | ConvertFrom-Json).assets
+          $variant = ($assets | Where-Object id -eq 'data-qa-bge-base-zh').variants.all
+          $zip = 'build/database-offline/data-qa-bge-base-zh.zip'
+          Invoke-WebRequest -Uri $variant.url -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $variant.sha256) {
+            throw 'Database weights SHA-256 mismatch'
+          }
+
+      - name: Upload optional Database offline archives
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && inputs.database_offline
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Database-offline-windows-x64
+          path: build/database-offline/*.zip
+          retention-days: 7
+          compression-level: 0
 
       - name: Windows IME caret positions
         if: runner.os == 'Windows'
@@ -573,6 +675,13 @@ jobs:
 
       - name: Archive package
         run: python scripts/package-release.py --platform ${{ matrix.platform }}
+
+      - name: Install, launch and uninstall Windows MSI
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: pwsh
+        env:
+          UMEKO_MSI_RUNNER: ${{ runner.environment }}
+        run: ./scripts/ci-windows-msi.ps1
 
       - name: Upload package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

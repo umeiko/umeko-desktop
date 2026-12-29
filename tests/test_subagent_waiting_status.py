@@ -97,6 +97,43 @@ class SubagentWaitingStatusTests(unittest.TestCase):
         status = controller._turn_status(record)
         self.assertNotIn("waitingSubagent", status)
 
+    def test_get_subagent_result_wait_true_marks_waiting_and_wait_false_does_not(self):
+        record = self._record()
+        record.preparing_tools = []
+        controller = _FakeController(record)
+
+        controller._handle_pi_event(record, {
+            "type": "tool",
+            "id": "call_wait_1",
+            "name": "get_subagent_result",
+            "state": "running",
+            "args": {"agent_id": "sub-1", "wait": True},
+        })
+        self.assertTrue(controller._turn_status(record).get("waitingSubagent"))
+
+        # When another non-subagent tool runs concurrently, waitingSubagent must be cleared.
+        controller._handle_pi_event(record, {
+            "type": "tool",
+            "id": "call_bash_1",
+            "name": "bash",
+            "state": "running",
+            "args": {"command": "echo hi"},
+        })
+        self.assertNotIn("waitingSubagent", controller._turn_status(record))
+
+        # wait=False (or omitted) must not mark waitingSubagent.
+        record2 = self._record()
+        record2.preparing_tools = []
+        controller2 = _FakeController(record2)
+        controller2._handle_pi_event(record2, {
+            "type": "tool",
+            "id": "call_poll_1",
+            "name": "get_subagent_result",
+            "state": "running",
+            "args": {"agent_id": "sub-1", "wait": False},
+        })
+        self.assertNotIn("waitingSubagent", controller2._turn_status(record2))
+
 
 if __name__ == "__main__":
     unittest.main()

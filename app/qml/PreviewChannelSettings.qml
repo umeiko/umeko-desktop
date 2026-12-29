@@ -235,7 +235,17 @@ ColumnLayout {
         contentItem: ColumnLayout {
             spacing: 16
             Text { text: I18n.t("保存并重启？"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(18, visible) }
-            Text { Layout.fillWidth: true; text: I18n.t("将停止所有 Agent 并关闭 Umeko。工作记录与设置会保存，未完成任务需重新发起。"); wrapMode: Text.Wrap; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible) }
+            Text {
+                objectName: "previewRestartConfirmationBody"
+                Layout.fillWidth: true
+                text: (!backend.desktopSettings || backend.desktopSettings.autoResumeInterruptedTasks !== false)
+                    ? I18n.t("将停止所有 Agent 并关闭 Umeko。工作记录与设置会保存，重新打开后将自动续接中断的任务。")
+                    : I18n.t("将停止所有 Agent 并关闭 Umeko。工作记录与设置会保存，未完成任务需重新发起。")
+                wrapMode: Text.Wrap
+                color: Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.font(13, visible)
+            }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 ActionButton { text: I18n.t("取消"); onClicked: restartConfirmation.close() }

@@ -3,7 +3,10 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -47,22 +50,191 @@ class CoworkCapabilitiesTests(unittest.TestCase):
         finally:
             record.cowork = ''
 
+    def test_offscreen_reply_keeps_unchanged_lists_and_indexed_prefix(self):
+        # The pane needs QApplication, while this suite already owns a QCoreApplication.
+        subprocess.run([sys.executable, 'tests/cowork_turn_end.py', '--check'], cwd=ROOT,
+                       check=True, timeout=60, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+    def test_turn_refresh_preserves_files_feeds_and_completion(self):
+        from PIL import Image
+        from app.cowork_briefing import save_briefing_schedule
+        from tests.test_session_files import wait
+
+        backend, study = self.backend, self.cowork.study
+        record = backend._view
+        record.cowork = 'briefing'
+        record.workspace, record.id = str(self.root), 'reports'
+        self.cowork.profiles['briefing'] = self.cowork._instance(
+            'briefing', 'briefing', ('Reports', 'Reports'), record.workspace)
+        backend._index_record(record)
+        workspace = Path(study.workspacePath)
+        save_briefing_schedule(workspace, ROOT, {'initialized': True, 'enabled': False})
+        study._on_instance()
+        wait(lambda: not study.images._jobs)
+        changes, feeds, busy = [], [], []
+        study.changed.connect(lambda: changes.append(True))
+        study.briefingChanged.connect(lambda: feeds.append(study.briefingSchedule['local_time']))
+        study.refreshingChanged.connect(lambda: busy.append(study.refreshing))
+
+        def finish():
+            record.action, record.phase, record.ready = 'prompt', 'running', True
+            record.prompt_started = time.monotonic()
+            with patch.object(backend.store, 'save', wraps=backend.store.save) as save, \
+                    patch.object(self.cowork, 'refresh_rows', wraps=self.cowork.refresh_rows) as sidebar:
+                backend._pool.event.emit(record, {'type': 'done', 'action': 'prompt'})
+                save.assert_called_once()
+                sidebar.assert_called_once()
+            wait(lambda: not study._refreshes and not study.images._jobs)
+            self.assertEqual(busy, ['reference', ''])
+            busy.clear()
+
+        with patch.object(study, '_save', wraps=study._save) as persist:
+            finish()
+            persist.assert_not_called()
+        self.assertEqual((changes, feeds), ([], []))
+        meta = Store().data['sessionMeta'][record.id]
+        self.assertFalse(meta['unread'])
+        self.assertEqual(meta['lastTurn']['state'], 'finished')
+        self.assertEqual(self.cowork.recent[0]['lastRunAt'], meta['lastRunAt'])
+        self.assertFalse(self.cowork.recent[0]['running'])
+
+        save_briefing_schedule(workspace, ROOT, {'local_time': '11:35', 'next_label': 'Tomorrow'})
+        finish()
+        self.assertEqual(feeds, ['11:35'])
+        self.assertEqual(changes, [])
+        reference = workspace / 'reference' / 'input.csv'
+        reference.write_text('a,b', encoding='utf-8')
+        (workspace / 'output' / 'report.md').write_text('# Summary', encoding='utf-8')
+        finish()
+        self.assertEqual([row['name'] for row in study.sources], ['input.csv'])
+        self.assertEqual([row['name'] for row in study.artifacts], ['report.md'])
+        reference.unlink()
+        finish()
+        saved = json.loads((workspace / 'index.json').read_text(encoding='utf-8'))
+        self.assertEqual(saved['sources'], [])
+        self.assertEqual(saved['artifacts'][0]['path'], 'output/report.md')
+
+        # A broken file directory must not hide an independent briefing edit.
+        save_briefing_schedule(workspace, ROOT, {'local_time': '12:40'})
+        reference.parent.rmdir()
+        reference.parent.touch()
+        Image.new('RGB', (140, 100), 'blue').save(workspace / 'output' / 'chart.png')
+        finish()
+        self.assertEqual(feeds[-1], '12:40')
+        self.assertEqual(study.artifacts[0]['name'], 'report.md')
+        self.assertEqual(study.images.images[0]['sources'], ['output/chart.png'])
+
+    def test_background_cowork_exit_publishes_unread_without_start_time(self):
+        from tests.test_session_files import wait
+
+        backend = self.backend
+        backend._view.cowork = 'office'
+        backend._view.workspace = str(self.root)
+        self.cowork.profiles['office'] = self.cowork._instance('office', 'office', ('Office', 'Office'), str(self.root))
+        record = backend._new_view(str(self.root))
+        record.id, record.cowork = 'background', 'office'
+        record.phase, record.action = 'running', 'prompt'
+        backend._pool.touch(record)
+        backend._index_record(record)
+        saved = []
+        backend.taskFinished.connect(lambda *_: saved.append(Store().data['sessionMeta'][record.id]['unread']))
+        with patch.object(self.cowork, 'refresh_rows', wraps=self.cowork.refresh_rows) as sidebar:
+            backend._pool.event.emit(record, {'type': 'exit'})
+            sidebar.assert_called_once()
+        self.assertEqual(saved, [True])
+        row = next(row for row in self.cowork.recent if row['id'] == record.id)
+        self.assertTrue(row['unread'])
+        self.assertFalse(row['running'])
+        study = self.cowork.study
+        wait(lambda: not study._refreshes and not study.images._jobs)
+
     def test_file_sidebars_keep_their_own_output_without_study_privileges(self):
         folders = set()
-        for role in ('ocr', 'knowledge', 'media', 'data'):
+        custom = self.cowork.saveType(json.dumps(self.cowork.typeDetails('')))
+        self.assertTrue(custom)
+        for role in ('ocr', 'knowledge', 'media', 'data', 'briefing', custom):
             config = self.config(role)
             runtime = config['cowork']
             folder = self.root / runtime['artifactFolder']
             self.assertTrue(folder.name and folder.parent == self.root and folder not in folders)
             folders.add(folder)
             self.assertTrue((folder / 'reference').is_dir() and (folder / 'output').is_dir())
-            self.assertIn(str(folder / 'output'), config['agent']['instructions'])
+            self.assertIn(json.dumps(str(folder / 'output'), ensure_ascii=False), config['agent']['instructions'])
             self.assertFalse(runtime['studyScope'] or runtime['studyReferenceDir'] or runtime['fullTools'])
             self.assertFalse(set(runtime['allowedTools']) & STUDY_ONLY_TOOLS)
-        custom = self.cowork.saveType(json.dumps(self.cowork.typeDetails('')))
-        self.assertTrue(custom)
-        self.assertFalse(self.config(custom)['cowork']['artifactFolder'])
-        self.assertNotIn('studyFolder', self.cowork.profiles[custom])
+        self.assertIn('studyFolder', self.cowork.profiles[custom])
+
+    def test_custom_builder_permissions_atomic_updates_and_persistence(self):
+        cowork, b = self.cowork, self.backend
+
+        def call(operation, **args):
+            return b._umeko_control.execute({'operation': 'cowork.' + operation, 'arguments': args}, b._view)
+
+        role = call('create', config={'name': 'Review', 'description': 'Technical review'})['id']
+        other = call('create', config={'name': 'Other'})['id']
+        self.assertFalse(call('update', id='study', config={'name': 'Override'})['ok'])
+        self.assertTrue(cowork.deleteType('study'))
+        self.assertIn('study', cowork.categories)
+        self.assertTrue(call('update', id=role, config={'widget': {'sourcesTitle': 'Sources'}})['ok'])
+        self.assertFalse(cowork.saveInstance('', role, 'first', str(self.root)))
+        first = b._view.cowork
+        usage = b._view
+        self.assertFalse(call('update', id=role, config={'prompt': 'No'})['ok'])
+        self.assertTrue(cowork.setBuilderMode(True))
+        self.assertNotEqual(b._view.id, usage.id)
+        self.assertNotEqual(b._view.file, usage.file)
+        self.assertNotEqual(b._view.workspace, usage.workspace)
+        self.assertFalse(usage.cowork_builder)
+        self.assertEqual([row['id'] for row in call('list')['types']], [role])
+        self.assertFalse(call('get', id=other)['ok'])
+        self.assertFalse(call('create', config={'name': 'No'})['ok'])
+        self.assertTrue(call('update', id=role, config={'tools': ['read']})['ok'])
+        self.assertTrue(cowork.allows_desktop_control(b._view))
+        self.assertNotIn('cowork', cowork.runtime_config(b._view, b.store.data['agent']))
+        self.assertFalse(call('update', id=other, config={'name': 'No'})['ok'])
+        self.assertTrue(call('actions.upsert', id=role, config={'id': 'collect', 'label': '查找数据'})['ok'])
+        self.assertTrue(call('actions.remove', id=role, actionId='report')['ok'])
+        original = call('get', id=role)['config']
+        widget = original['widget']
+        self.assertEqual(widget['sourcesTitle'], 'Sources')
+        self.assertEqual([row['label'] for row in widget['actions']], ['查找数据'])
+        self.assertTrue(widget['actions'][0]['fields'][0]['required'])
+        for invalid in ({'id': '../bad'}, {'output': '../file'}, {'icon': '/bad'}, {'qml': 'no'},
+                        {'fields': [{'type': 'select', 'id': 'ok', 'label': 'empty', 'options': []}]},
+                        {'fields': [{'id': 'same', 'label': 'A'}, {'id': 'same', 'label': 'B'}]}):
+            result = call('actions.upsert', id=role, config={'id': 'collect', **invalid})
+            self.assertFalse(result['ok'], invalid)
+            self.assertEqual(call('get', id=role)['config'], original)
+        record = b._view
+        self.assertFalse(cowork.saveInstance('', role, 'second', str(self.root)))
+        second = b._view
+        self.assertFalse(cowork.builderMode)
+        self.assertFalse(cowork.allows_desktop_control(b._view))
+        self.assertEqual(cowork.runtime_config(b._view, b.store.data['agent'])['cowork']['allowedTools'], ['read'])
+        self.assertTrue(cowork.setBuilderMode(True))
+        self.assertIs(record, b._view)
+        self.assertTrue(cowork.allows_desktop_control(b._view))
+        self.assertTrue(cowork.setBuilderMode(False))
+        self.assertIs(second, b._view)
+        self.assertNotEqual(first, b._view.cowork)
+        self.assertNotEqual(cowork.profiles[first]['studyFolder'], cowork.profiles[b._view.cowork]['studyFolder'])
+        self.assertEqual(cowork.study.workspaceRole['widget']['actions'][0]['label'], '查找数据')
+        self.assertIn('builder mode is ON', cowork.runtime_config(record, b.store.data['agent'])['agent']['instructions'])
+        self.assertNotIn('builder mode is ON', cowork.runtime_config(usage, b.store.data['agent'])['agent']['instructions'])
+        self.assertTrue(cowork.allows_desktop_control(record))
+        self.assertFalse(cowork.allows_desktop_control(usage))
+        details = cowork.typeDetails(role)
+        details.pop('widget')
+        self.assertEqual(cowork.saveType(json.dumps({**details, 'name': 'Renamed'})), role)
+        saved = next(item for item in json.loads(cowork.registry.read_text(encoding='utf-8'))['types'] if item['id'] == role)
+        self.assertEqual(cowork._read_category(saved)['widget'], widget)
+        self.assertTrue(cowork.deleteType(role))
+        self.assertIn(role, cowork.categories)
+        with patch.object(cowork, '_save', side_effect=OSError):
+            self.assertTrue(cowork.deleteType(other))
+        self.assertIn(other, cowork.categories)
+        self.assertFalse(cowork.deleteType(other))
+        self.assertNotIn(other, cowork.categories)
 
     def test_sources_are_independent_of_recipe_and_active_session(self):
         cowork = self.cowork
@@ -94,7 +266,8 @@ class CoworkCapabilitiesTests(unittest.TestCase):
                     self.assertEqual(options[key]['valid'], role == 'study')
                 selected = set(cowork.typeDetails(role)['tools']) & expected
                 self.assertEqual(selected, expected - {'ocr_image'} if role == 'study' else
-                                 {'read_pdf_text'} if role == 'knowledge' else set())
+                                 {'read_pdf_text'} if role == 'knowledge' else {'ocr_image'} if role == 'ocr' else
+                                 {'web_search', 'web_fetch'} if role == 'briefing' else set())
                 children = {row['id']: row for row in cowork.subagentToolOptions}
                 self.assertTrue(all(not children[key]['valid'] for key in FRONTEND_SLIDES_TOOLS))
                 self.assertFalse(children.keys() & set(DELEGATION_TOOLS))
@@ -103,12 +276,14 @@ class CoworkCapabilitiesTests(unittest.TestCase):
         cowork = self.cowork
         plugins = self.backend.desktopPlugins
         widget = {'name': 'widget_note', 'scope': 'session', 'widget': 'notes'}
+        shared = dict(widget, name='widget_shared_note', scope='global')
         cowork.selectMcpScope('study')
         cowork._mcp_catalog = {'mcp__notes__add': {'name': 'mcp__notes__add', 'owner': 'cowork:mcp:notes'}}
         with patch.dict(plugins.entries, {'notes': {'name': 'Notes', 'builtin': False}}), \
-                patch.object(plugins.widget_tools, 'catalog', return_value=[widget]):
+                patch.object(plugins.widget_tools, 'catalog', return_value=[widget, shared]):
             options = {row['id']: row for row in cowork.toolOptions}
             self.assertEqual(options['widget_note']['sourceGroup'], 'custom')
+            self.assertEqual(options['widget_shared_note']['sourceGroup'], 'custom')
             self.assertEqual(options['mcp__notes__add']['sourceGroup'], 'custom')
             self.assertTrue(options['mcp__notes__add']['scopedMcp'])
             cowork.selectMcpScope('media')

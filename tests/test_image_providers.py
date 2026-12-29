@@ -1,6 +1,7 @@
 """Offline account and protocol contracts for the built-in image providers."""
 import base64
 import copy
+import io
 import json
 import os
 import tempfile
@@ -13,7 +14,9 @@ from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QCoreApplication
+from PIL import Image
 from app.controller import Controller
+from app.credentials import provider_key
 from app.gateway import Gateway
 from app.generation import generation_config
 from app.image_providers import PRESETS, CUSTOM_PRESET, profile
@@ -54,9 +57,9 @@ class ImageProviderAccountTests(unittest.TestCase):
             public = json.dumps([self.b.config, self.b.imageProviders, self.b.imageProviderPresets, generation_config(self.b.store.data)])
             self.assertNotIn('fixture-image-secret', public)
             self.assertNotIn('fixture-image-secret', self.b.store.path.read_text())
-            self.assertEqual(Store(Path(self.temp.name)).data['providers'][-1]['key'], 'fixture-image-secret')
+            self.assertEqual(provider_key(Store(Path(self.temp.name)).data['providers'][-1]), 'fixture-image-secret')
             self.assertTrue(preset['keyUrl'].startswith('https://'))
-        self.assertEqual(len(self.b.imageProviders), 2)
+        self.assertEqual(len(self.b.imageProviders), len(PRESETS))
 
     def test_edits_keep_the_account_and_blank_key_and_do_not_write_unchanged_credentials(self):
         self.assertTrue(self.b.saveImageProvider('qwen-image', 'fixture-key'))
@@ -109,7 +112,7 @@ class ImageProviderAccountTests(unittest.TestCase):
         self.assertEqual(self.b.gateway.provider(second)['key'], 'custom-secret')
         self.assertNotIn('custom-secret', self.b.store.path.read_text())
         self.assertNotIn('custom-secret', json.dumps([self.b.config, self.b.imageProviders]))
-        self.assertEqual(Store(Path(self.temp.name)).data['providers'][1]['key'], 'custom-secret')
+        self.assertEqual(provider_key(Store(Path(self.temp.name)).data['providers'][1]), 'custom-secret')
         self.assertEqual(self.b.gateway.models(), [])
         before = copy.deepcopy(self.b.store.data)
         for invalid in ({'baseUrl': 'file:///tmp/images'}, {'name': ''}, {'model': 'bad\nmodel'}, {'id': 'missing'}, {'key': 'bad\nkey'}):
@@ -128,7 +131,7 @@ class ImageProviderAccountTests(unittest.TestCase):
             self.assertFalse(self.b.saveImageProvider('qwen-image', 'new-image-key'))
         self.assertEqual(self.b.gateway.provider(identifier)['key'], 'original-image-key')
         disk = Store(Path(self.temp.name))
-        self.assertEqual(disk.data['providers'][0]['key'], 'original-image-key')
+        self.assertEqual(provider_key(disk.data['providers'][0]), 'original-image-key')
         self.assertEqual(disk.data['multimodal']['image']['providerId'], identifier)
 
     def test_validation_and_failed_save_preserve_accounts_selections_and_drafts(self):
@@ -157,15 +160,19 @@ class ImageProviderAccountTests(unittest.TestCase):
     def test_busy_generation_blocks_account_changes_and_settings_validate_capabilities(self):
         self.assertTrue(self.b.saveImageProvider('volcengine-image', 'fixture-key'))
         identifier = self.b.imageProviders[0]['id']
-        self.b._view.phase = 'running'
-        try:
+        with self.b.gateway.http_multimodal({'id': identifier}):
             self.assertFalse(self.b.saveImageProvider('volcengine-image', 'changed-key'))
             self.assertFalse(self.b.removeImageProvider('volcengine-image'))
+        self.assertEqual(self.b.gateway.provider(identifier)['key'], 'fixture-key')
+        self.b._view.phase = 'running'
+        try:
+            self.assertTrue(self.b.saveImageProvider('volcengine-image', 'changed-key'))
+            rotated = self.b.imageProviders[0]['id']
+            self.assertEqual(self.b.gateway.provider(rotated)['key'], 'changed-key')
         finally:
             self.b._view.phase = 'idle'
         self.assertFalse(self.b.saveMultimodalSettings(json.dumps({'image': {'count': 2}})))
         self.assertFalse(self.b.saveMultimodalSettings(json.dumps({'image': {'format': 'webp'}})))
-        self.assertEqual(self.b.gateway.provider(identifier)['key'], 'fixture-key')
         self.assertTrue(self.b.saveMultimodalSettings(json.dumps({'image': {'size': '2048x2048', 'format': 'png'}})))
 
     def test_dedicated_speech_and_video_providers_stay_out_of_chat_models(self):
@@ -192,6 +199,7 @@ class ImageProviderProtocolTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.calls = []; self.mode = 'normal'
+        self.inline = PNG
         fixture = self
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_): pass
@@ -202,7 +210,12 @@ class ImageProviderProtocolTests(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 fixture.calls.append((self.path, dict(self.headers), body))
                 url = f'http://127.0.0.1:{self.server.server_port}/result.png'
-                if fixture.mode == 'error': value = {'code': 'QuotaExceeded', 'message': 'fixture-image-secret quota exhausted'}
+                if self.path.endswith(':generateContent'):
+                    parts = [{'text': 'Done'}, {'thought': True, 'inlineData': {'data': 'ignore'}},
+                             {'inlineData': {'mimeType': 'image/png', 'data': base64.b64encode(fixture.inline).decode()}}]
+                    value = ({'promptFeedback': {'blockReason': 'SAFETY'}} if fixture.mode == 'blocked'
+                             else {'candidates': [{'content': {'parts': parts}}]})
+                elif fixture.mode == 'error': value = {'code': 'QuotaExceeded', 'message': 'fixture-image-secret quota exhausted'}
                 elif fixture.mode == 'malformed': value = {'output': {'choices': [{'message': {'content': 'bad'}}]}}
                 elif 'multimodal-generation' in self.path: value = {'output': {'choices': [{'message': {'content': [{'text': 'Done'}, {'image': url}]}}]}}
                 else: value = {'data': [{'url': url}]} if fixture.mode != 'b64' else {'data': [{'b64_json': base64.b64encode(PNG).decode()}]}
@@ -225,6 +238,56 @@ class ImageProviderProtocolTests(unittest.TestCase):
         store = SimpleNamespace(directory=Path(self.temp.name), data={'providers': [provider],
             'multimodal': {'image': {'providerId': 'fixture', 'model': model or preset.get('models', ['custom-image'])[0]}}})
         return Gateway(store, None)
+
+    def test_nano_banana_uses_native_api_for_image_and_chat_accounts(self):
+        for reused in (False, True):
+            with self.subTest(reused=reused):
+                gateway = self.gateway('gemini-image', 'gemini-nano-banana-3')
+                provider = gateway.provider('fixture')
+                if reused:
+                    provider.update(api='openai', presetId='gemini', baseUrl=provider['baseUrl'] + '/openai')
+                    del provider['imageProtocol']
+                result = gateway.generate({'kind': 'image', 'prompt': 'a cat', 'size': '16:9 2K',
+                                           'seed': 0, 'automaticSeed': True})
+                self.assertEqual(base64.b64decode(result['items'][0]['data']), PNG)
+                self.assertNotIn('seedOmitted', result)
+                path, headers, body = self.calls[-1]
+                self.assertEqual(path, '/api/models/gemini-nano-banana-3:generateContent')
+                self.assertEqual(headers['X-Goog-Api-Key'], 'fixture-image-secret')
+                self.assertNotIn('Authorization', headers)
+                self.assertEqual(body, {'contents': [{'role': 'user', 'parts': [{'text': 'a cat'}]}],
+                                        'generationConfig': {'responseModalities': ['IMAGE'], 'seed': 0,
+                                                             'imageConfig': {'aspectRatio': '16:9', 'imageSize': '2K'}}})
+                self.assertEqual(generation_config(gateway.store.data)['image']['maxCount'], 1)
+        self.mode = 'blocked'
+        with self.assertRaisesRegex(RequestFailure, 'SAFETY'):
+            gateway.generate({'kind': 'image', 'prompt': 'a cat'})
+
+    def test_nano_banana_local_export_uses_bytes_not_mime_hint_and_never_regenerates(self):
+        gateway = self.gateway('gemini-image', 'gemini-3.1-flash-lite-image')
+        buf = io.BytesIO()
+        Image.new('RGB', (48, 64), 'orange').save(buf, 'JPEG')
+        self.inline = buf.getvalue()
+        for fmt, expected, ext in [('', 'jpeg', 'jpg'), ('jpeg', 'jpeg', 'jpg'),
+                                   ('png', 'png', 'png'), ('webp', 'webp', 'webp')]:
+            with self.subTest(fmt=fmt):
+                self.calls.clear()
+                result = gateway.generate({'kind': 'image', 'size': '3:4', 'prompt': 'poster', 'format': fmt})
+                self.assertEqual(len(self.calls), 1)
+                item = result['items'][0]
+                self.assertEqual((item['mimeType'], item['extension']), ('image/' + expected, ext))
+                raw = base64.b64decode(item['data'])
+                if expected == 'jpeg':
+                    self.assertEqual(raw, self.inline)
+                with Image.open(io.BytesIO(raw)) as im:
+                    im.load()
+                    self.assertEqual((im.format.lower(), im.size), (expected, (48, 64)))
+        with patch('PIL.Image.Image.save', side_effect=OSError('encoder unavailable')):
+            self.calls.clear()
+            result = gateway.generate({'kind': 'image', 'prompt': 'poster', 'format': 'png'})
+            self.assertEqual(len(self.calls), 1)
+            self.assertEqual(base64.b64decode(result['items'][0]['data']), self.inline)
+            self.assertEqual(result['items'][0]['extension'], 'jpg')
 
     def test_dashscope_request_normalizes_dimensions_and_downloads_without_credentials(self):
         gateway = self.gateway('qwen-image')
@@ -255,6 +318,16 @@ class ImageProviderProtocolTests(unittest.TestCase):
         self.assertEqual(self.calls[0][0], '/api/images/generations')
         self.assertEqual(self.calls[0][2], {'model': 'custom-image', 'prompt': 'a cat', 'n': 1, 'size': '1024x1024', 'quality': 'high', 'output_format': 'png'})
 
+    def test_seed_location_matches_the_protocol_including_zero(self):
+        for preset in ('qwen-image', 'openai-image', 'volcengine-image'):
+            with self.subTest(preset=preset):
+                gateway = self.gateway(preset)
+                gateway.generate({'kind': 'image', 'prompt': 'a cat', 'seed': 0, 'automaticSeed': True})
+                body = self.calls[-2][2]
+                self.assertEqual(body.get('parameters', body)['seed'], 0)
+                self.assertEqual('seed' in body, preset != 'qwen-image')
+                self.assertNotIn('automaticSeed', body)
+
     def test_each_native_model_uses_its_own_limits_and_request_shape(self):
         for preset in PRESETS:
             for model in preset['models']:
@@ -264,8 +337,16 @@ class ImageProviderProtocolTests(unittest.TestCase):
                     count = min(3, limits['maxCount'])
                     size = limits['sizeTiers'][-1] if limits['sizeTiers'] else '1024x1024'
                     gateway.generate({'kind': 'image', 'prompt': 'a cat', 'size': size, 'count': count, 'format': limits['formats'][0]})
-                    body = self.calls[-2][2]
-                    self.assertEqual(body['model'], model)
+                    if preset['protocol'] == 'gemini':
+                        from app.provider_models import classify_model_kind
+                        self.assertEqual(classify_model_kind('models/' + model), 'image')
+                        path, _, body = self.calls[-1]
+                        self.assertEqual(path, f'/api/models/{model}:generateContent')
+                        expected = {'imageSize': size} if limits['sizeTiers'] else {'aspectRatio': '1:1'}
+                        self.assertEqual(body['generationConfig']['imageConfig'], expected)
+                    else:
+                        body = self.calls[-2][2]
+                        self.assertEqual(body['model'], model)
                     if preset['protocol'] == 'ark':
                         self.assertNotIn('n', body)
                         if count > 1:

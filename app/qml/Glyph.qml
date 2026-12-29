@@ -1,20 +1,24 @@
 import QtQuick
-import QtQuick.Controls.impl
 Item {
     id: root
     property string name: "chat"
     property string sourceName: ""
-    property color color: Theme.muted
+    property color color: Theme.iconMuted
+    property bool softTint: false
+    property bool selected: false
+    property bool semanticTint: false
+    property bool preserveOriginal: false
+    property string tone: ""
     implicitWidth: Theme.icon(20); implicitHeight: Theme.icon(20)
     width: implicitWidth; height: implicitHeight
-    opacity: enabled ? 0.9 : 0.4
-    IconImage {
+    StyledIcon {
         anchors.fill: parent
-        readonly property string assetName: root.sourceName !== "" ? root.sourceName : root.name
-        source: assetName === "" ? "" : "../icons/" + assetName + ".svg"
-        // Rasterize full-color SVGs at their display size to keep small details sharp.
-        sourceSize: root.color.a === 0 ? Qt.size(root.width, root.height) : Qt.size(64, 64)
-        color: root.color
-        fillMode: Image.PreserveAspectFit
+        assetName: root.sourceName || root.name
+        tint: root.color
+        softTint: root.softTint
+        selected: root.selected
+        semanticTint: root.semanticTint
+        preserveOriginal: root.preserveOriginal
+        tone: root.tone
     }
 }

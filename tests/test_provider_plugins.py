@@ -62,6 +62,8 @@ class ProviderPluginTests(unittest.TestCase):
         # Import lifecycle tests install only their synthetic package fixture.
         with patch("app.provider_plugins.BundledProviders.sync", return_value=[]):
             self.controller = Controller(ROOT)
+        # The startup greeting must not acquire the fixture account during edits.
+        self.controller.desktopPlugins.pet.configure({"soulHooksEnabled": False}, persist=False)
         self.manager = self.controller.providerPlugins
         self.notices = []
         self.controller.toast.connect(self.notices.append)
@@ -82,6 +84,16 @@ class ProviderPluginTests(unittest.TestCase):
             time.sleep(.005)
         self.app.processEvents()
         self.assertNotIn(provider_id, self.manager.busy)
+        # Login and refresh can finish before discovery releases the account.
+        # Model edits and further refreshes are rejected while it is in use.
+        def probing():
+            return any(key[1] == provider_id for key in self.controller._reasoning_discovery.jobs)
+
+        deadline = time.monotonic() + 10
+        while probing() and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.005)
+        self.assertFalse(probing(), "Fixture model discovery did not finish")
 
     def login(self, provider_id, username="fixture-user", password="fixture-password"):
         self.manager.login(provider_id, json.dumps({"username": username, "password": password}))
@@ -224,7 +236,7 @@ class ProviderPluginTests(unittest.TestCase):
         self.login(provider_id)
         models = copy.deepcopy(self.manager.rows[0]["models"])
         models[0].update(alias="custom-alias", contextWindow=65536, contextWindowAuto=False, vision=True, visionAuto=False)
-        self.assertTrue(self.manager.saveModels(provider_id, json.dumps(models)))
+        self.assertTrue(self.manager.saveModels(provider_id, json.dumps(models)), self.notices)
         self.manager.refreshModels(provider_id)
         self.wait(provider_id)
         row = self.manager.rows[0]["models"][0]
@@ -409,6 +421,50 @@ class ProviderPluginTests(unittest.TestCase):
         self.assertEqual(received, expected)
         self.assertEqual(messages, original)
 
+    def test_pause_conflict_does_not_pause_earlier_accounts(self):
+        first, other = self.install(), self.install()
+        owner = self.manager.pause_local((other,), owner=object())
+        try:
+            with self.assertRaises(ProviderError):
+                self.manager.pause_local((first, other), owner=object())
+            self.assertNotIn(first, self.manager._paused_local)
+            self.assertNotIn(first, self.manager._pause_owners)
+            self.assertIs(self.manager._pause_owners[other], owner)
+        finally:
+            self.manager.resume_local((other,), owner=owner)
+
+    def test_local_stop_releases_only_the_requested_client_and_allows_reuse(self):
+        first, other = self.install(), self.install()
+        self.login(first)
+        self.login(other, username="second-user")
+        other_client = self.manager.clients[other]
+        session = self.manager._secrets(first).get("session")
+        self.assertEqual(self.manager.local_activity(first), "loaded")
+        with self.manager._lease(first) as active:
+            self.assertEqual(self.manager.local_activity(first), "running")
+            with self.assertRaises(ProviderError):
+                self.manager.pause_local((first,))
+            self.manager.interrupt_local((first,))
+            self.assertTrue(active.context.cancelled.is_set())
+            self.assertEqual(self.manager.local_activity(first), "stopping")
+            with self.assertRaises(ProviderError), self.manager._lease(first):
+                self.fail("A stopping provider accepted a new request")
+        self.assertNotIn(first, self.manager.clients)
+        self.assertIs(self.manager.clients[other], other_client)
+        self.assertFalse(other_client.context.cancelled.is_set())
+        with self.manager._lease(first) as reused:
+            self.assertIsNot(reused, active)
+            self.assertFalse(reused.context.cancelled.is_set())
+        self.manager.pause_local((first,))
+        self.manager.close_paused_clients((first,))
+        self.assertTrue(reused.context.cancelled.is_set())
+        with self.assertRaises(ProviderError), self.manager._lease(first):
+            self.fail("A paused provider accepted a new request")
+        self.manager.resume_local((first,))
+        self.assertEqual(self.manager._secrets(first).get("session"), session)
+        with self.manager._lease(first) as reloaded:
+            self.assertIsNot(reloaded, reused)
+
     def test_instance_isolation_busy_guard_and_config_invalidation(self):
         first, second = self.install(), self.install()
         self.login(first)
@@ -451,7 +507,7 @@ class ProviderPluginTests(unittest.TestCase):
         self.controller.selectModel(provider_id, "k3")
         models = copy.deepcopy(self.manager.rows[0]["models"])
         models[0]["hidden"] = True
-        self.assertTrue(self.manager.saveModels(provider_id, json.dumps(models)))
+        self.assertTrue(self.manager.saveModels(provider_id, json.dumps(models)), self.notices)
         self.assertEqual(self.controller.config["selectedModel"], "fallback")
         self.assertEqual(self.controller._view.model, "fallback")
         self.manager.refreshModels(provider_id)

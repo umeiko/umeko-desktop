@@ -18,7 +18,7 @@ from PySide6.QtGui import QImageReader
 SLOTS = frozenset('picker welcome avatarSmile avatarWink avatarHappy reply loading catch push pull background subagent0 subagent1 subagent2 subagent3 subagentCatch0 subagentCatch1 subagentCatch2 subagentCatch3'.split())
 LINES = frozenset(('tap', 'celebration', 'greeting'))
 DEFAULT = {'id': 'yanami', 'name': '八奈见杏菜', 'assets': {}, 'lines': {}}
-BUILTINS = frozenset(('yanami', 'komari', 'kaju', 'tiara', 'whale-girl', 'doubao', 'kazuhiko', 'system'))
+BUILTINS = frozenset(('yanami', 'komari', 'kaju', 'tiara', 'whale-girl', 'kazuhiko', 'system'))
 CONFIG_DEFAULTS = json.loads((Path(__file__).parent/'character-defaults.json').read_text(encoding='utf-8'))
 
 
@@ -190,7 +190,11 @@ class CharactersMixin:
     def _refresh_characters(self):
         # Every catalog change passes through here; bindings read the cached rows.
         self._character_catalog_rows = {}
-        self._character_record = next((row for row in self._character_packs() if row['id'] == self.store.data.get('character','yanami')), DEFAULT)
+        selected = self.store.data.get('character', 'yanami')
+        # The default is embedded. Defer pack validation to the first catalog
+        # request instead of scanning every manifest twice during startup.
+        self._character_record = (dict(DEFAULT, builtin=True) if selected == DEFAULT['id'] else
+                                  next((row for row in self._character_packs() if row['id'] == selected), DEFAULT))
         configuration = merge_configuration(CONFIG_DEFAULTS, self._character_record.get('_configuration',{}))
         legacy = self._character_record.get('lines',{})
         for key in ('welcome','reply'):
@@ -219,7 +223,7 @@ class CharactersMixin:
 
     def _character_packs(self, subagents=False):
         rows = [dict(DEFAULT, builtin=True)]
-        identifiers = ('komari', 'kaju', 'tiara', 'whale-girl', 'doubao', 'system') + (('kazuhiko',) if subagents else ())
+        identifiers = ('komari', 'kaju', 'tiara', 'whale-girl', 'system') + (('kazuhiko',) if subagents else ())
         files = [(self.root/f'app/icons/characters/{identifier}/manifest.json', True)
                  for identifier in identifiers if (self.root/f'app/icons/characters/{identifier}/manifest.json').is_file()]
         files += [(path, False) for path in sorted((self.store.directory/'characters').glob('*/manifest.json'))
@@ -354,6 +358,12 @@ class CharactersMixin:
 
     @Slot(str, result=bool)
     def importCharacter(self, url):
+        return self._import_character_package(url, select=True)
+
+    def installVerifiedCharacter(self, url, *, select=False):
+        return self._import_character_package(url, select=select)
+
+    def _import_character_package(self, url, *, select=True):
         staging = revision = dialogue = None
         extraction = None
         committed = False
@@ -390,13 +400,15 @@ class CharactersMixin:
                 shutil.copyfile(file.parent/item['dialogue'],dialogue)
                 published['dialogue'] = dialogue.name
             try:
-                self.store.data['character'] = item['id']
-                self.store.save()
+                if select:
+                    self.store.data['character'] = item['id']
+                    self.store.save()
                 write_character_manifest(target/'manifest.json',published)
                 committed = True
             except Exception:
-                self.store.data['character'] = previous
-                self.store.save()
+                if select:
+                    self.store.data['character'] = previous
+                    self.store.save()
                 raise
             self._refresh_characters()
             self.changed.emit()

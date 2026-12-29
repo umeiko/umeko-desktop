@@ -21,6 +21,7 @@ class QuickOcrTests(unittest.TestCase):
         recipe = next(entry for entry in BUILTINS if entry['id'] == 'ocr')
         self.assertEqual(recipe['skills'], ['local-image-ocr', 'complex-document-ocr'])
         self.assertTrue(recipe['imagePathsOnly'])
+        self.assertIn('ocr_image', recipe['tools'])
         quick = (SKILLS / 'local-image-ocr/SKILL.md').read_text(encoding='utf-8')
         complex_ocr = (SKILLS / 'complex-document-ocr/SKILL.md').read_text(encoding='utf-8')
         self.assertIn('localCapabilities.download', quick)
@@ -59,6 +60,7 @@ class QuickOcrTests(unittest.TestCase):
                         cowork.profiles[record.cowork] = cowork._instance(
                             record.cowork, 'ocr', ('快速 OCR', 'Quick OCR'), str(profile))
                         loaded = cowork.categories['ocr']
+                        self.assertIn('ocr_image', loaded['tools'])
                         self.assertEqual(loaded['prompt'], expected_prompt)
                         payload = cowork.runtime_config(record, backend.store.data['agent'])
                         instructions = payload['agent']['instructions']

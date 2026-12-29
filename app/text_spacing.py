@@ -227,6 +227,9 @@ class TextSpacing(QObject):
 
     # Width the text is laid out in; 0 leaves wide display formulas at full size.
     width = Property(float, get_width, set_width, notify=changed)
+    # Declare the receiver before QML caches the meta-object. Connecting an
+    # undecorated Python method adds a dynamic slot to every recycled instance.
+    _schedule = Slot()(_schedule)
 
     def _apply(self):
         if self._document is None or not shiboken6.isValid(self._document):
@@ -677,6 +680,7 @@ class InlineCodeBackdrop(QObject):
     """
 
     changed = Signal()
+    itemsChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -768,6 +772,7 @@ class InlineCodeBackdrop(QObject):
             self._dark = flag
             self._rebuild_items()
             self.changed.emit()
+            self.itemsChanged.emit()
 
     dark = Property(bool, get_dark, set_dark, notify=changed)
 
@@ -780,6 +785,7 @@ class InlineCodeBackdrop(QObject):
             self._pill_color = color
             self._rebuild_items()
             self.changed.emit()
+            self.itemsChanged.emit()
 
     pillColor = Property(QColor, get_pill_color, set_pill_color, notify=changed)
 
@@ -792,6 +798,7 @@ class InlineCodeBackdrop(QObject):
             self._pill_border = color
             self._rebuild_items()
             self.changed.emit()
+            self.itemsChanged.emit()
 
     pillBorderColor = Property(QColor, get_pill_border, set_pill_border, notify=changed)
 
@@ -804,6 +811,7 @@ class InlineCodeBackdrop(QObject):
             self._line_color = color
             self._rebuild_items()
             self.changed.emit()
+            self.itemsChanged.emit()
 
     lineColor = Property(QColor, get_line_color, set_line_color, notify=changed)
 
@@ -816,6 +824,7 @@ class InlineCodeBackdrop(QObject):
             self._ink_color = color
             self._rebuild_items()
             self.changed.emit()
+            self.itemsChanged.emit()
 
     inkColor = Property(QColor, get_ink_color, set_ink_color, notify=changed)
 
@@ -828,17 +837,19 @@ class InlineCodeBackdrop(QObject):
             self._radius = val
             self._rebuild_items()
             self.changed.emit()
+            self.itemsChanged.emit()
 
     radius = Property(float, get_radius, set_radius, notify=changed)
-    hasCode = Property(bool, lambda self: bool(self._items), notify=changed)
-    pillCount = Property(int, lambda self: len(self._rects), notify=changed)
-    quoteCount = Property(int, lambda self: len(self._quotes), notify=changed)
-    items = Property('QVariantList', lambda self: self._items, notify=changed)
+    hasCode = Property(bool, lambda self: bool(self._items), notify=itemsChanged)
+    pillCount = Property(int, lambda self: len(self._rects), notify=itemsChanged)
+    quoteCount = Property(int, lambda self: len(self._quotes), notify=itemsChanged)
+    items = Property('QVariantList', lambda self: self._items, notify=itemsChanged)
 
     @Slot()
     def refresh(self):
         self._schedule_fast()
 
+    @Slot()
     def _schedule_fast(self, *_args):
         self._schedule(16)
 
@@ -899,6 +910,7 @@ class InlineCodeBackdrop(QObject):
             })
         self._items = out
 
+    @Slot()
     def _update(self):
         if self._paused:
             return
@@ -910,6 +922,7 @@ class InlineCodeBackdrop(QObject):
             self._rects, self._quotes, self._hrs, self._tables = rects, quotes, hrs, tables
             self._rebuild_items()
             self.changed.emit()
+            self.itemsChanged.emit()
 
 
 class DiffLineBackdrop(QObject):
@@ -979,6 +992,7 @@ class DiffLineBackdrop(QObject):
     def refresh(self):
         self._schedule()
 
+    @Slot()
     def _schedule(self, *_args):
         if self._enabled or self._bands:
             self._timer.start()
@@ -991,6 +1005,7 @@ class DiffLineBackdrop(QObject):
         )
         self._bands = [{"y": y, "h": h, "c": colors[kind]} for y, h, kind in self._raw_bands[:MAX_DIFF_BANDS]]
 
+    @Slot()
     def _update(self):
         raw = []
         if self._enabled and self._document is not None and shiboken6.isValid(self._document):

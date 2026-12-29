@@ -39,7 +39,7 @@ Loader {
             Glyph {
                 id: emblem
                 x: 1; anchors.verticalCenter: parent.verticalCenter
-                sourceName: "search-conversation"; color: "transparent"
+                sourceName: "search-conversation"; color: resultRow.selected ? Theme.accent : Theme.muted
                 width: resultRow.compact ? 0 : Theme.icon(22); height: width; visible: width > 0
             }
             Column {
@@ -59,7 +59,7 @@ Loader {
                     Glyph {
                         id: folder
                         anchors.verticalCenter: parent.verticalCenter
-                        sourceName: "sidebar-folder"; color: "transparent"
+                        sourceName: "sidebar-folder"; color: Theme.muted
                         width: Theme.icon(13); height: width
                     }
                     Text {
@@ -110,7 +110,7 @@ Loader {
                         width: parent.width; height: Theme.control(15)
                         Glyph {
                             id: speakerIcon; anchors.verticalCenter: parent.verticalCenter
-                            sourceName: resultRow.user ? "search-user" : "umeko-mode"; color: "transparent"
+                            sourceName: resultRow.user ? "search-user" : "search-assistant"; color: resultRow.selected ? Theme.accent : Theme.muted
                             width: Theme.icon(15); height: width
                         }
                         Text {

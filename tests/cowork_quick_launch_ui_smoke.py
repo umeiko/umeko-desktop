@@ -234,7 +234,9 @@ def run(output):
             def find_card():
                 return next((x for x in items() if x.isVisible() and x.objectName().startswith('openChatbox_')),None)
             card = wait(find_card, 'genuine artifact card')
-            assert not vis('documentSurfaceLoader'), 'No automatic Cowork preview'
+            # The study sidebar can contain a visible, inactive document Loader.
+            surface = vis('documentSurfaceLoader')
+            assert not surface or not surface.property('active'), 'No automatic Cowork preview'
             click(card)
             wait(lambda:vis('workbookPreview') and backend.documentPreview.state.get('sheetRows'), 'xlsx opened manually')
             rows = backend.documentPreview.state['sheetRows']

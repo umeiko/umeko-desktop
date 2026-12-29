@@ -123,11 +123,11 @@ FocusScope {
         SearchAction { objectName: "searchCollapseButton"; visible: !root.compactHeader; glyph: "layers"; hint: I18n.t("展开或折叠全部会话"); onClicked: root.service.collapseAll() }
         SearchAction { objectName: "searchNewChatButton"; visible: !root.compactHeader; glyph: "plus"; hint: I18n.t("新建会话") + " · Ctrl+N"; onClicked: root.newChatRequested() }
         SearchAction { visible: root.compactHeader; glyph: "more"; onClicked: headerMenu.open()
-            Menu { id: headerMenu
-                MenuItem { visible: root.stackOptions; height: visible ? implicitHeight : 0; text: refresh.hint; onTriggered: refresh.clicked() }
-                MenuItem { text: I18n.t("清空搜索结果"); onTriggered: { root.reset(); root.focusSearch() } }
-                MenuItem { text: I18n.t("展开或折叠全部会话"); onTriggered: root.service.collapseAll() }
-                MenuItem { text: I18n.t("新建会话") + " · Ctrl+N"; onTriggered: root.newChatRequested() }
+            FloatingMenu { id: headerMenu
+                ContextAction { visible: root.stackOptions; text: refresh.hint; onTriggered: refresh.clicked() }
+                ContextAction { text: I18n.t("清空搜索结果"); onTriggered: { root.reset(); root.focusSearch() } }
+                ContextAction { text: I18n.t("展开或折叠全部会话"); onTriggered: root.service.collapseAll() }
+                ContextAction { text: I18n.t("新建会话") + " · Ctrl+N"; onTriggered: root.newChatRequested() }
             }
         }
     }

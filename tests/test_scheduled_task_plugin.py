@@ -150,7 +150,7 @@ class ScheduledTaskPluginTests(unittest.TestCase):
 
     def test_connected_targets_only_and_all_short_intervals_rejected(self):
         self.create(target='agent:'+'a'*32)
-        with self.assertRaisesRegex(PluginError, 'Agent Bus'):self.create(target='agent:'+'b'*32)
+        with self.assertRaisesRegex(PluginError, 'Target is unavailable'):self.create(target='agent:'+'b'*32)
         for value in (0, -1, 0.249999):
             args = dict(name='Invalid', message='No dispatch', schedule={'frequency':'interval', 'interval_value':value, 'interval_unit':'minutes'})
             with self.subTest(value=value), self.assertRaises(PluginError):self.call('create', args)
