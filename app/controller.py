@@ -2991,15 +2991,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.attachmentsChanged.emit()
                 self.toast.emit(f"{item.get('name', Path(item.get('path', '')).name)}：{error}")
                 return False
-        if usage == 'database' and item.get('databaseUsage') == 'ordinary':
+        if usage == 'database':
             database = getattr(self, 'database', None)
-            if database is None:
+            if database is None or not database.sessionEnabled:
                 return False
-            try:
-                database.preflight(self._view, [item])
-            except ValueError as error:
-                self.toast.emit(f"{item.get('name', Path(item.get('path', '')).name)}：{error}")
-                return False
+            if item.get('databaseUsage') != 'database':
+                try:
+                    database.preflight(self._view, [item])
+                except ValueError as error:
+                    self.toast.emit(f"{item.get('name', Path(item.get('path', '')).name)}：{error}")
+                    return False
         item['databaseUsage'] = usage
         self.attachmentsChanged.emit()
         return True

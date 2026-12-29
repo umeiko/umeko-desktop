@@ -7,7 +7,7 @@ import "DatabaseStatus.js" as Status
 Item {
     id: root
     objectName: "databaseSettings"
-    property bool firstUse: false
+    property bool analysisSession: false
     readonly property var db: backend.database
     readonly property var capabilities: backend.localCapabilities
     readonly property bool supported: db?.supported !== false
@@ -99,8 +99,13 @@ Item {
                     Note { Layout.fillWidth: false; text: root.sizeText(root.componentSize()) }
                 }
                 Note {
-                    text: root.firstUse ? I18n.t("首次发送消息时，Umeko 会自动安装数据库组件，安装完成后继续分析。")
-                                        : I18n.t("安装后，即可在本地对话中查询表格和参考文档。")
+                    text: {
+                        if (!root.analysisSession) return I18n.t("安装后，即可在本地对话中查询表格和参考文档。")
+                        if (root.db.unavailableReason) return I18n.t(root.db.unavailableReason)
+                        return root.db.analysisAutoSetup
+                            ? I18n.t("首次发送消息时，Umeko 会自动安装数据库组件，安装完成后继续分析。")
+                            : I18n.t("已关闭 Rubik 引擎，表格将作为普通附件发送。")
+                    }
                 }
                 Divider {}
                 Repeater {

@@ -182,6 +182,8 @@ var strings = {
   "正在准备数据库组件…": "Preparing database components…",
   "数据库组件下载已暂停，请在右侧继续下载后再发送。": "Database download paused. Resume it in the sidebar before sending again.",
   "数据库组件尚未就绪，请检查右侧的安装状态后再发送。": "Database components are not ready. Check installation in the sidebar before sending again.",
+  "启用Rubik引擎": "Enable Rubik engine",
+  "已关闭 Rubik 引擎，表格将作为普通附件发送。": "Rubik is off. Spreadsheets will be sent as ordinary attachments.",
   "安装数据库组件": "Install Database components",
   "安装后，即可在本地对话中查询表格和参考文档。": "Once installed, you can ask about spreadsheets and documents in local chats.",
   "离线安装": "Install offline",

@@ -487,6 +487,30 @@ def patch_powershell_formatted_output(release: Path):
         Path(temporary).unlink(missing_ok=True)
 
 
+def patch_powershell_text_files(release: Path, bridge_source: Path):
+    path = release / 'node_modules' / PACKAGE / 'dist/core/tools/powershell.js'
+    if os.name != 'nt' or not path.is_file():
+        return
+    original = path.read_text(encoding='utf-8')
+    prefix = (bridge_source.parent / 'powershell-text-files.ps1').read_text(encoding='utf-8')
+    digest = hashlib.sha256(prefix.encode('utf-8')).hexdigest()
+    declaration = f'// umeko-powershell-text-files {digest}\nconst TEXT_FILE_PREFIX = {json.dumps(prefix)};\n'
+    existing = re.compile(
+        r'^(?:// umeko-powershell-text-files [0-9a-f]{64}\n)?const TEXT_FILE_PREFIX = [^\n]*;\n', re.M)
+    text, matches = existing.subn(lambda _: declaration, original)
+    if matches == 0:
+        anchor = 'const UTF8_OUTPUT_PREFIX'
+        command = '            return createLocalShellOperations("PowerShell", () => shellConfig).exec('
+        if text.count(anchor) != 1 or text.count(command) != 1:
+            raise RuntimeError('PowerShell 的文件编码接口已变更')
+        text = text.replace(anchor, declaration + anchor, 1)
+        text = text.replace(command, '            command = TEXT_FILE_PREFIX + command;\n' + command, 1)
+    elif matches != 1:
+        raise RuntimeError('PowerShell 的文件编码声明出现多次')
+    if text != original:
+        path.write_text(text, encoding='utf-8')
+
+
 def patch_powershell_script_transport(release: Path):
     if os.name != 'nt':
         return
@@ -926,7 +950,7 @@ def _bridge_source_entries(runtime_dir: Path):
     except OSError:
         return entries
     for entry in top:
-        if entry.suffix in (".mjs", ".json") and entry.is_file():
+        if entry.suffix in (".mjs", ".json", ".ps1") and entry.is_file():
             sig = _stat_signature(entry)
             if sig is not None:
                 entries.append([entry.name, sig[0], sig[1]])
@@ -1062,6 +1086,7 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
     patch_command_sessions(release, bridge_source)
     patch_powershell_output_encoding(release)
     patch_powershell_formatted_output(release)
+    patch_powershell_text_files(release, bridge_source)
     patch_windows_shell_selection(release)
     patch_command_previews(release, bridge_source)
     patch_search_sandbox(release)

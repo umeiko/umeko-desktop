@@ -60,6 +60,7 @@ runtime_files = (
     'tool-permissions.mjs',
     'apply-patch.mjs',
     'read-text.mjs',
+    'powershell-text-files.ps1',
     'edit-tool.mjs',
     'editable-text.mjs',
     'subagents.mjs',

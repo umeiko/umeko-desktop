@@ -13,7 +13,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const bridge = join(root, 'runtime/releases/coding-1.5.2/bridge.mjs');
 const dummy = fileURLToPath(new URL('./database-dummy.mjs', import.meta.url));
 
-async function launch(t, databaseEnabled, gateway = 'http://127.0.0.1:1/', options = {}) {
+async function launch(t, databaseEnabled, gateway = 'http://127.0.0.1:1/', options = {}, startupSwitches = []) {
   const fixtureRoot = mkdtempSync(join(tmpdir(), 'database-bridge-'));
   const work = join(fixtureRoot, 'work');
   const agentDir = join(work, 'agent');
@@ -51,7 +51,9 @@ async function launch(t, databaseEnabled, gateway = 'http://127.0.0.1:1/', optio
     workspace: work, defaultCwd: work, agentDir, sessionDir: join(work, 'sessions'),
     models: [{ id: 'fake', contextWindow: 128000 }], model: 'fake', agent: {}, piCapabilities: {},
     databasePrivateRoot: join(fixtureRoot, 'data-private'), windowsSandbox: {}, databaseInstalled: true, databaseEnabled, skillsEnabled: false, ...options };
-  const initial = await command(init);
+  const starting = command(init);
+  for (const enabled of startupSwitches) send({ type: 'database_set_enabled', enabled });
+  const initial = await starting;
   const ready = initial.find(event => event.type === 'ready');
   assert.ok(ready, JSON.stringify(initial));
   const sessionId = ready.session.id;
@@ -60,6 +62,18 @@ async function launch(t, databaseEnabled, gateway = 'http://127.0.0.1:1/', optio
 }
 
 function databaseTools(state) { return state.resources.tools.filter(name => name.startsWith('mcp__umeko_database__')); }
+
+async function toggleDatabase(t, fixture, enabled) {
+  fixture.send({ type: 'database_set_enabled', enabled, sessionId: fixture.sessionId });
+  // Pi discovers tools asynchronously after the server registry changes.
+  let state;
+  await t.waitFor(async () => {
+    const events = await fixture.command({ type: 'inspect' });
+    state = events.find(event => event.type === 'state');
+    assert.equal(databaseTools(state).length, enabled ? 4 : 0);
+  }, { interval: 50, timeout: 5000 });
+  return state;
+}
 
 for (const [label, options] of [
   ['remote workspace', { remoteWorkspace: { environment: 'ssh', remotePath: '/srv/proj' } }],
@@ -86,6 +100,14 @@ test('real bridge treats empty remote workspace metadata as local', async t => {
   assert.ok(fixture.state.resources.skills.some(skill => skill.name === 'database'));
 });
 
+test('a switch without a session ID during Pi startup honors the last choice', async t => {
+  const fixture = await launch(t, true, undefined, {}, [false, true, false]);
+  assert.equal(databaseTools(fixture.state).length, 0);
+  assert.ok(!fixture.state.resources.skills.some(skill => skill.name === 'database'));
+  const enabled = await toggleDatabase(t, fixture, true);
+  assert.ok(enabled.resources.skills.some(skill => skill.name === 'database'));
+});
+
 test('data analysis keeps main tools and updates Database Skill with the session switch', async t => {
   const fixture = await launch(t, true, undefined, {
     cowork: { fullTools: true, dataAnalysis: true, allowedTools: [], skillPaths: [], subagents: [] },
@@ -99,9 +121,7 @@ test('data analysis keeps main tools and updates Database Skill with the session
   }
   check(fixture.state, true);
   for (const enabled of [false, true]) {
-    fixture.send({ type: 'database_set_enabled', enabled, sessionId: fixture.sessionId });
-    const events = await fixture.command({ type: 'inspect' });
-    check(events.find(event => event.type === 'state'), enabled);
+    check(await toggleDatabase(t, fixture, enabled), enabled);
   }
 });
 
@@ -118,14 +138,10 @@ test('real bridge starts Database off, toggles it on and off without disturbing 
   for (let attempt = 0; attempt < 50 && !existsSync(fixture.pidFile); attempt++) await new Promise(resolve => setTimeout(resolve, 50));
   assert.ok(existsSync(fixture.pidFile));
   const pid = readFileSync(fixture.pidFile, 'utf8');
-  fixture.send({ type: 'database_set_enabled', enabled: true, sessionId: fixture.sessionId });
-  await new Promise(resolve => setTimeout(resolve, 200));
-  const enabled = (await fixture.command({ type: 'inspect' })).find(event => event.type === 'state');
+  const enabled = await toggleDatabase(t, fixture, true);
   assert.equal(databaseTools(enabled).length, 4);
   assert.equal(enabled.resources.skills.filter(skill => skill.name === 'database').length, 1);
-  fixture.send({ type: 'database_set_enabled', enabled: false, sessionId: fixture.sessionId });
-  await new Promise(resolve => setTimeout(resolve, 200));
-  const disabled = (await fixture.command({ type: 'inspect' })).find(event => event.type === 'state');
+  const disabled = await toggleDatabase(t, fixture, false);
   assert.equal(databaseTools(disabled).length, 0);
   assert.equal(disabled.resources.skills.filter(skill => skill.name === 'database').length, 0);
   assert.equal(readFileSync(fixture.pidFile, 'utf8'), pid);

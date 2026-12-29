@@ -56,6 +56,17 @@ class DatabaseManagerTests(unittest.TestCase):
             self.assertFalse(db.needs_analysis_setup(record))
             record.id, record.database_enabled = 'second', None
             self.assertTrue(db.analysisAutoSetup)
+            record.process = Mock()  # A worker may already be warming up without Database.
+            db.setSessionEnabled(False)
+            self.assertFalse(db.analysisAutoSetup)
+            record.database_enabled = None
+            self.assertFalse(db.needs_analysis_setup(record))
+            db.setSessionEnabled(True)
+            self.assertTrue(db.analysisAutoSetup)
+            self.assertFalse(db.sessionEnabled)  # tools wait until installation completes
+            b._write_pi.assert_not_called()
+            record.process = None
+            self.assertFalse(b.store.data['sessionMeta']['first']['databaseEnabled'])
             b.localCapabilities._request = Mock()
             db.preflight(record, [{'path': 'first.csv'}])
             self.assertEqual(b.localCapabilities._request.call_args.kwargs['paths'], ['first.csv'])
@@ -116,6 +127,16 @@ class DatabaseManagerTests(unittest.TestCase):
             fail()
             host.toast.emit.assert_called_with('connection failed')
             host._resume_pi_start.assert_called_once()
+            host._resume_pi_start.reset_mock()
+            host._stop.reset_mock()
+            pending = start(first)
+            b._database.setSessionEnabled(False)
+            pending()
+            pending()
+            host._stop.assert_not_called()
+            host._resume_pi_start.assert_called_once_with(first, payload, None)
+            self.assertEqual(manager.downloads['active'], 'data-qa')
+            self.assertFalse(b._database.enabled_for(first))
 
     def test_non_local_sessions_skip_database_and_keep_attachment_staging(self):
         from app.controller import Controller

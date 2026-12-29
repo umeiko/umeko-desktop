@@ -22,7 +22,7 @@ class KernelUpdateTests(unittest.TestCase):
         self.runtime = root / "runtime"
         self.runtime.mkdir()
         for source in RUNTIME.iterdir():
-            if source.is_file() and source.suffix in (".mjs", ".json") and source.name != "package-lock.json":
+            if source.is_file() and source.suffix in (".mjs", ".json", ".ps1") and source.name != "package-lock.json":
                 shutil.copyfile(source, self.runtime / source.name)
         for name in ("skills", "umeko-docs"):
             shutil.copytree(RUNTIME / name, self.runtime / name)

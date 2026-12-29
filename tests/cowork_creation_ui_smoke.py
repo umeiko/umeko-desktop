@@ -561,6 +561,13 @@ def test():
                     assert not cowork.saveInstance('', 'data', '数据分析', str(workspace))
                     wait(lambda: backend.database.analysisPanel and backend.desktopPlugins.page.get('id') == 'database', 'data sidebar')
                     wait(lambda: find('databaseSetupPane') or find('databaseTabs'), 'database pane')
+                    if find('databaseSetupPane'):
+                        assert backend.database.analysisAutoSetup
+                        click('databasePaneSessionSwitch')
+                        assert not backend.database.analysisAutoSetup
+                        assert not backend.database.sessionEnabled
+                        click('databasePaneSessionSwitch')
+                        assert backend.database.analysisAutoSetup
                 for role in ('ocr', 'knowledge', 'media') + (() if backend.database.supported else ('data',)):
                     assert not cowork.saveInstance('', role, '工作区', str(workspace))
                     wait(lambda: study.workspaceType == role and find('studyReferencesSection').y() == 0,
