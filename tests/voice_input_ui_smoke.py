@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
+os.environ["UMEKO_LANGUAGE"] = "zh"
 
 from PySide6.QtCore import QEvent, QEventLoop, QMetaObject, QObject, QPointF, QTimer, Qt
 from PySide6.QtGui import QKeyEvent
