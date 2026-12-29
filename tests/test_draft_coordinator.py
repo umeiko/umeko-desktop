@@ -59,7 +59,7 @@ class DraftCoordinatorTests(unittest.TestCase):
         self.assertIsNone(self.corrupt_row(version=True, text='bad'))
 
     def test_storage_isolates_invalid_attachment_fields(self):
-        good = {'kind': 'file', 'path': 'note.txt', 'localFile': True}
+        good = {'id': 'note', 'kind': 'file', 'path': str(self.directory / 'note.txt'), 'localFile': True}
         bad = [dict(good, **fields) for fields in (
             {'localFile': 'oops'}, {'size': True}, {'name': 3}, {'kind': []}, {'unavailable': 1})]
         with self.assertLogs('app.chat_state_store', level='WARNING'):
@@ -70,7 +70,7 @@ class DraftCoordinatorTests(unittest.TestCase):
     def test_child_attachments_keep_parent_until_last_child_clears(self):
         parent = ScopeKey.workspace('project', 'slot')
         child = ScopeKey('subagent', parent.encode(), 'agent')
-        self.coordinator.update(child, attachments=[{'kind': 'file', 'path': 'note.txt'}])
+        self.coordinator.update(child, attachments=[{'id': 'note', 'kind': 'file', 'path': str(self.directory / 'note.txt')}])
         self.reopen()
         self.assertEqual(self.coordinator.list_workspace(parent.owner), [parent])
         self.coordinator.update(child, attachments=[])
@@ -79,7 +79,7 @@ class DraftCoordinatorTests(unittest.TestCase):
     def test_round_trip_keeps_editor_metadata_and_does_not_touch_preferences(self):
         scope = ScopeKey('workspace_draft', 'workspace', 'draft', 'builtin')
         self.coordinator.update(scope, text='甲🙂乙', attachments=[{
-            'kind': 'file', 'path': str(self.directory / 'note.txt'), 'name': 'note.txt',
+            'id': 'note', 'kind': 'file', 'path': str(self.directory / 'note.txt'), 'name': 'note.txt',
         }], cursor=2, anchor=4, selectionEnd=1, scrollY=18.5)
         self.coordinator.flush(wait=True)
         self.reopen()

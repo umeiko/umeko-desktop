@@ -1609,7 +1609,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record.draft_loaded = True
         if record.draft or record.attachments:
             return
-        state = self._draft_cache.get(self._draft_scope(record))
+        scope = self._draft_scope(record)
+        if scope.kind == 'workspace_draft':
+            # Blank conversations have no native roster after restart. Recover
+            # the child identities once, without loading unrelated payloads.
+            for child in self._draft_cache.repository.workspace_scopes():
+                if child.kind == 'subagent' and child.child and child.workspace_parent() == scope:
+                    record.subagents.setdefault(child.child, dict(
+                        id=child.child, type=child.child, task=child.child,
+                        status='stopped', recoveredDraft=True))
+        state = self._draft_cache.get(scope)
         if state:
             from .draft_attachments import restore_attachments
             record.draft = state['text']
@@ -1650,7 +1659,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         scope = self._draft_scope(record)
         state = self._draft_cache.get(scope)
         end = len(record.draft.encode('utf-16-le')) // 2
-        return dict(scopeKey=scope.encode(), generation=self._composer_generation,
+        return dict(scopeKey=scope.encode(), promotedFrom=self._promoted_binding or '',
+                    generation=self._composer_generation,
                     text=record.draft, cursor=state.get('cursor', end),
                     anchor=state.get('anchor', end), scrollY=state.get('scrollY', 0.0))
 
@@ -1661,6 +1671,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return
         self._edit_draft(text)
         self._save_draft(self._view, cursor=cursor, anchor=anchor, scrollY=scroll)
+
+    @Slot()
+    def flushComposerRestore(self):
+        self._draft_cache.flush()
 
     @Slot(str)
     def setDraft(self, text):
@@ -2691,18 +2705,20 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         external = runtime == 'external_pi'
         key = (path, runtime) if external else path
         scope = ScopeKey.for_workspace(self, path, '', runtime)
+        explicit_draft = selected is not None
         if not fresh and not selected:
             rows = self._draft_cache.list_workspace(scope.owner, runtime)
             selected = rows[0] if rows else None
         candidates = [r for r in reversed(self._pool.records.values())
-                      if not r.id and not r.cowork and not r.messages and not r.draft_deleted
-                      and r.workspace == path and r.external_pi == external
+                      if not r.cowork and not r.draft_deleted
+                      and r.external_pi == external
                       and r.draft_scope and r.draft_scope.owner == scope.owner]
         if selected:
             record = next((r for r in candidates if r.draft_scope == selected), None)
         else:
             occupied = self._draft_cache.occupied_workspaces()
-            record = next((r for r in candidates if not r.draft and not r.attachments
+            record = next((r for r in candidates if not r.id and not r.messages
+                           and r.workspace == path and not r.draft and not r.attachments
                            and r.draft_scope not in occupied and not self._pool.protected(r)), None)
         if record is None:
             record = self._new_view(path)
@@ -2717,6 +2733,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             record.staged_starter = None
         self._project_drafts[key] = record
         self._activate(record, existing_project=existing)
+        if explicit_draft and not record.draft and not record.attachments:
+            # A stopped child has no transcript card in a blank conversation.
+            # Open its editor directly when the user chooses the saved draft.
+            for agent_id, row in record.subagents.items():
+                if row.get('recoveredDraft'):
+                    child = self._draft_cache.get(self._draft_scope(record, 'subagent', agent_id))
+                    if child.get('text') or child.get('attachments'):
+                        self.subagents.open(agent_id)
+                        break
         if external and not record.process and not record.busy:
             self._command_pi('warm', record=record)
         return True

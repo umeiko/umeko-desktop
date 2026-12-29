@@ -51,6 +51,12 @@ Rectangle {
         const snapshot = {text: String(input.text || ""), attachments: (stagedAttachments[id] || [])}
         Object.assign(snapshot, input.captureDraft())
         const saved = sdk.saveGlobalAgentDraft(id, snapshot)
+        // The backend may already have consumed the submission before the
+        // response reaches QML. Track the editor's own revision for this request.
+        for (const sent of Object.values(pendingSends)) {
+            if (sent.agent === id && sent.currentRevision === sent.revision)
+                sent.currentRevision = saved ? sdk.globalAgentDraft(id).revision : undefined
+        }
         const next = Object.assign({}, drafts, {[id]: snapshot.text})
         drafts = next
         return saved
@@ -231,9 +237,11 @@ Rectangle {
     function send(value, priority) {
         if (!selected || Object.values(pendingSends).some(send => send.agent === selected)) return
         const files = currentAttachments
-        captureDraft(selected)
+        const revision = captureDraft(selected) ? sdk.globalAgentDraft(selected).revision : undefined
         const request = call("send", {id:selected, text:value, priority:priority, attachments:files.map(item => item.url)})
-        if (request) pendingSends = Object.assign({}, pendingSends, {[request]: {agent:selected, value:value, files:files.map(item => item.id)}})
+        if (request) pendingSends = Object.assign({}, pendingSends, {[request]: {
+            agent:selected, value:value, revision:revision, currentRevision:revision, files:files.map(item => item.id)
+        }})
     }
     function persistDraft() {
         if (!sdk || typeof sdk.saveGlobalAgentDraft !== "function") return
@@ -309,10 +317,17 @@ Rectangle {
                 if(method==="create"){root.openAgent(value.result.id);root.section="agents";createDialog.close()}
                 if(method==="update" || method==="setModel")createDialog.close()
                 if (sent) {
-                    if (root.selected === sent.agent && input.text === sent.value) input.text = ""
-                    if (root.drafts[sent.agent] === sent.value) delete root.drafts[sent.agent]
-                    root.setAttachments(sent.agent, (root.stagedAttachments[sent.agent] || []).filter(item => !sent.files.includes(item.id)))
-                    if (root.selected === sent.agent) root.captureDraft(sent.agent)
+                    if (Number.isInteger(sent.revision) && sent.currentRevision === sent.revision) {
+                        if (root.selected === sent.agent) input.text = ""
+                        if (root.drafts[sent.agent] === sent.value) {
+                            const nextDrafts = Object.assign({}, root.drafts)
+                            delete nextDrafts[sent.agent]
+                            root.drafts = nextDrafts
+                        }
+                        root.setAttachments(sent.agent, (root.stagedAttachments[sent.agent] || [])
+                            .filter(item => !sent.files.includes(item.id)))
+                        if (root.selected === sent.agent) root.captureDraft(sent.agent)
+                    }
                 }
                 if (method === "clearHistory") clearHistoryDialog.close()
                 if(method==="delete"){root.openAgent("");deleteDialog.close()}

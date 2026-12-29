@@ -87,6 +87,29 @@ def exercise(window, controller):
         assert controller.activeExternalPi and changes.count() == 2
         assert editor.property("text") == ""
         assert controller.workspaceDrafts(str(folder))[0]["title"] == "external"
+    controller.newSession()
+    QTest.qWait(50)
+    editor.forceActiveFocus()
+    editor.setProperty("text", "first")
+    controller._pending_kernel_candidate = object()
+    with patch.object(controller, "_begin_startup_kernel_verification"):
+        assert controller.send("first")
+    record = controller._view
+    editor.setProperty("text", "next")
+    evaluate(editor, "cursorPosition = length")
+    QCoreApplication.sendEvent(editor, QInputMethodEvent("zhong", []))
+    with patch.object(controller, "_start_pi", side_effect=RuntimeError("startup failure")):
+        controller._resume_pi_start(*controller._pending_pi_starts.pop())
+    assert record.draft == "next\n\nfirst", repr(record.draft)
+    assert editor.property("preeditText") == "zhong"
+    commit = QInputMethodEvent()
+    commit.setCommitString("中")
+    QCoreApplication.sendEvent(editor, commit)
+    QTest.qWait(50)
+    expected = "next中\n\nfirst"
+    assert editor.property("text") == record.draft == expected, repr(record.draft)
+    controller._draft_cache.repository.flush()
+    assert controller._draft_cache.repository.get_draft(record.draft_scope)["text"] == expected
     print("DRAFT_IME_SWITCH_OK")
 
 

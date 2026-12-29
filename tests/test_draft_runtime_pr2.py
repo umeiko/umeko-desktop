@@ -24,6 +24,104 @@ class DraftRuntimeControllerTests(unittest.TestCase):
     def _controller(self, directory):
         return Controller(ROOT)
 
+    def _workspace(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"UMEKO_DATA_DIR": directory}))
+        self.enterContext(patch("app.provider_plugins.BundledProviders.sync", return_value=[]))
+        self.directory = directory
+
+        c = self._controller(self.directory)
+        self.addCleanup(lambda: None if c._closing else c.close())
+        self.assertTrue(c.openWorkspaceConversation(self.directory, "builtin", False))
+        return c
+
+    def _file(self, number):
+        path = Path(self.directory) / f"{number}.txt"
+        path.write_text("note", encoding="utf8")
+        return dict(id=str(number), path=str(path), kind="file", name=path.name, localFile=True)
+
+    def _deferred(self):
+        c = self._workspace()
+        c._pending_kernel_candidate = object()
+        c.setDraft("first")
+        c._view.attachments = [self._file(0)]
+        with patch.object(c, "_begin_startup_kernel_verification"):
+            self.assertTrue(c.send("first"))
+        return c
+
+    def _fail(self, c):
+        with patch.object(c, "_start_pi", side_effect=RuntimeError("startup failure")):
+            c._resume_pi_start(*c._pending_pi_starts.pop())
+
+    def test_invalid_identity_then_persisted_conflict(self):
+        c = self._workspace()
+        scope = ScopeKey("session", "taken")
+        c._draft_cache.update(scope, text="A")
+        c._draft_cache.flush(wait=True)
+        record = c._view
+        record.id = "pending-b"
+        c.setDraft("B")
+        for value in ("", None, " ", 42, "taken"):
+            c._record_info(record, dict(id=value, file="", title="B"))
+            self.assertEqual(record.id, "pending-b")
+        record.id = ""
+        c._record_info(record, dict(id="taken", file="", title="B"))
+        self.assertEqual(record.id, "")
+        c._save_draft(record)
+        c._draft_cache.flush(wait=True)
+        self.assertEqual(c._draft_cache.get(scope)["text"], "A")
+
+    def test_background_queue_restored_on_restart(self):
+        c = self._deferred()
+        record = c._view
+        c.setDraft("second")
+        record.attachments = [self._file(1)]
+        self.assertTrue(c.send("second"))
+        c.newSession()
+        c.setDraft("other")
+        self._fail(c)
+        self.assertEqual(c._view.draft, "other")
+        scope = record.draft_scope
+        self.assertEqual(c._draft_cache.repository.get_draft(scope)["text"], "first\n\nsecond")
+        c.close()
+        restarted = self._controller(self.directory)
+        self.addCleanup(restarted.close)
+        self.assertTrue(restarted.openDraft(self.directory, scope.child, scope.runtime))
+        self.assertEqual(restarted._view.draft, "first\n\nsecond")
+        self.assertEqual([a["id"] for a in restarted._view.attachments], ["0", "1"])
+
+    def test_attachment_overflow_saved_separately(self):
+        c = self._deferred()
+        record = c._view
+        c.setDraft("next")
+        record.attachments = [self._file(i) for i in range(1, 21)]
+        notices = []
+        c.toast.connect(notices.append)
+        self._fail(c)
+        self.assertEqual(record.draft, "next")
+        self.assertEqual([a["id"] for a in record.attachments], [str(i) for i in range(1, 21)])
+        self.assertTrue(any("草稿" in notice for notice in notices))
+        c.close()
+        restarted = self._controller(self.directory)
+        self.addCleanup(restarted.close)
+        row, = [row for row in restarted.workspaceDrafts(self.directory) if row["title"] == "first"]
+        self.assertTrue(restarted.openDraft(self.directory, row["id"], row["runtime"]))
+        self.assertEqual([a["id"] for a in restarted._view.attachments], ["0"])
+
+    def test_reopen_pending_owner_before_promotion(self):
+        c = self._deferred()
+        record = c._view
+        c.setDraft("next")
+        scope = record.draft_scope
+        c.newSession()
+        self.assertTrue(c.openDraft(self.directory, scope.child, scope.runtime))
+        self.assertIs(c._view, record)
+        c.setDraft("last edit")
+        c._record_info(record, dict(id="saved", file="", title="first", workspace=self.directory))
+        self.assertEqual(c._draft_cache.get(ScopeKey("session", "saved"))["text"], "last edit")
+        self.assertFalse(c._draft_cache.get(scope)["text"])
+
+
     def test_conflicting_id_retains_pending_owner(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
                 "UMEKO_DATA_DIR": directory}), patch("app.provider_plugins.BundledProviders.sync", return_value=[]):

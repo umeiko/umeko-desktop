@@ -113,9 +113,23 @@ class SideChat(QObject):
             state.attachments = list(valid + [dict(item, unavailable=True) for item in missing])
             if missing:
                 self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
+            self._restore_remote_attachments(record, state)
         for name in ("cursorPosition", "selectionStart", "selectionEnd", "composerScrollY"):
             if name in value:
                 setattr(state, name, value[name])
+
+    def _restore_remote_attachments(self, record, state):
+        """Re-upload local references restored into a remote side composer."""
+        if not state.attachments:
+            return
+        from .remote_attachments import service as remote_attachments
+
+        def changed():
+            if not getattr(record, "draft_deleted", False):
+                self._persist_draft(record, attachments=list(state.attachments))
+                self.changed.emit()
+
+        remote_attachments(self.controller).restore(record, lambda: state.attachments, changed)
 
     def _persist_draft(self, record, **fields):
         scope = self._scope(record)
@@ -453,13 +467,7 @@ class SideChat(QObject):
                 items.append(item)
             accepted = True
         if accepted:
-            from .remote_attachments import service as remote_attachments
-            def uploaded():
-                if not getattr(record, "draft_deleted", False):
-                    self._persist_draft(record, attachments=self._state(record).attachments)
-                    self.changed.emit()
-
-            remote_attachments(self.controller).stage(record, lambda: self._state(record).attachments, uploaded)
+            self._restore_remote_attachments(record, self._state(record))
             self._persist_draft(record, attachments=list(items))
             self.changed.emit()
         return accepted
@@ -531,10 +539,17 @@ class SideChat(QObject):
         attachments = state.attachments if send_attachments else []
         if not question and not attachments:
             return False
+        # Hydration normally starts this job.  Calling it here also covers a
+        # draft opened before the remote workspace connection was available.
         from .draft_attachments import restored_reference_unavailable
         if any(restored_reference_unavailable(self.controller, record, item) for item in attachments):
             self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
             return False
+        if attachments:
+            count = len(attachments)
+            self._restore_remote_attachments(record, state)
+            if len(attachments) != count:
+                return False
         if any(item.get("uploading") for item in attachments):
             self.controller.toast.emit("附件正在上传到服务器，上传完成后再发送")
             return False

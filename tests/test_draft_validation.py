@@ -1,0 +1,63 @@
+"""Regression coverage for persisted draft scalar and attachment validation."""
+
+from pathlib import Path
+import unittest
+
+from app.chat_state_store import _decode_draft
+from app.draft_attachments import persistable_attachment
+
+
+def _payload(*, scroll, attachments=None):
+    return {
+        "version": 1,
+        "text": "keep this draft",
+        "attachments": attachments or [],
+        "cursorPosition": 4,
+        "selectionStart": 2,
+        "selectionEnd": 4,
+        "composerScrollY": scroll,
+        "updatedAt": 1,
+        "revision": 2,
+    }
+
+
+class DraftValidationTests(unittest.TestCase):
+    def test_invalid_scroll_falls_back_without_dropping_draft(self):
+        attachment = {"id": "good", "kind": "file", "path": str(Path.cwd() / "note.txt"),
+                      "localFile": True}
+        for value in (True, False, "3", float("nan"), float("inf"), -1):
+            decoded = _decode_draft(_payload(scroll=value, attachments=[attachment]))
+            self.assertIsNotNone(decoded, value)
+            self.assertEqual(decoded["text"], "keep this draft")
+            self.assertEqual(decoded["attachments"][0]["id"], "good")
+            self.assertEqual(decoded["composerScrollY"], 0.0)
+
+    def test_malformed_attachment_is_dropped_but_valid_sibling_survives(self):
+        valid = {"id": "good", "kind": "file", "path": str(Path.cwd() / "note.txt"),
+                 "localFile": True}
+        malformed = [
+            {}, dict(valid, id=""), dict(valid, path="../outside"),
+            dict(valid, path="relative"), dict(valid, path=""),
+            dict(valid, source="remote", path="  "),
+            dict(valid, source="remote", path="relative"),
+            dict(valid, kind="web", path="not a link"),
+            dict(valid, kind="terminal", path="invalid"),
+            {"id": "traversal", "kind": "file", "path": r"C:\tmp\..\outside", "localFile": True},
+            {"id": "nul", "kind": "file", "path": "a\x00b", "localFile": True},
+            {"kind": "file", "path": valid["path"]},
+            {"id": "missing-kind", "path": r"C:\tmp\missing-kind"},
+        ]
+        with self.assertLogs("app.chat_state_store", level="WARNING"):
+            decoded = _decode_draft(_payload(scroll=3, attachments=[valid, *malformed]))
+        self.assertEqual(decoded["text"], "keep this draft")
+        self.assertEqual([item["id"] for item in decoded["attachments"]], ["good"])
+
+    def test_attachment_helper_rejects_path_traversal_and_null_bytes(self):
+        self.assertIsNone(persistable_attachment(
+            {"id": "x", "kind": "file", "path": "../outside"}))
+        self.assertIsNone(persistable_attachment(
+            {"id": "x", "kind": "file", "path": "a\x00b"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

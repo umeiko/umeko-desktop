@@ -43,7 +43,7 @@ def _decode_draft(payload):
     clean = []
     for item in attachments:
         try:
-            ref = persistable_attachment(item)
+            ref = persistable_attachment(item, strict_local=True)
             if ref is not None and (set(item) - set(ref)
                                     or len(json.dumps(item, ensure_ascii=False).encode()) > 64 * 1024):
                 ref = None
@@ -66,9 +66,9 @@ def _decode_draft(payload):
         else:
             values[key] = max(0, min(number, end))
     scroll = value.get('composerScrollY', 0.0)
-    if type(scroll) not in (int, float):
-        return None
-    if not 0 <= scroll <= 10_000_000:
+    # Scroll position is cosmetic.  A corrupt value must not invalidate the
+    # useful text and attachment payload in the same row.
+    if type(scroll) not in (int, float) or not 0 <= scroll <= 10_000_000:
         scroll = 0.0
     return {
         'version': 1,

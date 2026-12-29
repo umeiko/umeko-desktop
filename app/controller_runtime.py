@@ -16,7 +16,7 @@ from .pi_runtime import node_executable
 from .webview import configuration as webview_configuration
 from .transcripts import tool_view, compaction_view, compaction_status, subagent_status, patch_files
 from .message_attachments import attachment_prompt, split_attachments
-from .chat_state import DraftSubmission
+from .chat_state import DraftSubmission, ScopeKey
 from .draft_attachments import prepare_attachments_for_send, restored_reference_unavailable
 from .remote_attachments import service as remote_attachment_service, uploading as remote_attachments_uploading
 from .database import SELECTORS as DATABASE_SELECTORS, TABLE_SUFFIXES, check_tables
@@ -523,29 +523,32 @@ class PiControllerMixin:
         return {}
 
     def _record_info(self, record, info):
-        if record.global_agent:
-            record.id=info["id"]; record.file=info.get("file") or record.file
+        new_id = info.get("id")
+        if (not isinstance(new_id, str) or not new_id or new_id.strip() != new_id
+                or not new_id.isprintable()):
             return
-        new_id = info.get("id") or ""
         pool = getattr(self, "_pool", None)
         live_records = tuple(pool.records.values()) if pool is not None else ()
         fork_source_id = getattr(record, "fork_source_id", "")
         old_id = record.id
-        if record.action == "fork" and (not new_id or new_id == fork_source_id):
+        if record.action == "fork" and new_id == fork_source_id:
             return
-        if new_id and new_id != old_id:
+        if new_id != old_id:
             if any(r is not record and r.id == new_id for r in live_records):
                 return
-            if old_id.startswith("pending-"):
-                # The native index can announce this very file before its state event.
-                native = os.path.normcase(info.get("file") or "")
-                if any(row.get("id") == new_id and
-                       (not native or os.path.normcase(row.get("file") or "") != native)
-                       for row in getattr(self, "_sessions", ())):
-                    return
-                cache = getattr(self, "_draft_cache", None)
-                if cache is not None and cache.has_session(new_id):
-                    return
+            # The native index can announce this very file before its state event.
+            native = os.path.normcase(info.get("file") or "")
+            if any(row.get("id") == new_id and
+                   (not native or os.path.normcase(row.get("file") or "") != native)
+                   for row in getattr(self, "_sessions", ())):
+                return
+            cache = getattr(self, "_draft_cache", None)
+            if cache is not None and cache.has_session(new_id):
+                return
+        if record.global_agent:
+            record.id = new_id
+            record.file = info.get("file") or record.file
+            return
         # Keep the draft scope captured by the controller before the runtime
         # announces its real UUID.  The store migration below is atomic and
         # therefore also covers text entered while the pending runtime starts.
@@ -1258,22 +1261,33 @@ class PiControllerMixin:
                 legacy_items.append({'text': entry['displayText'], **entry['database_fields']})
                 continue
             raw_text = entry.get('text', '')
+            paths = {item.get('path') for item in record.attachments}
+            additions = []
+            for item in saved_attachments:
+                path = item.get('path')
+                if path and path in paths:
+                    continue
+                paths.add(path)
+                restored = dict(item)
+                restored.setdefault('id', uuid.uuid4().hex)
+                additions.append(restored)
+            if len(record.attachments) + len(additions) > 20:
+                # Keep the entire submission together in its own workspace slot.
+                scope = ScopeKey.for_workspace(self, record.workspace, uuid.uuid4().hex,
+                                               'external_pi' if record.external_pi else 'builtin')
+                self._draft_cache.update(scope, text=raw_text, attachments=saved_attachments)
+                self.toast.emit('附件数量超限，未发送的消息和附件已另存到工作区草稿')
+                continue
             if raw_text:
                 drafts.append(raw_text)
-            for item in saved_attachments:
-                if len(record.attachments) >= 20:
-                    break
-                path = item.get('path')
-                if not path or not any(existing.get('path') == path for existing in record.attachments):
-                    restored = dict(item)
-                    restored.setdefault('id', uuid.uuid4().hex)
-                    record.attachments.append(restored)
+            record.attachments.extend(additions)
         record.draft = "\n\n".join(drafts)
         if legacy_items:
             self._restore_queued(record, legacy_items)
         elif record is self._view:
             self.attachmentsChanged.emit()
             self.editorText.emit(record.draft)
+        self._restore_composer_after_failed_send(record)
 
     def _flush_pending_prompts(self, record, *, allow_steering=True):
         pending = getattr(record, 'pending_prompts', None)
@@ -1390,7 +1404,6 @@ class PiControllerMixin:
         if record.draft_deleted or pending.scope != self._draft_scope(record):
             return False
         self._restore_pending_prompts(record, [{'text': pending.text, 'attachments': pending.attachments}])
-        self._restore_composer_after_failed_send(record)
         return True
 
     def _restore_composer_after_failed_send(self, record):
@@ -1432,8 +1445,8 @@ class PiControllerMixin:
                 remote = None
             if remote and any(isinstance(item, dict) and item.get('localFile') for item in attachments):
                 remote_service = remote_attachment_service(self)
-                remote_service.stage(record, lambda: record.attachments,
-                                     lambda: self._attachment_upload_changed(record))
+                remote_service.restore(record, lambda: record.attachments,
+                                       lambda: self._attachment_upload_changed(record))
                 if len(record.attachments) != len(submitted_attachments):
                     return False
                 if remote_attachments_uploading(record.attachments):

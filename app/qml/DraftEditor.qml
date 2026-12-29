@@ -64,7 +64,7 @@ TextArea {
     }
 
     function publishDraft() {
-        if (!bindControllerSignals || restoringDraft || navigationPending) return
+        if (!bindControllerSignals || restoringDraft || navigationPending || pendingSnapshot) return
         const value = snapshot()
         if (typeof backend !== "undefined" && backend && typeof backend.updateComposer === "function") {
             backend.updateComposer(value.scopeKey, value.generation, value.text,
@@ -77,6 +77,7 @@ TextArea {
 
     function applySnapshot(value) {
         if (!value) return
+        pendingSnapshot = null
         restoringDraft = true
         const nextText = value.text === undefined || value.text === null ? "" : String(value.text)
         boundScopeKey = value.scopeKey === undefined || value.scopeKey === null ? "" : String(value.scopeKey)
@@ -103,9 +104,45 @@ TextArea {
         })
     }
 
+    function rebindScopeKey(newKey) {
+        boundScopeKey = String(newKey || "")
+    }
+
     function restoreFromBackend() {
         const value = backendSnapshot()
-        if (value && !inputMethodComposing && !preeditText.length) applySnapshot(value)
+        if (!value) return
+        if (!pendingSnapshot && !inputMethodComposing && !preeditText.length) {
+            applySnapshot(value)
+            return
+        }
+        if (value.generation !== bindingGeneration ||
+                (value.scopeKey !== boundScopeKey && value.promotedFrom !== boundScopeKey)) return
+        // Failed sends append to the formal text. Leave the preedit and its
+        // insertion point alone until Qt delivers the final textChanged.
+        const base = pendingSnapshot ? pendingSnapshot.base : text
+        pendingSnapshot = { base: base, scopeKey: boundScopeKey, generation: bindingGeneration, text: value.text }
+    }
+
+    function finishRestore() {
+        if (!pendingSnapshot || inputMethodComposing || preeditText.length) return
+        const pending = pendingSnapshot
+        pendingSnapshot = null
+        const current = backendSnapshot()
+        if (current && pending.scopeKey === boundScopeKey
+                && pending.generation === bindingGeneration
+                && current.generation === bindingGeneration
+                && (current.scopeKey === boundScopeKey || current.promotedFrom === boundScopeKey)) {
+            const restored = String(pending.text)
+            const tail = restored.startsWith(pending.base) ? restored.slice(pending.base.length) : restored
+            const live = snapshot()
+            if (tail.length) {
+                live.text += live.text.length && !tail.startsWith("\n\n") ? "\n\n" + tail : tail
+                applySnapshot(live)
+            }
+            publishDraft()
+            if (typeof backend.flushComposerRestore === "function") backend.flushComposerRestore()
+        }
+        notifyComposition()
     }
 
     function claimFocus(reason) {
@@ -140,6 +177,10 @@ TextArea {
     function notifyComposition() {
         if (!bindControllerSignals || typeof backend === "undefined" || !backend
                 || typeof backend.setComposerComposing !== "function") return
+        if (pendingSnapshot && !inputMethodComposing && !preeditText.length) {
+            Qt.callLater(finishRestore)
+            return
+        }
         backend.setComposerComposing(boundScopeKey, bindingGeneration,
                                      !!inputMethodComposing || preeditText.length > 0)
     }

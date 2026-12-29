@@ -8,8 +8,9 @@ recreate a Qt object or read a large base64 value from the state database.
 from __future__ import annotations
 
 import base64
-import uuid
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from urllib.parse import urlsplit
 
 
 MAX_ATTACHMENTS = 20
@@ -26,7 +27,7 @@ PERSISTED_ATTACHMENT_FIELDS = frozenset({
 })
 
 
-def persistable_attachment(item):
+def persistable_attachment(item, *, strict_local=False):
     """Return a bounded JSON-friendly attachment reference.
 
     Invalid values are dropped instead of allowing a Qt object, bytes, or an
@@ -34,12 +35,44 @@ def persistable_attachment(item):
     """
     if not isinstance(item, dict):
         return None
-    path = item.get("path") or item.get("url")
+    # A draft is untrusted persisted input.  Reject embedded control bytes
+    # before any path or URL handling so they cannot survive a restart or
+    # become an argument to a later sender.
+    if any(isinstance(value, str) and "\x00" in value for value in item.values()):
+        return None
     kind = item.get("kind")
-    if not isinstance(path, str) or not path or type(kind) is not str or kind not in {"file", "folder", "image", "web", "terminal"}:
+    if type(kind) is not str or kind not in {"file", "folder", "image", "web", "terminal"}:
         return None
-    if path.lower().startswith("data:") or not isinstance(item.get("id", ""), str):
+    identifier = item.get("id")
+    if not isinstance(identifier, str) or not identifier.strip():
         return None
+    path = item.get("path")
+    if kind == "web":
+        path = path or item.get("url")
+    elif _is_remote(item):
+        path = path or item.get("serverPath") or item.get("remotePath")
+    if not isinstance(path, str) or not path.strip() or path.lower().startswith("data:"):
+        return None
+    if kind == "web":
+        try:
+            url = urlsplit(path)
+            if url.scheme not in {"http", "https"} or not url.hostname:
+                return None
+        except ValueError:
+            return None
+    elif kind == "terminal":
+        from .message_attachments import terminal_attachment
+        if not terminal_attachment({"terminalId": path, "name": item.get("name", path)}):
+            return None
+    else:
+        if ".." in path.replace("\\", "/").split("/"):
+            return None
+        if _is_remote(item):
+            if not (PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute()):
+                return None
+        elif strict_local:
+            if not Path(path).is_absolute() or os.path.normpath(path) != path:
+                return None
     result = {}
     for key in PERSISTED_ATTACHMENT_FIELDS.intersection(item):
         value = item[key]
@@ -52,7 +85,7 @@ def persistable_attachment(item):
         elif type(value) is not str or value.lower().startswith("data:"):
             return None
         result[key] = value
-    result.setdefault("path", path)
+    result["path"] = path
     result.setdefault("kind", kind)
     if "name" not in result:
         result["name"] = Path(path).name or path
@@ -107,8 +140,6 @@ def restore_attachments(items, *, limit=MAX_ATTACHMENTS):
         if item is None:
             continue
         path = item.get("path", "")
-        if not item.get("id"):
-            item["id"] = uuid.uuid4().hex
         if item.get("kind") == "terminal":
             item.setdefault("initialFolder", "")
         if item.get("kind") == "web":
@@ -122,8 +153,7 @@ def restore_attachments(items, *, limit=MAX_ATTACHMENTS):
             except (OSError, ValueError, TypeError):
                 exists = False
             if exists:
-                if item.get("kind") == "image":
-                    item["localFile"] = True
+                item["localFile"] = True
                 valid.append(item)
             else:
                 item["unavailable"] = True

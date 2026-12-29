@@ -24,7 +24,7 @@ Rectangle {
     Connections {
         target: backend
         function onChildDraftScopeChanged() {
-            composer.boundScopeKey = backend.subagents.context.scopeKey || ""
+            composer.rebindScopeKey(backend.subagents.context.scopeKey || "")
         }
     }
     function restoreComposer() {
@@ -118,7 +118,7 @@ Rectangle {
         sendHint: I18n.t("继续子代理")
         stopHint: I18n.t("停止这个子代理")
         onDraftSnapshotEdited: snapshot => { if (!root.restoringDraft) backend.subagents.setDraftSnapshot(snapshot) }
-        canSend: !root.contextState.loading && !root.contextState.pending && root.agent.status !== "queued"
+        canSend: !root.agent.recoveredDraft && !root.contextState.loading && !root.contextState.pending && root.agent.status !== "queued"
         canPrioritizeQueued: canSend && backend.subagents.queuedMessages.length > 0
         running: root.running
         stoppable: !!root.agent.active

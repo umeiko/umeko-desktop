@@ -20,7 +20,7 @@ Rectangle {
     Connections {
         target: backend
         function onChildDraftScopeChanged() {
-            composer.boundScopeKey = backend.sideChat.state.scopeKey || ""
+            composer.rebindScopeKey(backend.sideChat.state.scopeKey || "")
         }
     }
     function restoreComposer() {

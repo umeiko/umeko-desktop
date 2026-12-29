@@ -1422,6 +1422,7 @@ var strings = {
   "远程：": "Remote: ",
   "远程项目：": "Remote project: ",
   "草稿保存失败，请检查存储空间或清理旧草稿": "Draft not saved. Check storage space or clear older drafts.",
+  "附件数量超限，未发送的消息和附件已另存到工作区草稿": "Attachment limit reached. Find the unsent message and its attachments in a separate workspace draft.",
   "附件已移动、删除或不可用，请重新选择后再发送。": "Attachment unavailable. Select it again before sending.",
   "附件文件已发生变化，请重新选择后再发送。": "Attachment changed. Select it again before sending.",
   "附件图片已移动、删除或无法读取，请重新选择。": "Image unavailable. Select it again.",

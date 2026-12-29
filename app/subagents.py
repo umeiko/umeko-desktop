@@ -380,6 +380,20 @@ class Subagents(QObject):
             self._attachments[key] = copy.deepcopy(valid + [dict(item, unavailable=True) for item in missing])
             if missing:
                 self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
+            self._restore_remote_attachments(key)
+
+    def _restore_remote_attachments(self, key):
+        """Re-upload local references restored into a remote sub-agent composer."""
+        items = self._attachments.get(key, [])
+        if not items or not self.owner:
+            return
+        from .remote_attachments import service as remote_attachments
+
+        def changed():
+            self._persist_draft(key, attachments=copy.deepcopy(self._attachments.get(key, [])))
+            self.contextChanged.emit()
+
+        remote_attachments(self.controller).restore(self.owner, lambda: self._attachments.get(key, []), changed)
 
     def _persist_draft(self, key, **fields):
         scope = self._scope(key)
@@ -509,12 +523,14 @@ class Subagents(QObject):
         self._hydrate_draft((record.key, agent_id))
         self.presentation.switch_to(record.key + "/" + agent_id, ScopeKey.session(record, "subagent", agent_id))
         self.model = self.presentation.model
-        self.error, self.loading, self.truncated = "", True, False
+        row = record.subagents[agent_id]
+        self.error, self.loading, self.truncated = "", not row.get("recoveredDraft"), False
         self._notify_changed(immediate=True)
         self.queueChanged.emit()
         self.contextChanged.emit()
         self.requested.emit()
-        row = record.subagents[agent_id]
+        if row.get("recoveredDraft"):
+            return
         if record.process:
             if not record.ready and row.get("outputFile"):
                 self._load_file(row["outputFile"])
@@ -665,12 +681,7 @@ class Subagents(QObject):
         except (ValueError, TypeError):
             self.controller.toast.emit("无法读取附件")
         if accepted:
-            from .remote_attachments import service as remote_attachments
-            def uploaded():
-                self._persist_draft(key, attachments=self._attachments.get(key, []))
-                self.contextChanged.emit()
-
-            remote_attachments(self.controller).stage(self.owner, lambda: self._attachments.get(key, []), uploaded)
+            self._restore_remote_attachments(key)
             self._persist_draft(key, attachments=copy.deepcopy(items))
         self.contextChanged.emit()
         return accepted
@@ -704,12 +715,18 @@ class Subagents(QObject):
         text = text.strip()
         key = (self.owner.key, self.selected_id) if self.owner else None
         attachments = self._attachments.get(key, [])
-        if not self.owner or self.loading or (not text and not attachments) or self.context["pending"]:
+        if (not self.owner or self.loading or (not text and not attachments) or self.context["pending"]
+                or self.owner.subagents.get(self.selected_id, {}).get("recoveredDraft")):
             return False
         from .draft_attachments import restored_reference_unavailable
         if any(restored_reference_unavailable(self.controller, self.owner, item) for item in attachments):
             self.controller.toast.emit("草稿附件不可用，请移除或重新添加")
             return False
+        if attachments:
+            count = len(attachments)
+            self._restore_remote_attachments(key)
+            if len(attachments) != count:
+                return False
         if any(item.get("uploading") for item in attachments):
             self.controller.toast.emit("附件正在上传到服务器，上传完成后再发送")
             return False

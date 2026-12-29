@@ -64,6 +64,15 @@ Rectangle {
     color: Theme.bg
     border.color: input.activeFocus ? Qt.alpha(Theme.accent, 0.5) : Theme.line
 
+    // Session promotion changes only the identity of this editor. Keep the
+    // live text, selection and IME composition untouched while updating both
+    // the wrapper and the DraftEditor used by VoiceInputButton.
+    function rebindScopeKey(newKey) {
+        const next = newKey === undefined || newKey === null ? "" : String(newKey)
+        root.boundScopeKey = next
+        input.rebindScopeKey(next)
+    }
+
     function focusInput(atEnd, userIntent) {
         if (userIntent !== true || !root.canClaimFocus) return
         if (!visible) { focusWhenVisible = true; return }

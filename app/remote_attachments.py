@@ -104,8 +104,12 @@ class RemoteAttachments(QObject):
         changed = False
         source_revision = self._draft_revision(record)
         for item in list(items):
-            if not item.get('localFile') or item.get('source'):
-                continue  # web links, server files and restored entries stay as they are
+            # A persisted upload has ``source=local`` and ``localFile=True``.
+            # It must be staged again after restart.  Only server-backed
+            # references are already usable by a remote runtime.
+            if (not item.get('localFile') or item.get('uploading') or item.get('unavailable')
+                    or item.get('source') == 'remote'):
+                continue  # web links and server files stay as they are
             local = str(item.get('path') or '')
             if item.get('kind') == 'folder':
                 items.remove(item); changed = True

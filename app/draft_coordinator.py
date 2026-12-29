@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -35,9 +36,10 @@ def _clean_attachments(value):
         return None
     result = []
     for item in value:
-        item = persistable_attachment(item)
+        item = persistable_attachment(item, strict_local=True)
         if item is None or len(json.dumps(item, ensure_ascii=False).encode()) > _MAX_ATTACHMENT_BYTES:
-            return None
+            logging.getLogger(__name__).warning("Skipped malformed draft attachment")
+            continue
         result.append(item)
     return result
 
