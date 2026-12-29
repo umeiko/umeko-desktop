@@ -1031,7 +1031,7 @@ class PiControllerMixin:
         if record.initial_title and not record.file:
             payload['initialSessionTitle'] = record.initial_title
         if record.terminal_owned:
-            # An ACP client may operate only the selected desktop session's visible browser.
+            # ACP must start from the selected desktop session to register browser_use.
             # The desktop still owns consent and every write confirmation.
             payload.update(acpBrowserVisible=bool(record.acp_session and record is self._view))
             payload.update(terminalOwned=True, acpSession=record.acp_session, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
@@ -1909,15 +1909,11 @@ class PiControllerMixin:
         if kind == 'done' and event.get('action') == 'background-job-results':
             # Only adopted report turns emit agent-run completion.
             return
-        if kind == 'browser_granted':
-            if visible and record.phase == 'running' and not record.cancelled and self._browser_control.available(record):
-                self._browser_control.set_granted(record, True)
+        if kind in ('browser_granted', 'browser_request'):
+            self._browser_sessions.handle(record, event)
             return
-        if kind == 'browser_request':
-            self._browser_control.handle(record, event)
-            return
-        if kind in ('browser_end', 'done', 'exit') and hasattr(self, '_browser_control'):
-            self._browser_control.finish(record)
+        if kind in ('browser_end', 'done', 'exit') and hasattr(self, '_browser_sessions'):
+            self._browser_sessions.finish(record)
             if kind == 'browser_end':
                 return
         if kind in ('ui_request', 'ui_request_cleared', 'done', 'exit', 'side_done') and self._vision_setup.waiting:
@@ -2892,6 +2888,8 @@ class PiControllerMixin:
                 if record is self._view and record.model and not self._closing:
                     QTimer.singleShot(0, self, lambda: self.loadCapabilities() if self._view is record else None)
         self._pool.trim()
+        if hasattr(self, '_browser_sessions'):
+            self._browser_sessions.trim()
 
     def _cleanup_stop_queues_and_recovery(self, record, *, extra_restore=None):
         recovery = getattr(self, "_task_recovery", None)
@@ -2959,8 +2957,8 @@ class PiControllerMixin:
         if record is self._view and not record.file and not record.process:
             self._cancel_pi_warmup()
             self._pool.discard_standby()
-        if hasattr(self, '_browser_control'):
-            self._browser_control.finish(record)
+        if hasattr(self, '_browser_sessions'):
+            self._browser_sessions.finish(record)
         pending = getattr(self, "_pending_pi_starts", None)
         waiting = bool(pending and any(item[0] is record for item in pending))
         # A second Stop click while already stopping escalates to force-stop once

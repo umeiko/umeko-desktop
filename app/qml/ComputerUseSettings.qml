@@ -189,6 +189,7 @@ Column {
                 HelpButton {
                     objectName: "browserScopeHelp"
                     help: I18n.t("仅控制 Umeko 内置浏览器，无需安装 CUA 或授予系统权限。")
+                        + "\n" + I18n.t("每个会话有独立的标签页。切换会话后，网页操作会在后台继续。")
                         + "\n" + I18n.t("每个会话只需授权一次，重启后仍有效。网页内容可能发送给模型。关闭此功能会撤销所有会话的网页授权。")
                 }
                 LabelText {

@@ -1,4 +1,4 @@
-// The browser belongs to the foreground Desktop window. There is deliberately
+// Each desktop session owns its browser tabs. There is deliberately
 // no arbitrary script, output path, CDP or desktop-input escape hatch.
 import { randomUUID } from 'node:crypto';
 import { Type } from 'typebox';
@@ -194,8 +194,8 @@ export function registerBrowserUse(pi, { emit, language, policy, currentTurn, ti
           const zh = language()?.startsWith('zh');
           const allowed = await ctx.ui.confirm(
             zh ? '允许此会话操纵内置浏览器？' : 'Allow this session to use the embedded browser?',
-            zh ? '本会话只需授权一次。可浏览网页、保存截图，非只读时还可点击、填写、选择和按键。网页内容（含已登录页面）及按需采集的诊断信息（控制台、异常和请求元数据）可能发送给当前模型。可右键标签页停止并撤销授权。'
-               : 'Allow once for this chat, including after restart. Umeko can browse, save screenshots and, outside read-only mode, click, type, select and press keys. Page content (including signed-in pages) and on-demand diagnostics (console, errors and request metadata) may be sent to the model. Right-click a tab to stop and revoke access.',
+            zh ? '本会话只需授权一次。切换会话后仍可在后台操作网页。可浏览网页、保存截图，非只读时还可点击、填写、选择和按键。网页内容（含已登录页面）及按需采集的诊断信息（控制台、异常和请求元数据）可能发送给当前模型。可右键标签页停止并撤销授权。'
+               : 'Allow once for this chat, including after restart. Browser actions can continue when you switch chats. Umeko can browse, save screenshots and, outside read-only mode, click, type, select and press keys. Page content (including signed-in pages) and on-demand diagnostics (console, errors and request metadata) may be sent to the model. Right-click a tab to stop and revoke access.',
             {signal:controller.signal, desktopOnly:true});
           controller.signal.throwIfAborted();
           check();

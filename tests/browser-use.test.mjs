@@ -46,6 +46,7 @@ test('browser permission is desktop-only, reused for every action in the same ch
   await use(click);
   assert.equal(approvals.length, 1);
   assert.ok(approvals[0].options.desktopOnly);
+  assert.match(approvals[0].detail, /切换会话后仍可在后台操作网页/);
   assert.match(approvals[0].detail, /只需授权一次.*点击、填写、选择和按键/);
   assert.equal(events.filter(e => e.type === 'browser_granted').length, 1);
   assert.deepEqual(events.at(-1).params, {...click,url});

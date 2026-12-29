@@ -752,8 +752,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._session_files = SessionFiles(self)
         from .session_group import SessionGroup
         self._session_group = SessionGroup(self)
-        from .browser_control import BrowserControl
-        self._browser_control = BrowserControl(self)
+        from .browser_control import BrowserSessions
+        self._browser_sessions = BrowserSessions(self)
         self._document_preview = DocumentPreview(self, store=self.store)
         from .briefing_playback import BriefingPlayback
         self._briefing_playback = BriefingPlayback(self)
@@ -795,7 +795,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._release = root / "runtime/releases" / RELEASE_NAME
         from .windows_sandbox import WindowsSandbox
         self._windows_sandbox = WindowsSandbox(self)
-        self._windows_sandbox.changed.connect(self._browser_control.check_policy)
+        self._windows_sandbox.changed.connect(self._browser_sessions.check_policy)
         self._kernel_verify_lock = threading.Lock()
         self._kernel_verify_started = False
         self._kernel_verify_thread = None
@@ -1095,8 +1095,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return self._chat_search
 
     @Property(QObject, constant=True)
+    def browserSessions(self):
+        return self._browser_sessions
+
+    @Property(QObject, notify=viewChanged)
     def browserControl(self):
-        return self._browser_control
+        return self._browser_sessions.channel(self._view)
 
     @Property(QObject, constant=True)
     def documentPreview(self):
@@ -6030,7 +6034,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.conversationViewsClosing.emit()
         self._chat_state.close()
         self._conversation_views.close()
-        self._browser_control.finish()
+        self._browser_sessions.finish()
         self._document_preview.close()
         self._subagents.close()
         if (child_counts := getattr(self, '_child_counts', None)) is not None:

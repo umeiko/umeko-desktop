@@ -326,9 +326,14 @@ with tempfile.TemporaryDirectory(prefix='umeko-windows-webview-') as temporary:
         controller.webRequested.emit(url + '/preview', 'Preview')
         wait(rendered)
         assert browser.property('count') == 6
+        original = controller._view
         controller.newSession()
-        wait(lambda: not pane.property('opened') and not browser_children(window))
-        assert not controller.desktopPlugins.page and browser.property('count') == 0
+        wait(lambda: not pane.property('opened') and not any(child[0] for child in browser_children(window)))
+        assert not controller.desktopPlugins.page and not browser.property('presented')
+        assert pane.property('browser') is None
+        controller._activate(original)
+        wait(lambda: pane.property('opened') and browser.property('presented') and rendered())
+        assert browser.property('count') == 6 and loader.property('item') is not None
         assert not warnings, warnings
         print('WINDOWS_WEBVIEW_OK: native rendering, composer focus, selection, typing, reload, navigation, resize, overlay, icons, per-tab errors, drafts, scroll, switching, close and session isolation')
     finally:
