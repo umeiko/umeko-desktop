@@ -50,6 +50,39 @@ def exercise(window, controller, identifier):
     assert (editor.property('cursorPosition'), editor.property('selectionEnd')) == (1, 6)
     page = find(window, 'globalAgentsPage')
     agents = controller.desktopPlugins.global_agents
+    # The file picker bridge accepts requests only after the pane settles.
+    for _ in range(100):
+        if pane.property('live'):
+            break
+        QTest.qWait(25)
+    assert pane.property('live')
+    for deleted in (True, False):
+        path = Path(controller.store.directory) / 'example.txt'
+        path.write_bytes(b'original')
+        editor.setProperty('text', 'old')
+        assert QMetaObject.invokeMethod(page, 'acceptChatFiles', Q_ARG('QVariant', [path.as_uri()]))
+        for _ in range(100):
+            displayed = page.property('currentAttachments').toVariant()
+            if displayed and displayed[0].get('sha256'):
+                break
+            QTest.qWait(20)
+        assert len(displayed) == 1 and len(displayed[0]['sha256']) == 64
+        assert agents.draft_snapshot(identifier)['attachments'][0]['sha256'] == displayed[0]['sha256']
+        if deleted:
+            path.unlink()
+        else:
+            path.write_bytes(b'modified content')
+        editor.insert(3, 'X')
+        QTest.qWait(40)
+        saved = agents.draft_snapshot(identifier)
+        assert editor.property('text') == saved['text'] == 'oldX', saved
+        displayed = page.property('currentAttachments').toVariant()
+        if deleted:
+            assert saved['attachments'] == displayed == []
+        else:
+            assert saved['attachments'][0]['unavailable'] and displayed[0]['unavailable']
+    assert QMetaObject.invokeMethod(page, 'setAttachments', Q_ARG('QVariant', identifier),
+                                    Q_ARG('QVariant', []))
     record = agents.ensure(identifier)
     for newer in ('', 'next edit'):
         record.stop_token = 'stopping'
@@ -120,8 +153,11 @@ if __name__ == '__main__':
         agent = uuid.uuid4().hex
         GlobalAgentRestartTests()._write_agent_state(Path(directory), agent)
         app, engine, controller = create_application()
+        warnings = []
+        engine.warnings.connect(lambda errors: warnings.extend(error.toString() for error in errors))
         try:
             exercise(engine.rootObjects()[0], controller, agent)
+            assert not warnings, warnings
         finally:
             controller.close()
             shiboken6.delete(engine)

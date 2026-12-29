@@ -59,6 +59,8 @@ class GlobalAgents(QObject):
         # expose the shared draft repository yet.
         self._draft_memory = {}
         self._draft_checks = {}
+        self._staging = {}
+        self._attachment_revisions = {}
         self.skill_jobs = {}
         self.busy_since = {}
         self.pending_models = {}
@@ -173,6 +175,8 @@ class GlobalAgents(QObject):
         if pet and getattr(pet, 'assistant', None): pet.assistant.reconcile()
     def close(self):
         self._draft_checks.clear()
+        self._staging.clear()
+        self._attachment_revisions.clear()
         self.weixin.select('')
         self.stop()
         self.save_timer.stop()
@@ -461,6 +465,16 @@ class GlobalAgents(QObject):
             result.append(row)
         return result
 
+    def _write_draft_files(self, identifier, scope, cache, files):
+        # Track consecutive metadata-only updates. An intervening text edit or
+        # recovery breaks the chain and must still trigger a full restore.
+        before = cache.get(scope).get('revision', 0)
+        revision = cache.update(scope, attachments=files, immediate=True)
+        if revision > before:
+            base, last = self._attachment_revisions.get(identifier, (before, before))
+            self._attachment_revisions[identifier] = (base if last == before else before, revision)
+        return revision
+
     def draft_snapshot(self, identifier):
         scope = self._draft_scope(identifier)
         if scope is None:
@@ -482,7 +496,7 @@ class GlobalAgents(QObject):
         if missing and cache is None:
             self._draft_memory[scope.encode()] = {**value, 'attachments': files}
         if cache is not None and (missing or any(item.get('unavailable') for item in files)):
-            value['revision'] = cache.update(scope, attachments=files, immediate=True)
+            value['revision'] = self._write_draft_files(identifier, scope, cache, files)
         self._verify_draft_files(identifier, scope, files, cache)
         result = {'text': text, 'attachments': self._draft_attachments(files)}
         for name in ('cursorPosition', 'selectionStart', 'selectionEnd'):
@@ -494,6 +508,9 @@ class GlobalAgents(QObject):
             result['composerScrollY'] = float(scroll)
         if type(value.get('revision')) is int:
             result['revision'] = value['revision']
+            base, last = self._attachment_revisions.get(identifier, (None, None))
+            if last == value['revision']:
+                result['attachmentBaseRevision'] = base
         return result
 
     def _verify_draft_files(self, identifier, scope, files, cache):
@@ -520,8 +537,8 @@ class GlobalAgents(QObject):
                     item.update(unavailable=True, uploadError=error)
             if not any(item.get('unavailable') for item in current):
                 return
-            cache.update(scope, attachments=current, immediate=True)
-            self.m.event.emit('globalAgentDraftRestored', {'id': identifier})
+            self._write_draft_files(identifier, scope, cache, current)
+            self.m.event.emit('globalAgentDraftFilesChanged', {'id': identifier})
 
         from .remote_attachments import service
         service(self._draft_host()).verify_restored(lambda: self._draft_checks.get(identifier, []), changed)
@@ -551,6 +568,10 @@ class GlobalAgents(QObject):
                 previous.update(fields)
                 self._draft_memory[scope.encode()] = previous
             else:
+                for row in fields['attachments']:
+                    pending = self._staging.get(row.get('id'))
+                    if pending and pending[0]['path'] == row.get('path'):
+                        pending[1] = identifier
                 cache.update(scope, **fields)
             return True
         except (OSError, TypeError, ValueError):
@@ -567,6 +588,7 @@ class GlobalAgents(QObject):
             return False
 
     def delete_draft(self, identifier):
+        self._attachment_revisions.pop(identifier, None)
         scope = self._draft_scope(identifier)
         if scope is None:
             return
@@ -591,7 +613,35 @@ class GlobalAgents(QObject):
             item = self.b._file_attachment(url, encode_image=encode_image, include_web=True)
             if item:
                 items[item['path']] = {**item, 'url': url}
-        return list(items.values())
+        files = list(items.values())
+        if files and not encode_image and getattr(self._draft_host(), '_draft_cache', None) is not None:
+            from .remote_attachments import service, UPLOAD_LIMIT_BYTES
+            worker = service(self._draft_host())
+            for item in files:
+                if item['kind'] not in ('file', 'image') or item.get('size', UPLOAD_LIMIT_BYTES + 1) > UPLOAD_LIMIT_BYTES:
+                    continue
+                self._staging[item['id']] = [item, None]
+                worker.stage_local([item], lambda: files, lambda row=item: self._staged_file_ready(row))
+                if item.get('unavailable'):
+                    self._staging.pop(item['id'], None)
+        return files
+
+    def _staged_file_ready(self, item):
+        # QML holds a copy, so patch only the still-attached reference in the
+        # latest draft. Never write back text captured when staging began.
+        pending = self._staging.pop(item['id'], None)
+        if not pending or not pending[1]:
+            return
+        identifier = pending[1]
+        scope = self._draft_scope(identifier)
+        cache = self._draft_host()._draft_cache
+        files = cache.get(scope).get('attachments', [])
+        for row in files:
+            if row['id'] == item['id'] and row['path'] == item['path']:
+                row.update({key: item[key] for key in ('sha256', 'unavailable', 'uploadError') if key in item})
+                self._write_draft_files(identifier, scope, cache, files)
+                self.m.event.emit('globalAgentDraftFilesChanged', {'id': identifier})
+                break
 
     def clear_history(self, identifier):
         record = self.records.get(identifier)
@@ -1065,10 +1115,23 @@ class GlobalAgents(QObject):
             if len(attachments) != len(urls):
                 raise ValueError('草稿附件不可用，请移除或重新添加')
             submitted_text = self.text(args, 'text', 16000, required=not attachments)
+            if urls and not input_from_pet:
+                # A previous editor read can have completed verification before
+                # the file changed. Check the persisted fingerprint at send.
+                self._draft_checks.pop(identifier, None)
             submitted = self.draft_snapshot(identifier) if not input_from_pet else {}
             submitted_revision = args.get('draftRevision', submitted.get('revision'))
             if urls and not input_from_pet:
                 from .remote_attachments import fingerprints_ready
+                pending = [row for row, owner in self._staging.values()
+                           if owner == identifier and row['url'] in urls]
+                if pending:
+                    if not fingerprints_ready(self._draft_host(), pending):
+                        raise ValueError('草稿附件不可用，请移除或重新添加')
+                    submitted = self.draft_snapshot(identifier)
+                base = submitted.get('attachmentBaseRevision')
+                if type(base) is int and type(submitted_revision) is int and base <= submitted_revision < submitted['revision']:
+                    submitted_revision = submitted['revision']
                 if (not fingerprints_ready(self._draft_host(), self._draft_checks.get(identifier, []))
                         or any(item.get('unavailable') and item.get('url') in urls
                                for item in submitted.get('attachments', []))):

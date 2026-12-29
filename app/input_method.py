@@ -6,7 +6,7 @@ from shiboken6 import isValid
 
 
 class DraftComposition(QObject):
-    """Keep a focus-loss echo provisional until the click has been dispatched."""
+    """Discard raw focus-loss echoes while allowing explicit candidate commits."""
 
     def __init__(self, editor, controller):
         super().__init__(editor)
@@ -45,17 +45,13 @@ class DraftComposition(QObject):
 
     def _finish(self):
         editor = self.editor
-        echo = self.echo
-        cancel = self.cancelling
+        clear = self.cancelling or bool(self.echo)
         self.echo = ""
         self.leaving = self.outside = self.cancelling = False
-        if cancel or echo or not editor.property("preeditText"):
+        if clear or not editor.property("preeditText"):
             self._stop_watching()
-        if (cancel and editor.property("preeditText")) or (echo and not cancel):
-            event = QInputMethodEvent()
-            if not cancel:
-                event.setCommitString(echo)
-            QGuiApplication.sendEvent(editor, event)
+        if clear and editor.property("preeditText"):
+            QGuiApplication.sendEvent(editor, QInputMethodEvent())
 
     def eventFilter(self, receiver, event):
         kind = event.type()
@@ -66,14 +62,15 @@ class DraftComposition(QObject):
                 self.finish.start(0)
         elif kind == QEvent.FocusOut and self.editor.property("preeditText"):
             self.leaving = True
-            if not self.outside:
-                self.finish.start(0)
+        elif kind == QEvent.FocusIn and not self.echo:
+            self.leaving = self.outside = False
         elif kind == QEvent.InputMethod:
             raw = self.editor.property("preeditText")
             if (raw and (self.cancelling or self.leaving or self.outside)
                     and event.commitString() == raw and not event.preeditString()
                     and not event.replacementLength() and not event.replacementStart()):
                 self.echo = raw
+                self.finish.start(0)
                 event.accept()
                 return True
             if not event.preeditString() and not self.outside:

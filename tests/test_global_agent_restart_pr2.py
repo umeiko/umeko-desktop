@@ -69,6 +69,36 @@ class GlobalAgentRestartTests(unittest.TestCase):
             finally:
                 controller.close()
 
+    def test_staged_global_file_detects_same_metadata_change(self):
+        from app.remote_attachments import service
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'UMEKO_DATA_DIR': directory}):
+            identifier = uuid.uuid4().hex
+            self._write_agent_state(Path(directory), identifier)
+            path = Path(directory) / 'document.txt'
+            path.write_bytes(b'initial')
+            controller = Controller(ROOT)
+            try:
+                agents = controller.desktopPlugins.global_agents
+                files = agents.stage_attachments([path.as_uri()])
+                # The QML boundary copies the reference before worker completion.
+                payload = json.loads(json.dumps(dict(text='keep', attachments=files)))
+                self.assertTrue(agents.save_draft(identifier, payload))
+                self.assertTrue(service(controller).wait_for_local(files))
+                self.assertEqual(len(files[0]['sha256']), 64)
+                restored = agents.draft_snapshot(identifier)
+                self.assertEqual(restored['attachments'][0]['sha256'], files[0]['sha256'])
+                self.assertTrue(service(controller).wait_for_local(agents._draft_checks[identifier]))
+                stamp = path.stat().st_mtime_ns
+                path.write_bytes(b'changed')
+                os.utime(path, ns=(stamp, stamp))
+                saved = agents.draft_snapshot(identifier)
+                self.assertEqual(saved['attachments'][0]['sha256'], files[0]['sha256'])
+                with self.assertRaisesRegex(ValueError, '附件不可用'):
+                    agents.handle('send', dict(id=identifier, text='keep', attachments=[path.as_uri()]))
+                self.assertTrue(agents.draft_snapshot(identifier)['attachments'][0]['unavailable'])
+            finally:
+                controller.close()
+
     def test_local_attachment_event_latency(self):
         from PySide6.QtCore import QEventLoop, QTimer
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'UMEKO_DATA_DIR': directory}):

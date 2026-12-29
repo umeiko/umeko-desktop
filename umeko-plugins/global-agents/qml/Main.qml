@@ -49,6 +49,24 @@ Rectangle {
         stagedAttachments = next
         if (id && id === selected && !restoringDraft) captureDraft(id)
     }
+    property var savedFileIds: []
+    function mergeDraftFiles(id, live) {
+        if (id !== selected || !Number.isInteger(live.attachmentBaseRevision)
+                || live.attachmentBaseRevision > backendRevision || live.revision <= backendRevision)
+            return false
+        // Keep local additions/removals, and never apply a text snapshot for
+        // a prune, fingerprint or availability change.
+        const files = Array.from(live.attachments || [])
+        const byId = new Map(files.map(item => [item.id, item]))
+        const merged = currentAttachments.filter(item => !savedFileIds.includes(item.id) || byId.has(item.id))
+                                         .map(item => byId.get(item.id) || item)
+        backendRevision = live.revision
+        savedFileIds = files.map(item => item.id)
+        restoringDraft = true
+        setAttachments(id, merged)
+        restoringDraft = false
+        return true
+    }
     function captureDraft(id, passive) {
         if (!id || restoringDraft) return false
         // Focus, cursor and navigation snapshots can arrive after backend consumption.
@@ -58,9 +76,8 @@ Rectangle {
                      && currentAttachments.every((item, index) => item.id === sent.files[index]))))) return false
         if (deferredRestore) return false
         const live = sdk.globalAgentDraft(id) || ({})
-        // Consumption clears the row. A newer persisted revision belongs
-        // to a backend restore and must win over stale navigation events.
-        if ((live.revision || 0) > backendRevision) {
+        // Only a full restore should supersede local editor state.
+        if ((live.revision || 0) > backendRevision && !mergeDraftFiles(id, live)) {
             syncRestoredDraft(id, drafts[id] || "")
             return false
         }
@@ -68,7 +85,11 @@ Rectangle {
         const snapshot = {text: String(input.text || ""), attachments: (stagedAttachments[id] || [])}
         Object.assign(snapshot, input.captureDraft())
         const saved = sdk.saveGlobalAgentDraft(id, snapshot)
-        if (saved) backendRevision = sdk.globalAgentDraft(id).revision || 0
+        if (saved) {
+            const updated = sdk.globalAgentDraft(id)
+            savedFileIds = snapshot.attachments.map(item => item.id)
+            if (!mergeDraftFiles(id, updated)) backendRevision = updated.revision || 0
+        }
         const next = Object.assign({}, drafts, {[id]: snapshot.text})
         drafts = next
         return saved
@@ -92,11 +113,13 @@ Rectangle {
         ++editorRevision
         const saved = sdk.globalAgentDraft(id) || ({})
         backendRevision = saved.revision || 0
+        const files = Array.from(saved.attachments || [])
+        savedFileIds = files.map(item => item.id)
         restoringDraft = true
         const text = typeof saved.text === "string" ? saved.text : ""
         drafts = Object.assign({}, drafts, {[id]: text})
         input.applyDraft(Object.assign({}, saved, {scopeKey: id}))
-        setAttachments(id, Array.isArray(saved.attachments) ? saved.attachments : [])
+        setAttachments(id, files)
         // Only rebind an unchanged submission that the backend has yet to consume.
         const sent = Object.values(pendingSends).find(entry => entry.agent === id)
         if (sent && Number.isInteger(sent.revision) && sent.revision === saved.revision
@@ -271,8 +294,8 @@ Rectangle {
     }
     function send(value, priority) {
         if (!selected || Object.values(pendingSends).some(send => send.agent === selected)) return
-        const files = currentAttachments
         const revision = captureDraft(selected) ? sdk.globalAgentDraft(selected).revision : undefined
+        const files = currentAttachments
         const request = call("send", {id:selected, text:value, draftRevision:revision, priority:priority, attachments:files.map(item => item.url)})
         if (request) pendingSends = Object.assign({}, pendingSends, {[request]: {
             agent:selected, value:value, revision:revision, editorRevision:editorRevision, files:files.map(item => item.id)
@@ -294,6 +317,8 @@ Rectangle {
         target: root.sdk
         ignoreUnknownSignals: true
         function onEvent(topic, data) {
+            if (topic === "globalAgentDraftFilesChanged" && data.id === root.selected)
+                root.mergeDraftFiles(data.id, root.sdk.globalAgentDraft(data.id))
             if (topic === "globalAgentDraftRestored") root.syncRestoredDraft(data.id, root.drafts[data.id] || "")
         }
         function onActiveChanged() { if (!root.sdk.active) root.persistDraft() }

@@ -31,7 +31,7 @@ def commit_text(editor, value):
 
 def exercise_navigation(editor, controller):
     raw = "ni'hao"
-    for focus_first in (False, True):
+    for focus_first, delay in ((False, 0), (True, 0), (True, 30), (True, 100)):
         editor.forceActiveFocus()
         editor.setProperty("text", "订单对账草稿。")
         evaluate(editor, "cursorPosition = length")
@@ -40,6 +40,9 @@ def exercise_navigation(editor, controller):
         if focus_first:
             QCoreApplication.sendEvent(editor, QFocusEvent(QEvent.FocusOut))
             commit_text(editor, raw)
+            if delay:
+                QTest.qWait(delay)
+                assert editor.property("text") == source.draft == "订单对账草稿。"
             controller.newSession()
         else:
             controller.newSession()
@@ -70,7 +73,17 @@ def exercise_navigation(editor, controller):
     assert controller._view is not source and source.draft == "原文"
     assert not editor.property("inputMethodComposing") and not editor.property("text")
 
-    # An explicit literal commit and an unrelated focus change must survive.
+    # Losing focus without navigation must not resurrect a raw composition.
+    editor.forceActiveFocus()
+    QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
+    QCoreApplication.sendEvent(editor, QFocusEvent(QEvent.FocusOut))
+    commit_text(editor, raw)
+    QTest.qWait(50)
+    editor.forceActiveFocus()
+    assert editor.property("text") == controller._view.draft == ""
+    assert not editor.property("inputMethodComposing")
+
+    # Explicit raw commit while focused, then literal input without preedit.
     editor.forceActiveFocus()
     editor.setProperty("text", "")
     QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
@@ -80,6 +93,10 @@ def exercise_navigation(editor, controller):
     QCoreApplication.sendEvent(editor, QFocusEvent(QEvent.FocusOut))
     commit_text(editor, raw)
     QTest.qWait(50)
+    assert editor.property("text") == controller._view.draft == raw
+    editor.forceActiveFocus()
+    evaluate(editor, "cursorPosition = length")
+    commit_text(editor, raw)
     assert controller._view.draft == raw * 2
     controller.newSession()
 
