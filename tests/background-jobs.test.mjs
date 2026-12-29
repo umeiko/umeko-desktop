@@ -578,6 +578,44 @@ test("completed output consumes incomplete or invalid UTF-8 instead of holding i
   }
 });
 
+for (const output of ["ready>", "?", "输入:", "e" + "\u0301".repeat(59), "e" + "\u0301".repeat(18000)]) {
+  test("live prompt or extending tail, bytes " + Buffer.byteLength(output), async t => {
+    const jobs = await createJobManager();
+    t.after(() => jobs.dispose({ removeDirectory: true }));
+    const marks = output.endsWith("\u0301");
+    const expr = marks ? "'e'+'\\u0301'.repeat(" + (output.length - 1) + ")" : JSON.stringify(output);
+    const job = await jobs.start({ stdinOpen: true, background: true, outputEncoding: "utf8",
+      shellConfig: { shell: process.execPath, args: ["-e"] },
+      command: "process.stdout.write(" + expr + ");process.stdin.once('data',()=>{" +
+        (output.length > 1000 ? "process.stdout.write('\\u0301!');process.stdin.once('data',()=>process.exit(0))" :
+          "process.exit(0)") + "})" });
+    const deadline = Date.now() + 5000;
+    const bytes = Buffer.byteLength(output);
+    while ((await stat(job.stdoutPath)).size < bytes && Date.now() < deadline)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    const live = await jobs.monitor(job.id, { initial: true });
+    assert.equal(live.status, "running");
+    assert.equal(live.stdout, marks ? "" : output);
+    assert.equal(live.stdoutOffset, marks ? 0 : bytes);
+    assert.equal(live.hasMore, marks);
+    if (bytes > 32768) {
+      await jobs.write(job.id, "extend\n");
+      while ((await stat(job.stdoutPath)).size < bytes + 3 && Date.now() < deadline)
+        await new Promise(resolve => setTimeout(resolve, 10));
+      const next = await jobs.monitor(job.id, live);
+      assert.equal(next.status, "running");
+      assert.equal(next.stdout, "!");
+      assert.equal(next.stdoutOffset, bytes + 3);
+    }
+    await jobs.write(job.id, "finish\n");
+    assert.equal((await jobs.wait(job.id)).exitCode, 0);
+    if (marks) {
+      const flushed = await jobs.read(job.id, { ...live, maxBytes: 2 });
+      assert.equal(flushed.stdout, output + (bytes > 32768 ? "\u0301" : ""));
+    }
+  });
+}
+
 test("running output holds an extending cluster until its boundary arrives", async t => {
   const jobs = await createJobManager();
   t.after(() => jobs.dispose({ removeDirectory: true }));

@@ -363,7 +363,7 @@ test('MCP prefers complete text and decoded resource files through trusted alias
 
 test('generic previews redact paths without damaging URL, MIME, date or brackets', async t => {
   assert.equal(shouldExemptTool(event('x',{toolName:null})).exempt, true);
-  const safe = 'https://example.com/v1/items application/json 2026/12/23 [foo/bar]';
+  const safe = 'Press / to search. Choose yes / no to continue. https://example.com/v1/items application/json 2026/12/23 [foo/bar]';
   const preview = stub(await spill(event(safe + ' C:\\Users\\alice\\secret.txt (/Users/alice/secret.txt) ' + big), fixture(t)));
   assert.ok(preview.includes(safe + ' [path] ([path])'));
   assert.ok(!preview.includes('alice'));
@@ -405,6 +405,16 @@ test('bounded desktop text keeps valid Unicode and ignores malformed blocks', as
   assert.equal(toolPreview([...blocks('a'.repeat(8190)), ...blocks('中文')]), 'a'.repeat(8190) + '\n中');
   assert.equal(toolPreview('\ud800a'), '�a');
   assert.equal(await spill(event(big + '\ud800'), fixture(t)), undefined);
+});
+
+test('spill details bound cyclic and excessively deep input', async t => {
+  const nested = {};
+  nested.loop = nested;
+  let item = nested;
+  for (let i = 0; i < 10000; i++) item = item.next = {};
+  const result = await spill(event(big, { details: { nested } }), fixture(t));
+  assert.equal(result.details.nested.loop, null);
+  assert.ok(JSON.stringify(result.details).length < 2000);
 });
 
 test('structured spill keeps raw paths only in the source and archive', async t => {

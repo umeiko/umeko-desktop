@@ -311,29 +311,76 @@ export function findBranchPriorPage(sessionManager, signature) {
 }
 
 // Keep source paths out of previews too, including JSON-escaped Windows separators.
+const quotes = { '"': '"', "'": "'", '\x60': '\x60', '“': '”', '‘': '’' };
+const pairs = { '(': ')', '[': ']', '{': '}', '（': '）' };
+
 function preview(text) {
-  // Quotes delimit the entire name, including spaces and punctuation.
-  const quoted = text.replace(/(["'\x60])(?:[A-Za-z]:[\\/]|\\\\|\/(?![/*]))[^\r\n]*?\1/g, '$1[path]$1');
-  // A drive with a backslash can touch a log prefix. Guard the forward
-  // slash form so a URL scheme cannot be mistaken for a drive.
-  // Spaces alone do not terminate a filename. Stop at sentence breaks,
-  // explicit separators, a new path or a link introduced by prose.
-  const unquoted = /(?:[a-z]:\\|(?<!\w)[a-z]:\/|\\\\|(?<=^|[\s"'(\[={:,;>\x60])\/(?![/*]))(?:[^\s"',;<>|\x60.!?。！？]|[.!?](?!\s|$)| (?![(\[]?(?:[a-z]:[\\/]|\\\\|\/)|(?:at )?[a-z]+:\/\/))*/gi;
-  return quoted.replace(unquoted, (path, index) => {
-    const leaf = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
-    const prose = leaf.match(/\.\w+(\s+(?:for|then|and|to|is|was|or)\s+.*)$/iu);
-    const closer = { '(': ')', '[': ']', '{': '}' }[quoted[index - 1]];
-    const end = closer ? leaf.lastIndexOf(closer) : -1;
-    if (end >= 0 && (end === leaf.length - 1 || leaf[end + 1] === ' ')) return '[path]' + leaf.slice(end);
-    return '[path]' + (prose?.[1] ?? '');
-  });
+  // Skip URLs as a unit, including query values that resemble local paths.
+  // A drive with a backslash may directly follow a log prefix.
+  const roots = /\b[a-z][\w+.-]+:\/\/[^\s"'“”‘’<>\x60]+|[a-z]:\\|(?<!\w)[a-z]:\/|\\\\|(?<=^|[\s"'“”‘’（）(\[={:,;>\x60])\/(?![\s/*"'“”‘’\x60]|$)/gi;
+  let output = '', cursor = 0;
+  for (let match; (match = roots.exec(text));) {
+    if (match[0].includes('://')) continue;
+    const quote = quotes[text[match.index - 1]];
+    const stack = [];
+    let end = roots.lastIndex;
+    for (; end < text.length; end++) {
+      const ch = text[end];
+      if (ch === '\r' || ch === '\n') break;
+      if (ch === "'" && /[\p{L}\p{N}]/u.test(text[end - 1]) && /[\p{L}\p{N}]/u.test(text[end + 1] ?? '')) continue;
+      if (quote) {
+        if (ch === quote) break;
+        continue;
+      }
+      if (/["'“”‘’\x60<>|\t]/.test(ch)) break;
+      if (pairs[ch]) stack.push(pairs[ch]);
+      if (/[)\]}）]/.test(ch) && stack.pop() !== ch) break;
+      if (stack.length) continue;
+      if (/[,;。！？]/.test(ch) || (/[.!?]/.test(ch) && (!text[end + 1] || /\s/.test(text[end + 1])))) break;
+      if (ch === ' ' && /^ [(\[]?(?:[a-z]:[\\/]|\\\\|\/|(?:at )?[a-z]+:\/\/)/i.test(text.slice(end))) break;
+    }
+    const path = text.slice(match.index, end);
+    // Require a second separator or a root-level filename, not a slash command.
+    if (match[0] === '/' && !/^\/(?:[^/]+\/|[^\s/]+\.\w+)/u.test(path)) continue;
+    if (!quote) {
+      const leaf = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+      const prose = leaf.match(/\.\w+(\s+(?:for|then|and|to|is|was|or)\s+.*)$/iu);
+      end -= prose?.[1].length ?? 0;
+    }
+    output += text.slice(cursor, match.index) + '[path]';
+    cursor = roots.lastIndex = end;
+  }
+  return output + text.slice(cursor);
 }
 
-function previewDetails(value) {
+// Only the archived result's preview copy is sanitized. Short MCP results
+// retain usable paths in both text and desktop metadata.
+function previewDetails(value, ancestors = new Set()) {
   if (typeof value === 'string') return preview(value);
-  if (Array.isArray(value)) return value.map(previewDetails);
-  if (object(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, previewDetails(v)]));
-  return value;
+  if (!value || typeof value !== 'object') return value;
+  if (ancestors.size >= 32 || ancestors.has(value)) return null;
+  ancestors.add(value);
+  const visit = item => previewDetails(item, ancestors);
+  let result;
+  if (Array.isArray(value)) result = value.map(visit);
+  else {
+    // Reserve existing literal keys before allocating redacted names.
+    const used = new Set(Object.keys(value));
+    const counters = new Map();
+    result = Object.fromEntries(Object.entries(value).map(([key, item]) => {
+      const base = preview(key);
+      let name = base;
+      if (base !== key) {
+        let n = counters.get(base) ?? 1;
+        while (used.has(name)) name = base + '#' + ++n;
+        counters.set(base, n);
+        used.add(name);
+      }
+      return [name, visit(item)];
+    }));
+  }
+  ancestors.delete(value);
+  return result;
 }
 
 function boundedPreview(value, bytes) {

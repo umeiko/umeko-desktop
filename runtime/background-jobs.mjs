@@ -18,6 +18,15 @@ const { preparePowerShellScript } = process.platform === "win32" ? await import(
 
 const modelBytesPerStream = 20_000;
 const monitorBytesPerStream = 32 * 1024;
+const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+// A normal prompt must be visible before the child waits for stdin.
+// Prepend has no JS property escape. Ask the same Unicode segmenter
+// whether a plain letter would still belong to this cluster.
+function extending(cluster) {
+  if (/[\p{Grapheme_Extend}\p{Emoji_Modifier}\p{Mc}\u200d]|[\r\p{Regional_Indicator}]$/u.test(cluster)) return true;
+  return segments.segment(cluster + "a").containing(cluster.length).index === 0;
+}
+
 const monitorInputLimit = 16 * 1024;
 const monitorInputJobs = 32;
 const expiredLogs = "BACKGROUND_JOB_LOGS_EXPIRED";
@@ -249,6 +258,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       try {
         const size = (await handle.stat()).size;
         if (offset > size) throw new Error("Output offset is beyond this job's log");
+        const requested = offset;
         const gap = follow && size - offset > maxBytes;
         // A monitor may jump into a cluster. Retain left context when
         // there is no nearby newline to start the visible tail.
@@ -271,10 +281,21 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
             let skip = before;
             let start = 0;
             while ((buffer[start] & 0xc0) === 0x80) start++;
-            const context = buffer.subarray(start, bytesRead);
+            const complete = utf8PageSize(buffer, bytesRead, bytesRead, finished);
+            const context = buffer.subarray(start, complete);
             if (job.outputEncoding !== "gbk" && isUtf8(context)) {
-              const tail = clipBytes(context.toString("utf8"), maxBytes, true);
-              skip = bytesRead - Buffer.byteLength(tail);
+              const decoded = context.toString("utf8");
+              const tail = clipBytes(decoded, maxBytes - (bytesRead - complete), true);
+              // No boundary fits in the visible window. Don't skip a live
+              // cluster that may grow again before the next monitor call.
+              if (!tail && !finished && decoded) {
+                const last = segments.segment(decoded).containing(decoded.length - 1);
+                if (extending(last.segment) || complete < bytesRead) {
+                  const boundary = last.index ? offset + complete - Buffer.byteLength(last.segment) : requested;
+                  return { text: "", offset: Math.max(requested, boundary), hasMore: true, gap };
+                }
+              }
+              skip = complete - Buffer.byteLength(tail);
             }
             offset += skip;
             bytesRead -= skip;
@@ -295,15 +316,14 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
           if (legacy !== undefined) return page(legacy, legacyCount);
         }
         if (count && (!finished || count < bytesRead) && isUtf8(utf8)) {
-          const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
           const decodeWindow = () => new TextDecoder("utf-8", { ignoreBOM: true })
             .decode(buffer.subarray(0, bytesRead), { stream: !finished || offset + bytesRead < size });
           const text = decodeWindow();
           let prefix = clipText(text, utf8.toString("utf8").length);
-          // A live EOF (even before a partial UTF-8 sequence) is not a
-          // boundary. LF and other controls except CR cannot be extended.
-          if (!finished && prefix === text && !/[\x00-\x0c\x0e-\x1f\x7f]$/.test(text)) {
-            prefix = text.slice(0, segments.segment(text).containing(text.length - 1).index);
+          if (!finished && prefix && prefix === text) {
+            const last = segments.segment(text).containing(text.length - 1);
+            if (extending(last.segment) || Buffer.byteLength(text) < bytesRead)
+              prefix = text.slice(0, last.index);
             if (!prefix && offset + bytesRead >= size) return page("", 0);
           }
           if (prefix) return page(prefix, Buffer.byteLength(prefix));
