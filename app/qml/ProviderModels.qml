@@ -19,15 +19,15 @@ ColumnLayout {
     property string fetchError: ""
     function load(models) {
         entries.clear()
-        models.forEach(m => entries.append({upstream:m.upstream, savedUpstream:m.upstream, alias:m.alias || "", contextWindowText:String(m.contextWindow || ""), contextWindowAuto:m.contextWindowAuto !== false, providerContextWindow:Number(m.providerContextWindow || 0), visionValue:m.vision === true, visionAuto:m.visionAuto !== false, audioInputValue:m.audioInput === true, audioInputAuto:m.audioInputAuto !== false, videoInputValue:m.videoInput === true, videoInputAuto:m.videoInputAuto !== false, reasoningLevelsJson:JSON.stringify(m.reasoningLevels || Reasoning.defaults), reasoningLevelsAuto:m.reasoningLevelsAuto === true || m.reasoningLevels === undefined, reasoningFormat:m.reasoningFormat || "openai", reasoningFormatAuto:m.reasoningFormatAuto !== false, savedAlias:m.alias || "", hiddenModel:m.hidden === true}))
+        models.forEach(m => entries.append({upstream:m.upstream, savedUpstream:m.upstream, alias:m.alias || "", contextWindowText:String(m.contextWindow || ""), contextWindowAuto:m.contextWindowAuto !== false, providerContextWindow:Number(m.providerContextWindow || 0), visionValue:m.vision === true, visionAuto:m.visionAuto !== false, audioInputValue:m.audioInput === true, audioInputAuto:m.audioInputAuto !== false, videoInputValue:m.videoInput === true, videoInputAuto:m.videoInputAuto !== false, reasoningLevelsJson:JSON.stringify(m.reasoningLevels || Reasoning.defaults), reasoningLevelsAuto:m.reasoningLevelsAuto === true || m.reasoningLevels === undefined, reasoningFormat:m.reasoningFormat || "openai", reasoningFormatAuto:m.reasoningFormatAuto !== false, savedAlias:m.alias || "", applyPatch:m.applyPatch !== false, hiddenModel:m.hidden === true}))
         if (!entries.count && !fixedModels) addModel()
     }
-    function addModel() { entries.append({upstream:"", savedUpstream:"", alias:"", contextWindowText:"", contextWindowAuto:true, providerContextWindow:0, visionValue:false, visionAuto:true, audioInputValue:false, audioInputAuto:true, videoInputValue:false, videoInputAuto:true, reasoningLevelsJson:JSON.stringify(Reasoning.defaults), reasoningLevelsAuto:true, reasoningFormat:"openai", reasoningFormatAuto:true, savedAlias:"", hiddenModel:false}) }
+    function addModel() { entries.append({upstream:"", savedUpstream:"", alias:"", contextWindowText:"", contextWindowAuto:true, providerContextWindow:0, visionValue:false, visionAuto:true, audioInputValue:false, audioInputAuto:true, videoInputValue:false, videoInputAuto:true, reasoningLevelsJson:JSON.stringify(Reasoning.defaults), reasoningLevelsAuto:true, reasoningFormat:"openai", reasoningFormatAuto:true, savedAlias:"", applyPatch:true, hiddenModel:false}) }
     function json() {
         let rows = []
         for(let i = 0; i < entries.count; i++) {
             let item = entries.get(i)
-            rows.push({upstream:item.upstream, alias:item.alias, contextWindow:item.contextWindowText, contextWindowAuto:item.contextWindowAuto, vision:item.visionValue, visionAuto:item.visionAuto, audioInput:item.audioInputValue, audioInputAuto:item.audioInputAuto, videoInput:item.videoInputValue, videoInputAuto:item.videoInputAuto, reasoningLevels:JSON.parse(item.reasoningLevelsJson), reasoningLevelsAuto:item.reasoningLevelsAuto, reasoningFormat:item.reasoningFormat, reasoningFormatAuto:item.reasoningFormatAuto, hidden:item.hiddenModel})
+            rows.push({upstream:item.upstream, alias:item.alias, contextWindow:item.contextWindowText, contextWindowAuto:item.contextWindowAuto, vision:item.visionValue, visionAuto:item.visionAuto, audioInput:item.audioInputValue, audioInputAuto:item.audioInputAuto, videoInput:item.videoInputValue, videoInputAuto:item.videoInputAuto, reasoningLevels:JSON.parse(item.reasoningLevelsJson), reasoningLevelsAuto:item.reasoningLevelsAuto, reasoningFormat:item.reasoningFormat, reasoningFormatAuto:item.reasoningFormatAuto, applyPatch:item.applyPatch, hidden:item.hiddenModel})
         }
         return JSON.stringify(rows)
     }
@@ -103,6 +103,7 @@ ColumnLayout {
                 reasoningFormat: "openai",
                 reasoningFormatAuto: true,
                 savedAlias: "",
+                applyPatch: true,
                 hiddenModel: false
             })
             existing.add(item.upstream)
@@ -284,6 +285,7 @@ ColumnLayout {
             required property double providerContextWindow
             required property bool visionValue
             required property bool visionAuto
+            required property bool applyPatch
             required property bool hiddenModel
             required property string reasoningLevelsJson
             function focusId() { modelId.forceActiveFocus() }
@@ -371,6 +373,13 @@ ColumnLayout {
                             onClicked: entries.remove(modelRow.index)
                         }
                     }
+                }
+                CheckBox {
+                    visible: !root.compact
+                    objectName: "providerApplyPatch_" + modelRow.index
+                    text: I18n.t("应用补丁")
+                    checked: modelRow.applyPatch
+                    onToggled: entries.setProperty(modelRow.index, "applyPatch", checked)
                 }
                 ModelOptions {
                     visible: !root.compact
