@@ -4,6 +4,7 @@ import QtQuick.Controls
 FocusScope {
     id: browser
     objectName: "webBrowser"
+    required property Item sidePane
     required property bool opened
     required property bool live
     required property real headerHeight

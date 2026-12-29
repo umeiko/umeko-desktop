@@ -36,6 +36,13 @@ Rectangle {
     property string previewWidget: ""
     property var previewConversation: null
     property real preferredWidth: 480
+    required property real minimumPaneWidth
+    required property real maximumPaneWidth
+    // A browser tool override never replaces the user's shared panel width.
+    property real browserWidth: 0
+    onResizingChanged: if (resizing) browserWidth = 0
+    onModeChanged: if (mode !== "web") browserWidth = 0
+    onOpenedChanged: if (!opened) browserWidth = 0
     property real dragWidth: 0
     property real contentWidth: 480
     Component.onCompleted: contentWidth = preferredWidth
@@ -166,6 +173,7 @@ Rectangle {
     }
     WebBrowser {
         id: browser
+        sidePane: pane
         anchors.fill: parent
         visible: pane.mode === "web"
         opened: pane.opened && pane.mode === "web"

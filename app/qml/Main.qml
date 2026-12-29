@@ -178,6 +178,23 @@ ApplicationWindow {
             window.settingsTab=8;window.page="settings"
         }
     }
+    // Qt Quick popups and their dimmers share the overlay. The native
+    // WebView is a separate child window and needs explicit cutouts.
+    function webOcclusions(view) {
+        const overlay = Overlay.overlay
+        if (!overlay || !view.parent || !view.parent.visible) return []
+        const rects = []
+        function add(item) {
+            if (!item || !item.visible || item === sidebarMenus || item.width <= 0 || item.height <= 0) return
+            const point = view.mapFromItem(item.parent, item.x, item.y)
+            if (point.x < view.width && point.y < view.height &&
+                    point.x + item.width > 0 && point.y + item.height > 0)
+                rects.push(Qt.rect(point.x, point.y, item.width, item.height))
+        }
+        for (const layer of overlay.visibleChildren) add(layer)
+        add(toast)
+        return rects
+    }
     readonly property bool mediaOverlayActive: imageViewer.visible || videoViewer.visible || chatDrop.containsDrag
     property int settingsTab: 0
     onSettingsTabChanged: settingsLoader.pendingAction = null
@@ -2661,13 +2678,19 @@ ApplicationWindow {
             onSideConfigureVoiceInput: window.openVoiceInputSettings()
             visible: (window.page === "chat" && !window.coworkEmpty || window.groupPageOpen) && animatedWidth > 0.5
             anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
-            preferredWidth: Math.max(window.webMinimumWidth, Math.min(window.webMaximumWidth, window.webPreferredWidth > 0 ? window.webPreferredWidth : sidebarResizeHandle.resizing && sidebarResizeHandle.webWidthAtPress > 0 ? sidebarResizeHandle.webWidthAtPress : Math.min(540, Math.max(350, parent.width * 0.46))))
+            minimumPaneWidth: window.webMinimumWidth
+            maximumPaneWidth: window.webMaximumWidth
+            readonly property real defaultWidth: window.webPreferredWidth > 0 ? window.webPreferredWidth
+                    : sidebarResizeHandle.resizing && sidebarResizeHandle.webWidthAtPress > 0 ? sidebarResizeHandle.webWidthAtPress
+                    : Math.min(540, Math.max(350, parent.width * 0.46))
+            preferredWidth: Math.max(minimumPaneWidth, Math.min(maximumPaneWidth,
+                    browserWidth < 0 ? maximumPaneWidth : browserWidth || defaultWidth))
             dragWidth: Math.max(window.webMinimumWidth, Math.min(window.webMaximumWidth, webResizeHandle.dragWidth))
             onStudyAttachFile: path => window.attachChatFile(path)
             resizing: webResizeHandle.resizing
             passiveResizing: sidebarResizeHandle.resizing
             deferContentLayout: window.resizeLayoutHold && mode !== "database"
-            blocked: (window.page !== "chat" && !window.groupPageOpen) || !window.visible || window.visibility === Window.Minimized || window.mediaOverlayActive || modelPopup.visible || (subagentMatrix.visible && (subagentMatrix.desiredOpen || subagentMatrix.animating)) || subagentIndicator.popupVisible || desktopPluginMenu.popupVisible || backend.pendingApproval.id !== undefined || backend.desktopPlugins.hostServices.pendingApproval.id !== undefined
+            blocked: (window.page !== "chat" && !window.groupPageOpen) || !window.visible || window.visibility === Window.Minimized || window.mediaOverlayActive
         }
 
         MouseArea {
@@ -2872,6 +2895,7 @@ ApplicationWindow {
         onProjectRebuilt: newSession => window.showOpenedProject(newSession)
     }
     Rectangle {
+        id: toast
         z: 100; anchors.horizontalCenter: mainArea.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: 27
         width: Math.min(toastLabel.implicitWidth + 40, 750); height: toastLabel.implicitHeight + 24; radius: 10
         color: Theme.ink; visible: window.notification !== ""

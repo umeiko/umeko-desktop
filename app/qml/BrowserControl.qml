@@ -13,6 +13,7 @@ Item {
     // tabs doesn't grant ownership, and tab IDs aren't reused on close.
     property var controlledTabs: []
     property Item target: null
+    readonly property bool obscured: !!viewport.item?.obscured
     readonly property bool currentControlled: controlled(host.current)
     function controlled(tab) { return active && !!tab && controlledTabs.includes(tab.controlId) }
     readonly property var bridge: backend.browserControl ?? null
@@ -47,7 +48,7 @@ Item {
         sourceComponent: BrowserPointer {
             viewport: control.viewport
             diagnosing: !!control.capture
-            visible: control.currentControlled && control.available && control.host.live
+            visible: control.currentControlled && control.available && control.host.live && !control.obscured
         }
     }
     onJobChanged: if (!job && pointer.item) pointer.item.cancel()
@@ -188,7 +189,7 @@ Item {
         const tab = task.target
         const view = tab.item
         if (host.failed && !view) return fail("Browser component failed to load.")
-        if (!host.live || !view || view.loading) return
+        if (!host.live || !view || view.loading || obscured) return
         if (host.failed && task.phase !== "status") return navigation(task, true)
         if (task.phase === "status") {
             if (Date.now() > task.statusTimeout) task.fallback()
@@ -220,11 +221,30 @@ Item {
         }
         if (task.phase === "settling") {
             if (Date.now() < task.after) return
+            if (action === "scroll") {
+                if (changed) return fail("Page changed while scrolling. Inspect the current viewport.")
+                return finish(Object.assign(info, {ok:true, action, scroll:task.scroll, moved:task.moved}))
+            }
             return finish(Object.assign(info, {ok:true, action, navigated:changed}))
         }
         if (action === "open" || action === "switch") return navigation(task, false)
         task.epoch = view.documentEpoch
         task.url = info.url
+        if (action === "resize") {
+            const pane = host.sidePane, width = params.width
+            if (pane.resizing || pane.passiveResizing || pane.deferContentLayout)
+                return fail("Finish resizing the window first.")
+            if (task.phase === "ready") {
+                if (!["max","reset"].includes(width) && (!Number.isInteger(width) || width < 1 || width > 32768))
+                    return fail("Use a positive width in pixels, max or reset.")
+                task.phase = "resizing"
+                pane.browserWidth = width === "reset" ? 0 : width === "max" ? -1 : width
+                return
+            }
+            if (Math.abs(pane.width - pane.preferredWidth) > 1) return
+            task.view = view
+            return execute(task, info, false)
+        }
         if (action === "diagnostics") return diagnose(task, view)
         if (action === "screenshot") {
             task.view = view
@@ -243,13 +263,13 @@ Item {
         }
         if (!["snapshot", "scroll", "click", "fill", "press", "select"].includes(action))
             return fail("Unsupported browser operation.")
-        if (action !== "snapshot") {
-            if (action !== "scroll" && backend.desktopSettings.browserUseReadOnly)
+        if (action !== "snapshot" && action !== "scroll") {
+            if (backend.desktopSettings.browserUseReadOnly)
                 return fail("Browser is read-only.")
             const previous = task.previous
             if (!previous || previous.target !== tab || previous.epoch !== task.epoch
                     || previous.url !== task.url || params.url !== task.url
-                    || (action !== "scroll" && !previous.refs.includes(params.ref)))
+                    || !previous.refs.includes(params.ref))
                 return fail("Stale page or element reference. Take a fresh snapshot.")
         }
         task.view = view
@@ -324,7 +344,7 @@ Item {
         const script = BrowserDom.capture(task.params, task.crop, task.next)
         view.runJavaScript(script, raw => {
             if (job !== task) return
-            if (!host.live || view.loading || task.epoch !== view.documentEpoch || task.url !== location(task.target))
+            if (!host.live || obscured || view.loading || task.epoch !== view.documentEpoch || task.url !== location(task.target))
                 return fail("Page changed during capture.")
             let data
             try { if (typeof raw === "string" && raw.length < 2048) data = JSON.parse(raw) } catch (_) {}
@@ -411,6 +431,31 @@ Item {
                 task.point = {x:p.x, y:p.y, width:p.width, height:p.height}
                 pointer.item.moveTo(task.point)
                 return
+            }
+            if (action === "resize" || action === "scroll") {
+                if (view.documentEpoch !== task.epoch || view.loading || location(tab) !== task.url)
+                    return fail("Page changed. Inspect the current viewport.")
+                if (action === "scroll") {
+                    task.scroll = result.scroll
+                    task.moved = result.moved === true
+                    task.phase = "settling"
+                    task.after = Date.now() + 160
+                    return
+                }
+                // The native view may still report an intermediate frame after
+                // the panel settles. At non-default zoom CSS and Qt pixels can
+                // legitimately differ, so accept a stable measurement too.
+                const measured = result.scroll?.viewportWidth
+                if (!Number.isFinite(measured) || measured <= 0) return fail("Invalid browser viewport.")
+                if (Math.abs(measured - viewport.width) > 1 && task.lastWidth !== measured) {
+                    task.lastWidth = measured
+                    task.phase = "resizing"
+                    task.retryAt = Date.now() + 100
+                    return
+                }
+                const pane = host.sidePane
+                return finish(Object.assign(info, {ok:true, action, scroll:result.scroll, width:Math.round(pane.width),
+                              minWidth:pane.minimumPaneWidth, maxWidth:Math.floor(pane.maximumPaneWidth)}))
             }
             if (reading && !info.contentState) tab.controlPopupParent = ""
             if (action === "text") {

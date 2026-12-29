@@ -256,7 +256,10 @@ test('diagnostics read, clear and stop consume snapshots without a new prompt an
     const params = mode === 'read' ? {...read,kind:'network',limit:1} : {...read,mode};
     await use(params);
     assert.deepEqual(events.at(-1).params, params);
-    await assert.rejects(use({action:'scroll',tabId:'t1',direction:'top'}), /fresh snapshot/);
+    // Scrolling no longer needs a snapshot. A write must still be stale.
+    state.policy.browserUseReadOnly = false;
+    await assert.rejects(use(click), /fresh snapshot/);
+    state.policy.browserUseReadOnly = true;
   }
   state.result = response;
   await use(snapshot);
@@ -333,4 +336,25 @@ test('bounded page text and screenshot modes cannot inject scripts or output pat
   for (const extra of [{selector:'#item',fullPage:true}, {path:'test.png'}, {fullPage:'yes'},
       {region:{x:-1,y:0,width:20,height:10}}, {region:{x:0,y:0,width:0,height:2}}, {selector:' '}])
     await assert.rejects(use({action:'screenshot',tabId:'t1',...extra}));
+});
+
+test('viewport actions work after reads, consume references and reject ambiguous parameters', async () => {
+  const {use,events,approvals} = setup();
+  const scroll = {action:'scroll',tabId:'t1'};
+  const resize = {action:'resize',tabId:'t1'};
+  await use(snapshot);
+  await use({...resize,width:'max'});
+  await assert.rejects(use(click), /fresh snapshot/);
+  await use({action:'text',tabId:'t1'});
+  for (const fields of [{direction:'right',pixels:220},{direction:'end'},{x:0,y:53},{selector:'#list',y:200}]) {
+    await use({...scroll,...fields});
+    assert.deepEqual(events.at(-1).params,{...scroll,...fields});
+  }
+  await use({...resize,width:880});
+  await use({...resize,width:'reset'});
+  assert.equal(approvals.length,1);
+  for (const fields of [{},{x:1,direction:'up'},{pixels:2},{direction:'top',pixels:1},{direction:'left',pixels:-1},{x:0.5}])
+    await assert.rejects(use({...scroll,...fields}), /scroll|Invalid/);
+  for (const width of [0, -10, 'large', 50000])
+    await assert.rejects(use({...resize,width}), /Invalid/);
 });

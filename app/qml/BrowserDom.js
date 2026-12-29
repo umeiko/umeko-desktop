@@ -14,7 +14,8 @@ function script(request) {
             if (Number.isFinite(request.expectedPoint?.[key])) args.expectedPoint[key] = request.expectedPoint[key]
     }
     if (typeof request.selector === "string") args.selector = request.selector
-    if (Number.isInteger(request.offset)) args.offset = request.offset
+    for (const key of ["offset","x","y","pixels"])
+        if (Number.isInteger(request[key])) args[key] = request[key]
     const data = JSON.stringify(args).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")
     return implementation + "(" + data + ")"
 }
@@ -35,7 +36,7 @@ var implementation = `(request => {
             return fail("Page origin changed. Check the active tab before continuing.")
         const storage = Symbol.for("umeko.browser.refs")
         if (!document.body) return fail("Page body not ready.")
-        if (action !== "snapshot" && action !== "text" &&
+        if (!["snapshot","text","scroll","resize"].includes(action) &&
                 (document[storage]?.url !== url || document[storage]?.route !== route.href)) return stale()
         function contentState(text, elements) {
             // A redirect can finish long before a client-side form is mounted.
@@ -96,21 +97,55 @@ var implementation = `(request => {
                 && Number.isFinite(expected.x) && Number.isFinite(expected.y)
                 && Math.hypot(point.x - expected.x, point.y - expected.y) <= 4)
         }
-        const scroll = () => ({
-            x:scrollX, y:scrollY, width:document.scrollingElement.scrollWidth,
-            height:document.scrollingElement.scrollHeight, viewportWidth:innerWidth, viewportHeight:innerHeight
+        const root = document.scrollingElement || document.documentElement
+        const scroll = (el = root) => ({
+            x:el === root ? scrollX : el.scrollLeft, y:el === root ? scrollY : el.scrollTop,
+            width:el.scrollWidth, height:el.scrollHeight,
+            viewportWidth:el === root ? innerWidth : el.clientWidth,
+            viewportHeight:el === root ? innerHeight : el.clientHeight,
+            maxX:Math.max(0, el.scrollWidth - el.clientWidth), maxY:Math.max(0, el.scrollHeight - el.clientHeight)
         })
+        if (action === "resize") return JSON.stringify({ok:true, action, scroll:scroll()})
         if (action === "scroll") {
-            const direction = request.direction
-            if (!["top","bottom","up","down"].includes(direction)) return fail("Unsupported scroll direction.")
-            const up = direction === "top" || direction === "up"
-            const point = pointAt(innerWidth * 0.92, innerHeight * (up ? 0.25 : 0.75))
-            if (!innerWidth || !innerHeight || !matchesPoint(point)) return stale()
-            if (request.locateOnly) return located(point)
-            const top = direction === "top" ? 0 : direction === "bottom" ? scroll().height
-                : scrollY + (direction === "up" ? -1 : 1) * Math.max(1, Math.round(innerHeight * 0.8))
-            window.scrollTo({top, behavior:"instant"})
-            return JSON.stringify({ok:true, action, scroll:scroll()})
+            const {direction, pixels, x, y, selector} = request
+            const absolute = x !== undefined || y !== undefined
+            const step = ["left","right","up","down"].includes(direction)
+            if ((absolute ? direction !== undefined : !step && !["top","bottom","start","end"].includes(direction))
+                    || (pixels !== undefined && (!step || pixels <= 0))
+                    || [pixels,x,y].some(n => n !== undefined && Math.abs(n) > 1e7))
+                return fail("Choose a scroll direction or absolute x and/or y.")
+            let el = root
+            if (selector) {
+                try { el = document.querySelector(selector) } catch { return fail("Invalid scroll selector.") }
+                if (!el) return fail("Scroll panel not found.")
+            }
+            const horizontal = ["left","right","start","end"].includes(direction) || x !== undefined
+            const before = scroll(el)
+            const amount = pixels ?? Math.max(1, Math.round((horizontal ? before.viewportWidth : before.viewportHeight) * 0.8))
+            const left = x ?? (direction === "start" ? 0 : direction === "end" ? before.maxX :
+                before.x + (direction === "right" ? amount : direction === "left" ? -amount : 0))
+            const top = y ?? (direction === "top" ? 0 : direction === "bottom" ? before.maxY :
+                before.y + (direction === "down" ? amount : direction === "up" ? -amount : 0))
+            const rect = el === root ? {left:0,top:0,right:innerWidth,bottom:innerHeight} : el.getBoundingClientRect()
+            const l = Math.max(0,rect.left), t = Math.max(0,rect.top)
+            const w = Math.min(innerWidth,rect.right) - l, h = Math.min(innerHeight,rect.bottom) - t
+            if (!(w > 0 && h > 0)) return fail("Scroll panel outside the viewport. Scroll the page first.")
+            const point = pointAt(l+w*(horizontal ? (left < before.x ? 0.25 : 0.75) : 0.92),
+                                  t+h*(horizontal ? 0.92 : (top < before.y ? 0.25 : 0.75)))
+            if (!matchesPoint(point)) return stale()
+            // Pin the panel during pointer movement without requiring a prior model snapshot.
+            const origin = Symbol.for("umeko.browser.scroll")
+            if (request.locateOnly) {
+                document[origin] = {el, route:location.href}
+                return located(point)
+            }
+            if (request.expectedPoint && (document[origin]?.el !== el || document[origin]?.route !== location.href))
+                return stale()
+            delete document[origin]
+            const target = el === root ? window : el
+            target.scrollTo({left, top, behavior:"instant"})
+            const after = scroll(el)
+            return JSON.stringify({ok:true,action,scroll:after,moved:after.x !== before.x || after.y !== before.y})
         }
 
         const clip = (s, limit) => s.slice(0,limit).replace(/[\\ud800-\\udbff]$/, "")
@@ -429,7 +464,11 @@ var captureScript = `(p => {
             const r = document.querySelector(p.selector).getBoundingClientRect()
             area = {x:Math.max(0,r.x+scrollX),y:Math.max(0,r.y+scrollY),width:r.width,height:r.height}
         }
-        if (area.x + area.width > w+1 || area.y + area.height > h+1 || area.width<=0 || area.height<=0) return ""
+        // The native viewport includes non-overlay scrollbars. At the last
+        // scroll position it can extend past the document by that gutter.
+        const clipped = p.selector || p.region || p.fullPage
+        if (area.width<=0 || area.height<=0 ||
+                (clipped && (area.x + area.width > w+1 || area.y + area.height > h+1))) return ""
         if (p.next) window.scrollTo({left:p.next.left,top:p.next.top,behavior:"instant"})
         return JSON.stringify({...area,vw,vh,scrollX,scrollY,ok:true})
     } catch(e) { return "" }

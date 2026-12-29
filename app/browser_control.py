@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 
 _WRITES = {'click', 'fill', 'press', 'select'}
-_ACTIONS = _WRITES | {'tabs', 'open', 'switch', 'back', 'forward', 'reload', 'snapshot', 'scroll', 'diagnostics', 'screenshot', 'text'}
+_ACTIONS = _WRITES | {'tabs', 'open', 'switch', 'back', 'forward', 'reload', 'snapshot', 'scroll', 'resize', 'diagnostics', 'screenshot', 'text'}
 
 
 def _error(message):
@@ -41,8 +41,11 @@ def _validate_snapshot(result):
                 return False
             if any(type(option.get(k, False)) is not bool for k in ('disabled', 'selected')):
                 return False
-    scroll = result.get('scroll')
-    return (isinstance(scroll, dict) and scroll.keys() <= {'x', 'y', 'width', 'height', 'viewportWidth', 'viewportHeight'}
+    return _valid_scroll(result.get('scroll'))
+
+
+def _valid_scroll(scroll):
+    return (isinstance(scroll, dict) and scroll.keys() <= {'x', 'y', 'width', 'height', 'viewportWidth', 'viewportHeight', 'maxX', 'maxY'}
             and all(type(v) in (int, float) and abs(v) < 1e12 for v in scroll.values()))
 
 
@@ -266,6 +269,8 @@ class BrowserControl(QObject):
             if result['ok'] and self._params.get('action') == 'screenshot':
                 raise ValueError()  # Only native capture can supply a saved path.
             if result['ok'] and self._params.get('action') == 'snapshot' and not _validate_snapshot(result):
+                raise ValueError()
+            if result['ok'] and self._params.get('action') in ('scroll', 'resize') and not _valid_scroll(result.get('scroll')):
                 raise ValueError()
             if result['ok'] and self._params.get('action') == 'diagnostics' and not _validate_diagnostics(result, self._params):
                 raise ValueError()

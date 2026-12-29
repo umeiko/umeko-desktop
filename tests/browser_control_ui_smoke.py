@@ -15,7 +15,7 @@ if sys.platform not in ("darwin", "win32"):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage, QRegion
 from PySide6.QtTest import QTest
 from main import create_application
 
@@ -46,6 +46,12 @@ class Fixture(BaseHTTPRequestHandler):
             <select aria-label="Color"><option>Blue</option><option>Red</option></select>
             <button style="position:fixed;bottom:10px;left:45%">Footer</button>
             <div style="height:1500px"></div><p style="margin:0;height:64px;background:#2060ca">End</p>""".encode()
+        if self.path == "/wide":
+            data = b"""<!doctype html><title>Wide</title>
+                <body style="width:1101px;height:1147px;margin:0">
+                <button style="position:absolute;left:1010px;top:90px">Far right</button>
+                <div id="panel" style="width:150px;height:70px;overflow:auto">
+                <div style="width:780px;height:450px">Panel</div></div>"""
         if self.path == "/shell":
             data = b"""<!doctype html><body><script>
                 history.replaceState({}, '', '/route?step=1');
@@ -161,7 +167,11 @@ def smoke(base_url):
 
         # Check real page pixels, cropping, scale, and the last tile of a long page.
         red = (220, 64, 48)
+        # Navigation can finish before the native child paints its first frame.
         viewport = capture()
+        if viewport.pixelColor(8, 6).getRgb()[:3] == (255, 255, 255):
+            QTest.qWait(250)
+            viewport = capture()
         check_color(viewport, 8, 6, red)
         swatch = capture(selector="#swatch")
         scale = swatch.width() / 80
@@ -173,7 +183,8 @@ def smoke(base_url):
         page = capture(fullPage=True)
         assert page.height() > viewport.height()
         check_color(page, 8, 6, red)
-        check_color(page, page.width() // 2, page.height() - round(32 * scale), (32, 96, 202))
+        # The fixed Footer button overlaps the middle of the bottom swatch.
+        check_color(page, page.width() // 4, page.height() - round(32 * scale), (32, 96, 202))
         assert run("snapshot", tabId=tab)["scroll"]["y"] == 0
         assert not run("screenshot", False, tabId=tab, selector="#missing")["ok"]
         print("PASS viewport, selector, region, full page and scroll restoration", flush=True)
@@ -189,10 +200,14 @@ def smoke(base_url):
         # With a native view already loaded, both actions must remain reachable.
         backend._handle_pi_event(record, {"type":"ui_request", "method":"confirm", "id":"test-approval",
                                         "title":"Allow this session to use the embedded browser?", "desktopOnly":True})
-        QTest.qWait(180)
         allow = find("allowToolButton")
-        assert allow.isVisible() and find("denyToolButton").isVisible()
+        deadline = monotonic() + 3
+        while not (allow.isVisible() and find("denyToolButton").isVisible()):
+            assert monotonic() < deadline, (backend.pendingApproval, find("toolApproval").property("visible"), allow.window())
+            QTest.qWait(20)
         assert allow.window() != window or app.platformName() in ("offscreen", "minimal")
+        if sys.platform == "win32":
+            assert find("webSurfaceLoader").property("item").property("obscured"), "missing approval dimmer"
         click("allowToolButton", popup=True)
         assert approved == [True] and not backend.pendingApproval
         start = pointer.property("position")
@@ -321,6 +336,58 @@ def smoke(base_url):
         QTest.qWait(650)
         turn = "third"
         assert backend.saveDesktopSettings('{"browserUseReadOnly":false}')
+        wide = run("open", url=url + "wide")["tabId"]
+        initial = run("snapshot", tabId=wide)
+        assert not any(e["name"] == "Far right" for e in initial["elements"])
+        original = find("webPane").width()
+        run("text", tabId=wide)
+        panel = run("scroll", tabId=wide, selector="#panel", x=185, y=45)
+        assert panel["moved"] and abs(panel["scroll"]["x"] - 185) < 1 and abs(panel["scroll"]["y"] - 45) < 1, panel
+        run("scroll", False, tabId=wide, selector="#missing", direction="right")
+        resized = run("resize", tabId=wide, width="max")
+        assert resized["width"] == resized["maxWidth"] and resized["width"] > original, resized
+        assert resized["scroll"]["viewportWidth"] > initial["scroll"]["viewportWidth"], resized
+        step = run("scroll", tabId=wide, direction="right", pixels=90)
+        assert step["scroll"]["viewportWidth"] == resized["scroll"]["viewportWidth"], (step, resized)
+        assert abs(step["scroll"]["x"] - 90) < 1 and step["scroll"]["y"] == 0, step
+        end = run("scroll", tabId=wide, direction="end")
+        assert abs(end["scroll"]["x"] - end["scroll"]["maxX"]) < 1, end
+        assert not run("scroll", tabId=wide, direction="right")["moved"]
+        assert run("screenshot", tabId=wide)["width"] > 0
+        if sys.platform == "win32":
+            # The full dimmer and a smaller toast must share one still. Close
+            # the dialog first: the native child must not cover the toast.
+            view = find("webSurfaceLoader").property("item")
+            native = view.property("window")
+            epoch = view.property("documentEpoch")
+            dialog = find("requestDetailsDialog")
+            dialog.open()
+            QTest.qWait(250)
+            assert view.property("obscured") and not native.mask().isEmpty()
+            assert native.mask().intersected(QRegion(0, 0, native.width(), native.height())).isEmpty()
+            assert not find("browserPointer").isVisible() and not find("browserControlStrip").isVisible()
+            still = view.findChild(QObject, "webOverlayStill")
+            assert still is not None
+            window.setProperty("notification", "Test a notification overlapping the browser")
+            dialog.close()
+            QTest.qWait(250)
+            assert view.findChild(QObject, "webOverlayStill") == still
+            assert native.mask().rectCount() > 1
+            window.setProperty("notification", "")
+            QTest.qWait(200)
+            assert not view.property("obscured") and native.mask().isEmpty()
+            assert view.findChild(QObject, "webOverlayStill") is None
+            assert find("browserPointer").isVisible() and view.property("documentEpoch") == epoch
+            print("PASS native web overlay, nested notification and layer restoration", flush=True)
+        far = run("snapshot", tabId=wide)
+        assert abs(far["scroll"]["x"] - end["scroll"]["x"]) < 1, far["scroll"]
+        ref = next(e["ref"] for e in far["elements"] if e["name"] == "Far right")
+        assert run("resize", tabId=wide, width=1)["width"] == resized["minWidth"]
+        run("click", False, tabId=wide, ref=ref, url=far["url"])
+        assert run("resize", tabId=wide, width=488)["width"] == 488
+        assert abs(run("resize", tabId=wide, width="reset")["width"] - original) <= 1
+        run("scroll", False, tabId=tab, direction="left")
+        print("PASS horizontal and panel scroll, sidebar resize and stale refs", flush=True)
         shell = run("open", url=url + "shell")
         ready = run("snapshot", tabId=shell["tabId"])
         button = next(row for row in ready["elements"] if row["name"] == "Continue")

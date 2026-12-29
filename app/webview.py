@@ -5,8 +5,9 @@ import os
 import sys
 from pathlib import Path
 from subprocess import SubprocessError
-from PySide6.QtCore import QCoreApplication, QEvent, QLibraryInfo, QObject, qVersion
-from PySide6.QtGui import QBackingStore, QPainter, QRegion
+from PySide6.QtCore import QCoreApplication, QEvent, QLibraryInfo, QObject, QRectF, Slot, qVersion
+from PySide6.QtGui import QBackingStore, QImage, QPainter, QRegion
+from PySide6.QtQuick import QQuickPaintedItem
 
 _configuration = {"available": False}
 _libraries = []
@@ -18,20 +19,76 @@ def managed_webengine_loaded():
     return _managed_loaded
 
 
+class _WebStill(QQuickPaintedItem):
+    """In-memory pixels under Qt popups, never a disk screenshot."""
+
+    def __init__(self, view, image):
+        super().__init__(view)
+        self.setObjectName("webOverlayStill")
+        self.image = image
+        self.setSize(view.size())
+
+    def paint(self, painter):
+        painter.drawImage(self.boundingRect(), self.image)
+
+
 class WebBackdrop(QObject):
     """Give Qt WebView's bare Windows host a background before WebView2 draws."""
 
     def __init__(self, window, view):
         super().__init__(view)
         self._painted = False
+        self._host = window
+        self._still = None
+        self._cutouts = []
         window.installEventFilter(self)
         # Qt may attach a host that has already been shown. A WebView2
         # child covering it can also suppress the first native Expose.
         if window.isVisible():
             self._paint(window)
 
+    @Slot("QVariantList")
+    def cover(self, rects):
+        if rects == self._cutouts:
+            return
+        self._cutouts = rects
+        self._update_mask()
+
+    def _update_mask(self):
+        host = self._host
+        view = self.parent()
+        bounds = host.geometry()
+        bounds.moveTo(0, 0)
+        region = QRegion(bounds)
+        for rect in self._cutouts:
+            if isinstance(rect, QRectF):
+                region = region.subtracted(QRegion(rect.toAlignedRect()))
+        if region == QRegion(bounds) or not host.isVisible():
+            if self._still is not None:
+                host.setMask(QRegion())
+                self._still.setVisible(False)
+                self._still.deleteLater()
+                self._still = None
+            return
+        if self._still is None:
+            from .browser_capture import _webview2_pixels
+            try:
+                image = _webview2_pixels(host)
+            except (OSError, ValueError):
+                image = QImage(1, 1, QImage.Format_RGB32)
+                image.fill(view.property("backdrop"))
+            self._still = _WebStill(view, image)
+        self._still.setSize(view.size())
+        # An empty QRegion removes the mask. A cutout covering the entire
+        # surface must leave a nonempty region outside its client rectangle.
+        mask = region if not region.isEmpty() else QRegion(-2, -2, 1, 1)
+        if host.mask() != mask:
+            host.setMask(mask)
+
     def eventFilter(self, window, event):
         kind = event.type()
+        if self._cutouts and kind in (QEvent.Show, QEvent.Resize):
+            self._update_mask()
         if kind == QEvent.Hide:
             self._painted = False
         elif kind == QEvent.Expose and window.isExposed():

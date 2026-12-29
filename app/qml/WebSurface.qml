@@ -10,7 +10,14 @@ WebView {
     property bool surfaceReady: false
     Component.onCompleted: surfaceReady = true
     readonly property var backdropHost: surfaceReady && Qt.platform.os === "windows" ? view.window : null
-    onBackdropHostChanged: if (backdropHost) backend.installWebBackdrop(backdropHost, view)
+    readonly property var occlusions: surfaceReady && Window.window?.webOcclusions
+                                       ? Window.window.webOcclusions(view) : []
+    readonly property bool obscured: occlusions.length > 0
+    readonly property var backdropLayer: backdropHost ? backend.installWebBackdrop(backdropHost, view) : null
+    onBackdropLayerChanged: if (backdropLayer) backdropLayer.cover(occlusions)
+    onOcclusionsChanged: if (backdropLayer) backdropLayer.cover(occlusions)
+    // WKWebView also stacks above the scene, but has no Windows mask.
+    visible: Qt.platform.os !== "osx" || !obscured
     property string errorMessage: ""
     property bool followLinksInPlace: false
     property bool openLinksInTabs: false
