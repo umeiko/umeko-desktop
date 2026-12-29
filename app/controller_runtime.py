@@ -531,7 +531,13 @@ class PiControllerMixin:
             if not new_id or (fork_source_id and new_id == fork_source_id) or other_live is not None:
                 return
         old_id = record.id
-        old_owned_by_other = bool(
+        # An in-process switch away from a saved file must leave its row and
+        # metadata in place. Only a draft (or the same file) is promoted.
+        switched = bool(old_id and old_id != new_id and record.file
+                        and os.path.normcase(record.file) != os.path.normcase(info.get("file") or ""))
+        if switched:
+            record.file = ""
+        old_owned_by_other = switched or bool(
             old_id and (
                 (fork_source_id and old_id == fork_source_id)
                 or any(r is not record and r.id == old_id for r in live_records)
@@ -547,12 +553,25 @@ class PiControllerMixin:
         metadata = self.store.data["sessionMeta"].setdefault(record.id, {})
         if old_metadata:
             metadata.update(old_metadata)
+        if switched:
+            record.database_enabled = metadata.get("databaseEnabled")
+            record.data_qa_id = metadata.get("dataQaId", "")
+            record.workbench = self._workbenches.restore(metadata)
+        restore_settings = old_id != new_id and any(
+            key in metadata for key in ("reasoningEffort", "extensionModes", "skillModes", "blockedTools", "piCapabilities")
+        )
         save_scope(record, metadata)
-        metadata["reasoningEffort"] = record.reasoning_effort
-        metadata["extensionModes"] = record.extension_modes
-        metadata["skillModes"] = record.skill_modes
-        metadata["blockedTools"] = record.blocked_tools
-        metadata["piCapabilities"] = record.pi_capabilities
+        if restore_settings:
+            effort = record.reasoning_effort
+            self._apply_session_settings(record, metadata)
+            if record is self._view and effort != record.reasoning_effort:
+                self.reasoningChanged.emit()
+        else:
+            metadata["reasoningEffort"] = record.reasoning_effort
+            metadata["extensionModes"] = record.extension_modes
+            metadata["skillModes"] = record.skill_modes
+            metadata["blockedTools"] = record.blocked_tools
+            metadata["piCapabilities"] = record.pi_capabilities
         if record.database_enabled is not None:
             metadata["databaseEnabled"] = bool(record.database_enabled)
         if getattr(record, "data_qa_id", ""):
@@ -2496,7 +2515,7 @@ class PiControllerMixin:
             if visible:
                 self.contextUsageChanged.emit()
             projects_before = len(self.store.data["projects"])
-            if not record.global_agent and not record.cowork: self._merge_native_sessions(event["sessions"])
+            if not record.global_agent and not record.cowork: self._merge_native_sessions(event.get("sessions", []))
             # A stale list captured by another process must not overwrite a live view.
             for live in self._pool.records.values():
                 if live.id and (live.file or live.messages):

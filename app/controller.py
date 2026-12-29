@@ -2629,6 +2629,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record.history = [] if target_file else copy.deepcopy(session.get("history", []))
         record.model = session.get("model") or record.model
         record.provider = session.get("provider") or record.provider
+        self._apply_session_settings(record, meta)
         record.fork_source_id = session_id
         self._activate(record)
         target = {"targetFile": target_file}
@@ -5041,6 +5042,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._active_open_trace = trace
         self._activate(record)
 
+    @staticmethod
+    def _apply_session_settings(record, metadata, *, fresh=True):
+        record.extension_modes = clean_extension_modes(metadata.get("extensionModes"))
+        record.skill_modes = clean_skill_modes(metadata.get("skillModes"))
+        record.blocked_tools = clean_blocked_tools(metadata.get("blockedTools"))
+        record.pi_capabilities = copy.deepcopy(metadata.get("piCapabilities") or {})
+        if fresh:
+            record.reasoning_effort = metadata.get("reasoningEffort", record.reasoning_effort)
+
     def _apply_saved_session_meta(self, record, session, *, fresh=True):
         session_id = session["id"]
         metadata = self.store.data["sessionMeta"].get(session_id, {})
@@ -5053,16 +5063,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         )
         record.history_only = is_history_only(session)
         record.id, record.file, record.title = session_id, session.get("file", ""), session["title"]
-        record.extension_modes = clean_extension_modes(metadata.get("extensionModes"))
-        record.skill_modes = clean_skill_modes(metadata.get("skillModes"))
-        record.blocked_tools = clean_blocked_tools(metadata.get("blockedTools"))
-        record.pi_capabilities = metadata.get("piCapabilities") or {}
+        self._apply_session_settings(record, metadata, fresh=fresh)
         if type(metadata.get("databaseEnabled")) is bool:
             record.database_enabled = metadata["databaseEnabled"]
         if isinstance(metadata.get("dataQaId"), str):
             record.data_qa_id = metadata["dataQaId"]
-        if fresh:
-            record.reasoning_effort = metadata.get("reasoningEffort", record.reasoning_effort)
         record.history = copy.deepcopy(session.get("history", []))
         record.model = session.get("model") or record.model
         record.provider = session.get("provider") or record.provider
@@ -5159,20 +5164,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             paused=lambda: self._session_preview.foreground_busy or self._session_preview.reading or self._session_preview.wheel_scrolling)
 
     def loadNativeIndex(self):
-        directory = self.store.directory / "pi/sessions"
-        if not directory.is_dir():
-            return
-        def load():
-            self._wait_for_startup_kernel_verification()
-            if self._closing:
-                return []
-            from .windows_job import run_managed
-            result = run_managed([node_executable(), str(self._release / "bridge.mjs"), "--list-sessions", str(directory)],
-                capture_output=True, text=True, encoding="utf-8", timeout=25, creationflags=CREATE_NO_WINDOW)
-            if result.returncode:
-                raise RuntimeError("原生会话索引暂时无法读取")
-            return json.loads(result.stdout)["sessions"]
-        self._job("index", load)
+        self._session_files.load_native_index()
 
     @Slot(str, result=bool)
     def send(self, text):
@@ -5483,13 +5475,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 self.toast.emit(str(result["value"]))
             self.chatChanged.emit()
         elif name == "index":
-            if result["ok"]:
-                native = [row for row in result["value"] if row["id"] not in self._session_files.deleted and row["id"] not in self._session_files.pending]
-                self._merge_native_sessions(native)
-                self.store.save()
-                self._save_session()
+            projects_before = len(self.store.data["projects"])
+            if self._session_files.complete_native_index(result):
                 self.chatChanged.emit()
+            if len(self.store.data["projects"]) != projects_before:
+                self.changed.emit()
             self._schedule_transcript_warmup()
+            return
         elif name == "check":
             self._kernel_busy = False
             if result["ok"]:
