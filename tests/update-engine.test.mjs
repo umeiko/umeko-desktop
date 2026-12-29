@@ -1286,14 +1286,31 @@ test('Windows startup cleanup killed while it retries a busy file does not block
   const holder=await busyFile(t,file,60000);
   const contextFile=path.join(path.dirname(context.updatesDir),'cleanup-context.json');
   await fs.writeFile(contextFile,JSON.stringify(context));
-  const worker=spawn(process.execPath,[fileURLToPath(new URL('../runtime/update-engine.mjs',import.meta.url)),'cleanup-startup',contextFile],{windowsHide:true});
-  const deadline=Date.now()+10000;
-  while(!(await fs.readdir(lock).catch(()=>[])).some(name=>name.startsWith('owner.')) && Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,20));
-  await new Promise(resolve=>setTimeout(resolve,500));
-  // The application quits while the worker waits for the busy file.
-  const exited=once(worker,'exit');worker.kill();await exited;
+  // Observe real failed unlinks without changing the result or the retry delay.
+  // One attempt can unlink twice (chmod fallback), so the third failure proves
+  // that the worker actually entered the retry loop with the DLL still held.
+  const observer=`import fs from 'node:fs/promises';
+    const unlink=fs.unlink;
+    let failures=0;
+    fs.unlink=async target=>{
+      try {return await unlink(target);}
+      catch(error) {
+        if(target===process.env.BUSY_DLL && ['EBUSY','EPERM','EACCES'].includes(error.code)
+            && ++failures===3)process.send('retrying');
+        throw error;
+      }
+    };`;
+  const worker=spawn(process.execPath,['--import','data:text/javascript,'+encodeURIComponent(observer),
+    fileURLToPath(new URL('../runtime/update-engine.mjs',import.meta.url)),'cleanup-startup',contextFile],
+    {windowsHide:true,env:{...process.env,BUSY_DLL:file},stdio:['ignore','pipe','pipe','ipc']});
+  t.after(()=>{if(worker.exitCode===null && worker.signalCode===null)worker.kill();});
+  const closed=once(worker,'close');
+  const [phase]=await Promise.race([once(worker,'message',{signal:AbortSignal.timeout(10000)}),closed]);
+  assert.equal(phase,'retrying');
+  assert.ok((await fs.readdir(lock)).some(name=>name.startsWith('owner.')));
+  worker.kill();await closed;
   assert.ok(await present(lock));
-  const released=once(holder,'exit');holder.kill();await released;
+  const released=once(holder,'close');holder.kill();await released;
   const lines=await startupCleanup(context);
   assert.ok(lines.some(line=>line.kind==='reclaimed'),JSON.stringify(lines));
   for(const item of [backup,job.cache,lock])assert.equal(await present(item),false,item);
