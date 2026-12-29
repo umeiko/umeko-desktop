@@ -38,6 +38,9 @@ class PetAssistantTests(unittest.TestCase):
         self.helper = self.pet.assistant
         self.now = 1000.
         self.helper.clock = lambda:self.now
+        # Keep interaction recency on the fake clock even on freshly booted runners.
+        self.helper._idle_seconds = lambda: None
+        self.helper.mark_user_activity()
         self.speech = []; self.pet.assistantSpeech.connect(self.speech.append)
 
     def bind(self):
@@ -252,20 +255,21 @@ class PetAssistantTests(unittest.TestCase):
             mark.assert_called_once_with('daily_first_greeting', '2026-12-24')
 
     def test_missing_hook_receipt_expires_and_retirement_discards_callbacks(self):
-        from datetime import datetime
+        from datetime import datetime, timedelta
         record = self.bind()
         hook = {'id':'daily_first_greeting', 'name':'Morning', 'prompt':'hello'}
         with patch.object(self.helper.time_hooks, 'mark_triggered') as mark, patch('app.global_agents.time') as clock:
             clock.monotonic.return_value = 10
             self.host._command_pi.return_value = True
-            self.assertTrue(self.helper._deliver_time_hook(hook))
+            start = datetime(2026, 12, 24, 7)
+            self.assertTrue(self.helper._deliver_time_hook(hook, now=start))
             old = self.host._command_pi.call_args.kwargs['notification']['id']
             lunch = self.helper.time_hooks.due_hook(datetime(2026, 12, 24, 11, 55),
                                                     exclude=self.bus.pending_time_hooks())
             self.assertEqual(lunch['id'], 'lunch_reminder')
             clock.monotonic.return_value = 71
             self.assertFalse(self.bus.pending_time_hooks())
-            self.assertTrue(self.helper._deliver_time_hook(hook))
+            self.assertTrue(self.helper._deliver_time_hook(hook, now=start + timedelta(seconds=61)))
             new = self.host._command_pi.call_args.kwargs['notification']['id']
             self.assertNotEqual(old, new)
             self.bus.observe(record, {'type':'widget_delivery', 'id':old, 'status':'delivered'})
