@@ -1384,22 +1384,9 @@ ApplicationWindow {
                 objectName: currentMode ? "projectList" : ""
                 // A full track would crowd the folder controls, so overlay a
                 // slim bar on the list's outer edge and only while it overflows.
-                ScrollBar.vertical: ScrollBar {
-                    id: sessionScrollBar
+                ScrollBar.vertical: SidebarScrollBar {
                     objectName: sessionList.currentMode ? "sidebarScrollBar" : ""
-                    width: 7; padding: 1
-                    policy: ScrollBar.AsNeeded
-                    visible: size < 1
-                    opacity: sidebarHover.hovered || pressed ? 1 : 0
-                    Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                    hoverEnabled: true
-                    contentItem: Rectangle {
-                        implicitWidth: 5
-                        radius: width / 2
-                        color: Theme.muted
-                        opacity: sessionScrollBar.pressed ? 0.85 : sessionScrollBar.hovered || sessionScrollBar.active ? 0.62 : 0.4
-                    }
-                    background: null
+                    reveal: sidebarHover.hovered
                 }
                 acceptedButtons: Qt.NoButton
                 spacing: 2; clip: true
@@ -2145,15 +2132,9 @@ ApplicationWindow {
                 id: sidebarDivider; objectName: "sidebarFooterDivider"
                 anchors.top: sessionList.bottom; anchors.left: parent.left
                 width: parent.width - 1; height: 1; color: Theme.line
-                Rectangle {
+                SidebarScrollShadow {
                     objectName: "sidebarMoreBelow"
-                    readonly property var list: backend.cowork.active ? coworkSessions.item : sessionList
-                    visible: !!list && !list.atYEnd && list.contentHeight > list.height
-                    anchors.bottom: parent.top; width: parent.width; height: 9
-                    gradient: Gradient {
-                        GradientStop { position: 0; color: Qt.alpha(Theme.ink, 0) }
-                        GradientStop { position: 1; color: Qt.alpha(Theme.ink, 0.08) }
-                    }
+                    list: backend.cowork.active ? coworkSessions.item : sessionList
                 }
             }
             Item {

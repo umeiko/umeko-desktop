@@ -64,6 +64,7 @@ class SessionState:
     history_only: bool = False
     cowork: str = ""
     workbench: dict = field(default_factory=dict)
+    workbench_starter: str = ''
     # Only assigned by the private builder session opener. Never imported from session metadata.
     cowork_builder: str = ""
     external_pi: bool = False

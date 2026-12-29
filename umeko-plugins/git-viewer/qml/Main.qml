@@ -110,7 +110,7 @@ Rectangle {
                         id: message; objectName: "gitCommitMessage"
                         Layout.fillWidth: true; Layout.preferredHeight: Math.max(26 * root.s, Math.min(80 * root.s, contentHeight + 8 * root.s))
                         placeholderText: Umeko.I18n.t("消息（Ctrl+Enter 提交）"); placeholderTextColor: root.c.muted
-                        color: root.c.ink; selectionColor: root.c.accentBg; selectByMouse: true; wrapMode: TextEdit.Wrap
+                        color: root.c.ink; selectByMouse: true; wrapMode: TextEdit.Wrap
                         font.family: "Segoe UI"; font.pixelSize: 13 * root.s
                         leftPadding: 7 * root.s; rightPadding: 7 * root.s; topPadding: 4 * root.s; bottomPadding: 4 * root.s
                         onTextChanged: if (text.length > 4000) text = text.slice(0, 4000)

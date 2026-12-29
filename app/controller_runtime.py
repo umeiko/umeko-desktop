@@ -558,6 +558,7 @@ class PiControllerMixin:
             record.database_enabled = metadata.get("databaseEnabled")
             record.data_qa_id = metadata.get("dataQaId", "")
             record.workbench = self._workbenches.restore(metadata)
+            record.workbench_starter = metadata.get('workbenchStarter', '')
         restore_settings = old_id != new_id and any(
             key in metadata for key in ("reasoningEffort", "extensionModes", "skillModes", "blockedTools", "piCapabilities")
         )
@@ -1020,6 +1021,8 @@ class PiControllerMixin:
                     if 'ocr_image' in payload['cowork']['allowedTools'] and self._cowork.allows_ocr_assets(record, selector)]
         elif not (record.global_agent or record.terminal_owned or plugin_policy or agent.get('safeMode')):
             payload['webToolScope'] = self._cowork.webNetwork.coding_scope
+            if getattr(record, 'workbench_starter', '') == 'office':
+                payload['officeWorkbench'] = True
         if record.initial_title and not record.file:
             payload['initialSessionTitle'] = record.initial_title
         if record.terminal_owned:
@@ -1577,7 +1580,7 @@ class PiControllerMixin:
         prev_optimistic = record.optimistic_user
         if not record.id:
             record.id = "pending-" + record.key
-            if getattr(record, 'workbench', None):
+            if getattr(record, 'workbench', None) or getattr(record, 'workbench_starter', ''):
                 save_scope(record, self.store.data['sessionMeta'].setdefault(record.id, {}))
         if record.database_enabled is not None:
             self.store.data["sessionMeta"].setdefault(record.id, {})["databaseEnabled"] = bool(record.database_enabled)

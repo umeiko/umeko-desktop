@@ -96,8 +96,6 @@ Rectangle {
                 placeholderText: root.t("在上方选择段落，查看或编辑内容。", "Choose a segment above to read or edit it.")
                 placeholderTextColor: root.sdk.colors.muted
                 color: root.active ? root.sdk.colors.ink : root.sdk.colors.muted
-                selectionColor: root.sdk.colors.accentBg
-                selectedTextColor: root.sdk.colors.ink
                 font.family: Umeko.Theme.fontFamily
                 font.pixelSize: Umeko.Theme.font(11)
                 padding: 8 * root.sdk.scale
