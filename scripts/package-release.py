@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -59,6 +60,16 @@ def verify_macos_update(archive, bundle, build, checksum):
             raise RuntimeError('Mac updater installed a different build')
 
 
+def windows_archives(base):
+    # Both packagers only read the verified bundle. Wait for both outputs
+    # (including MSI extraction and verification) before recording success.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        portable = pool.submit(shutil.make_archive, str(base), "zip",
+                               root_dir=ROOT / "dist", base_dir="Umeko")
+        installer = create_msi(ROOT / "dist/Umeko", Path(str(base) + ".msi"), VERSION)
+        return Path(portable.result()), installer
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", required=True, choices=("windows-x64", "linux-x64", "macos-x64", "macos-arm64"))
@@ -87,8 +98,7 @@ def main():
             for name in (component["name"], component["name"] + ".sha256"):
                 shutil.copy2(ROOT / "build/sandbox-git-component" / name, output / name)
             report["gitBash"] = component
-        archive = Path(shutil.make_archive(str(base), "zip", root_dir=ROOT / "dist", base_dir="Umeko"))
-        report["windowsInstaller"] = create_msi(ROOT / "dist/Umeko", archive.with_suffix(".msi"), VERSION)
+        archive, report["windowsInstaller"] = windows_archives(base)
     else:
         archive = Path(str(base) + ".tar.gz")
         with tarfile.open(archive, "w:gz") as stream: stream.add(ROOT / "dist/Umeko", arcname="Umeko")

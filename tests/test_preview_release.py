@@ -30,6 +30,11 @@ class PreviewReleaseTests(unittest.TestCase):
         report = dict(platform=platform, archive=archive.name, sha256=checksum,
                       gui='passed', pi='passed', terminal='passed', https='passed',
                       build=dict(commit=COMMIT, version='0.6.9', dirty=False))
+        if platform == 'windows-x64':
+            msi = archive.with_suffix('.msi')
+            msi.write_bytes(b'fixture installer')
+            msi.with_suffix('.msi.sha256').write_text(f'{digest(msi)}  {msi.name}\n')
+            report['windowsInstaller'] = dict(name=msi.name, sha256=digest(msi), bytes=msi.stat().st_size)
         if platform.startswith('macos-'):
             disk = archive.with_suffix('.dmg')
             disk.write_bytes(b'fixture disk image')
@@ -49,16 +54,19 @@ class PreviewReleaseTests(unittest.TestCase):
     def test_windows_only_release_does_not_require_other_platforms(self):
         self.fixture()
         self.assertEqual(collect_assets(self.incoming, self.output, ['windows-x64'], COMMIT), '0.6.9')
-        self.assertEqual(len(list(self.output.iterdir())), 4)
-        self.assertEqual(len((self.output / 'SHA256SUMS.txt').read_text().splitlines()), 3)
+        self.assertEqual(len(list(self.output.iterdir())), 6)
+        self.assertEqual(len((self.output / 'SHA256SUMS.txt').read_text().splitlines()), 5)
+
+    def test_windows_preview_rejects_missing_msi_metadata_even_if_file_exists(self):
+        metadata, report = self.fixture()
+        del report['windowsInstaller']
+        metadata.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, 'Windows MSI metadata'):
+            collect_assets(self.incoming, self.output, ['windows-x64'], COMMIT)
 
     def test_windows_preview_keeps_zip_and_adds_matching_msi(self):
         metadata, report = self.fixture()
         msi = metadata.with_name(report['archive']).with_suffix('.msi')
-        msi.write_bytes(b'fixture installer')
-        msi.with_suffix('.msi.sha256').write_text(f'{digest(msi)}  {msi.name}\n')
-        report['windowsInstaller'] = dict(name=msi.name, sha256=digest(msi), bytes=msi.stat().st_size)
-        metadata.write_text(json.dumps(report))
         collect_assets(self.incoming, self.output, ['windows-x64'], COMMIT)
         self.assertTrue((self.output / report['archive']).is_file())
         self.assertTrue((self.output / (msi.name + '.sha256')).is_file())
@@ -164,7 +172,7 @@ class PreviewReleaseTests(unittest.TestCase):
                 uploaded.append(dict(name=path.name, state='uploaded', size=path.stat().st_size,
                                      digest='sha256:' + digest(path)))
             if args[:2] == ('release', 'edit'):
-                self.assertEqual(len(uploaded), 4)
+                self.assertEqual(len(uploaded), 6)
                 self.assertTrue(any(c[0] == 'api' and c[1].endswith('/releases/42') for c in calls))
                 state['draft'] = False
             if args[:2] == ('release', 'view'):
