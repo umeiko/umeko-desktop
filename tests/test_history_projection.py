@@ -56,6 +56,62 @@ class ProjectionTests(unittest.TestCase):
                 fresh = index.TranscriptRepository(self.root / str(step)).open(self.path)
                 self.assertEqual(actual, self.rows(fresh))
 
+    def test_rewritten_first_message_with_unchanged_tail_is_not_an_append(self):
+        self.append([message(str(i), 'user', f'{i:05}', str(i - 1) if i else None)
+                     for i in range(1000)])
+        old = self.repo.open(self.path)
+        with self.path.open('r+b') as stream:
+            start = stream.read().index(b'00000')
+            self.assertGreater(old.size - start - 5, 4096)
+            stream.seek(start)
+            stream.write(b'WRONG')
+        self.append([message('next', 'user', 'new', '999')])
+        with self.assertRaises(index.StaleIndex):
+            old.copy_text(0)
+        current = self.repo.open(self.path)
+        self.assertEqual((old.revision, current.revision), (1, 2))
+        with self.assertRaises(index.StaleIndex):
+            old.copy_text(0)
+        with self.assertRaises(index.StaleIndex):
+            old.page(0)
+        self.assertEqual(current.page(0)[0]['text'], 'WRONG')
+
+    def test_retry_after_branch_replacement_reads_current_revision(self):
+        from app.chat_model import ChatModel
+        app = QCoreApplication.instance() or QCoreApplication([])
+        model = ChatModel()
+        self.addCleanup(model.close)
+        self.append([message(str(i), 'user', str(i), str(i - 1) if i else None)
+                     for i in range(1000)])
+        original = self.repo.open(self.path)
+        self.append([message('branch', 'user', 'replacement', '499')])
+        current = self.repo.open(self.path)
+        self.assertEqual((original.revision, current.revision), (1, 2))
+
+        def wait_for_page():
+            loop = QEventLoop()
+            timer = QTimer()
+            timer.setSingleShot(True)
+            timer.timeout.connect(loop.quit)
+            def on_change(*_):
+                if model.isReady(500):
+                    loop.quit()
+            model.dataChanged.connect(on_change)
+            timer.start(5000)
+            if not model.isReady(500):
+                loop.exec()
+            model.dataChanged.disconnect(on_change)
+            self.assertTrue(model.isReady(500))
+
+        model.set_snapshot(original)
+        model.requestRange(500, 500)
+        wait_for_page()
+        self.assertTrue(model.message(500)['_loadError'])
+        model.retryPage(500)
+        wait_for_page()
+        self.assertEqual(model.snapshot.revision, 2)
+        self.assertEqual(model.message(500)['text'], 'replacement')
+
     def test_open_history_survives_metadata_and_message_appends(self):
         self.append([message(str(i), 'user', f'row {i}', str(i - 1) if i > 1 else None)
                      for i in range(1, 5001)])
@@ -76,6 +132,8 @@ class ProjectionTests(unittest.TestCase):
             for i in (1, 2, 2500):
                 with self.subTest(phase=phase, copy=i):
                     self.assertEqual(visible.copy_text(i - 1), f'row {i}')
+                    page = visible.page((i - 1) // index.PAGE_ROWS)
+                    self.assertEqual(page[i - 1]['text'], f'row {i}')
             for attempt in range(2):
                 with self.subTest(phase=phase, attempt=attempt):
                     self.assertEqual(visible.page(0)[0]['text'], 'row 1')

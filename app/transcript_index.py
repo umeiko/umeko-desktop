@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import sqlite3
 import sys
@@ -85,6 +86,25 @@ class Cancelled(Exception):
 
 class StaleIndex(Exception):
     pass
+
+
+def _read_prefix(source, offset, cancelled=lambda: False):
+    """Stream the indexed bytes and retain the digest state for an append."""
+    digest = hashlib.sha256()
+    while offset:
+        if cancelled():
+            raise Cancelled()
+        block = source.read(min(offset, 256 * 1024))
+        if not block:
+            raise StaleIndex('Transcript truncated during prefix read')
+        digest.update(block)
+        offset -= len(block)
+    return digest
+
+
+def _prefix_digest(digest):
+    # The legacy tail field held only the last 4096 bytes.
+    return 'prefix:' + digest.hexdigest()
 
 
 def memory_weight(value, seen=None):
@@ -540,6 +560,20 @@ class Snapshot:
     def page(self, page, live_subagents=frozenset()):
         return {row:self.resolve(value, live_subagents) for row, value in self.warm(page).items()}
 
+    def for_retry(self, row):
+        """Read the committed branch without selecting a different leaf or rebuilding."""
+        from dataclasses import replace
+        with _open_connection(self.database, readonly=True) as db:
+            db.execute('BEGIN')
+            meta = dict(db.execute('SELECT key,value FROM meta'))
+            if int(meta['revision']) == self.revision:
+                return self
+            current = self.repository._snapshot_from_db(self.source, self.database, meta, 0, db)
+        if self.row_offset:
+            current = current.recent_compaction_interval()
+        return replace(current, focus_row=min(row, current.count - 1),
+                       active_compactions=self.active_compactions, partial=self.partial, origin=self.origin)
+
     def require_prefix(self, db, end):
         """Check an exclusive snapshot-relative end inside the caller's read transaction."""
         revision = int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0])
@@ -676,6 +710,13 @@ class Snapshot:
             self.require_prefix(db, (bounds[2] - self.row_offset if bounds[2] is not None else row) + 1)
             if bounds[0] is None:
                 return ''
+            # The source can change before its next index transaction commits.
+            # Only seek into a changed file after proving its indexed bytes.
+            stat = os.fstat(source.fileno())
+            meta = dict(db.execute("SELECT key,value FROM meta WHERE key IN ('size','mtime','offset','tail')"))
+            if stat.st_size != int(meta['size']) or stat.st_mtime_ns != int(meta['mtime']):
+                if _prefix_digest(_read_prefix(source, int(meta['offset']))) != meta['tail']:
+                    raise StaleIndex('Transcript changed before copy')
             entries = db.execute('SELECT e.offset,e.length FROM native n JOIN entries e ON e.id=n.id WHERE n.pos>=? AND n.pos<=? ORDER BY n.pos', bounds[:2])
             pieces, previous = [], ''
             for value in entries:
@@ -765,7 +806,7 @@ class TranscriptRepository:
         except OSError:
             return False
 
-    def _try_fast_unchanged_readonly(self, file, database, target_leaf, *, origin=None, timings=None):
+    def _try_fast_unchanged_readonly(self, file, database, target_leaf, *, origin=None, timings=None, cancelled=lambda: False):
         """Return an existing Snapshot using only a single-transaction short-timeout read-only check."""
         if not database.is_file():
             return None
@@ -792,8 +833,7 @@ class TranscriptRepository:
                 if meta.get('leaf') != leaf:
                     return None
                 with file.open('rb') as source:
-                    source.seek(max(0, offset - 4096))
-                    if hashlib.sha256(source.read(min(offset, 4096))).hexdigest() != meta.get('tail'):
+                    if _prefix_digest(_read_prefix(source, offset, cancelled)) != meta.get('tail'):
                         return None
                 snapshot = self._snapshot_from_db(file, database, meta, 0, db)
             _add_timing(timings, 'io_ms', time.monotonic() - t_io)
@@ -869,7 +909,7 @@ class TranscriptRepository:
         if is_fg():
             if cancelled():
                 raise Cancelled()
-            fast = self._try_fast_unchanged_readonly(file, database, leaf, timings=timings)
+            fast = self._try_fast_unchanged_readonly(file, database, leaf, timings=timings, cancelled=cancelled)
             if fast is not None:
                 try:
                     if fast.count:
@@ -919,7 +959,7 @@ class TranscriptRepository:
         else:
             # Foreground could not take the per-file lock quickly (e.g. a background
             # indexer has not finished unwinding). Bypass the locked canonical DB.
-            fast = self._try_fast_unchanged_readonly(file, database, leaf, timings=timings)
+            fast = self._try_fast_unchanged_readonly(file, database, leaf, timings=timings, cancelled=cancelled)
             if fast is not None:
                 try:
                     if fast.count:
@@ -1148,12 +1188,14 @@ class TranscriptRepository:
         t0 = time.monotonic()
         with file.open('rb') as source:
             if offset and not reset:
-                source.seek(max(0, offset - 4096))
-                reset = hashlib.sha256(source.read(min(offset, 4096))).hexdigest() != meta.get('tail')
+                digest = _read_prefix(source, offset, cancelled)
+                reset = _prefix_digest(digest) != meta.get('tail')
                 if stat.st_size == int(meta.get('size', -1)) and str(stat.st_mtime_ns) != meta.get('mtime'):
                     reset = True
             if reset:
                 offset = 0
+            if not offset:
+                digest = hashlib.sha256()
             source.seek(offset)
             limit_bytes = stat.st_size
             parsed = 0
@@ -1180,7 +1222,9 @@ class TranscriptRepository:
                     if not line.endswith(b'\n'):
                         source.seek(at)
                         break
+                    digest.update(line)
                     continue
+                digest.update(line)
                 if not isinstance(entry, dict):
                     continue
                 parsed += 1
@@ -1236,8 +1280,7 @@ class TranscriptRepository:
                     ))
                     latest = entry['id']
             offset = source.tell()
-            source.seek(max(0, offset - 4096))
-            tail = hashlib.sha256(source.read(min(offset, 4096))).hexdigest()
+            tail = _prefix_digest(digest)
         _add_timing(timings, 'parse_ms', time.monotonic() - t0)
         return {
             'reset': reset,
@@ -1270,7 +1313,7 @@ class TranscriptRepository:
     ):
         schema, workspace = _display_context(origin or file)
         if pre_scan is None and pre_py_scan is None and not ephemeral:
-            fast = self._try_fast_unchanged_readonly(file, database, target_leaf, origin=origin, timings=timings)
+            fast = self._try_fast_unchanged_readonly(file, database, target_leaf, origin=origin, timings=timings, cancelled=cancelled)
             if fast is not None:
                 return fast
         # Inspect existing meta read-only so scanning happens BEFORE taking any SQLite write lock.
@@ -1306,6 +1349,9 @@ class TranscriptRepository:
                     initial_latest='' if ro_reset else ro_meta.get('latest', ''),
                     cancelled=cancelled,
                 )
+                if scan is not None and not scan.get('tail', '').startswith('prefix:'):
+                    # A previous worker cannot certify an unchanged prefix.
+                    scan = None
                 _add_timing(timings, 'parse_ms', time.monotonic() - t_scan)
             if scan is None:
                 py_scan = self._scan_python(file, ro_offset, ro_meta, ro_reset, stat, cancelled, timings=timings)
