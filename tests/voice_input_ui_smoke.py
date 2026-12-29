@@ -200,6 +200,26 @@ def main():
             assert QMetaObject.invokeMethod(find(window, "multimodalCategory_transcription"), "clicked")
             until(lambda: transcription_visible(window))
 
+            # A running chat must not block voice settings or shortcut recording.
+            backend._view.phase = "running"
+            backend.chatChanged.emit()
+            key_button = find(window, "voiceShortcutButton")
+            assert QMetaObject.invokeMethod(key_button, "clicked")
+            until(lambda: key_button.property("recordingVoiceShortcut"))
+            QTest.keyClick(window, Qt.Key_N, Qt.ControlModifier)
+            assert window.property("page") == "settings" and key_button.property("recordingVoiceShortcut")
+            assert backend.desktopSettings["voiceInputShortcut"] == "RightAlt"
+            QTest.keyClick(window, Qt.Key_M, Qt.ControlModifier | Qt.ShiftModifier)
+            until(lambda: backend.desktopSettings["voiceInputShortcut"] == "Ctrl+Shift+M")
+            assert not key_button.property("recordingVoiceShortcut")
+            assert key_button.property("text") == backend.voiceInput.shortcutLabel
+            assert QMetaObject.invokeMethod(key_button, "clicked")
+            QTest.keyClick(window, Qt.Key_Escape)
+            assert window.property("page") == "settings" and not key_button.property("recordingVoiceShortcut")
+            assert backend.desktopSettings["voiceInputShortcut"] == "Ctrl+Shift+M"
+            assert QMetaObject.invokeMethod(find(window, "voiceShortcutReset"), "clicked")
+            until(lambda: backend.desktopSettings["voiceInputShortcut"] == "RightAlt")
+
             assert backend.saveMultimodalSettings(json.dumps({
                 "transcription": {
                     "providerId": "haidass-asr-local",
@@ -210,6 +230,9 @@ def main():
                 }
             }))
             until(lambda: find(window, "transcriptionVoiceInputToggle").property("checked") is True)
+            assert backend._view.phase == "running"
+            backend._view.phase = "idle"
+            backend.chatChanged.emit()
             until(lambda: find(window, "transcriptionMicrophonePicker").isVisible())
             until(lambda: find(window, "transcriptionMicTestButton").isVisible())
             until(lambda: find(window, "transcriptionMicLevelBar").isVisible())
@@ -280,6 +303,19 @@ def main():
                 release = right_alt_event(QEvent.Type.KeyRelease)
                 assert hk.eventFilter(app, release) is True
                 until(lambda: not backend.voiceInput.active and prompt.property("text") == "右Alt语音测试完成")
+
+                assert backend.saveDesktopSettings('{"voiceInputShortcut":"Ctrl+Shift+M"}')
+                assert not hk.eventFilter(app, press)
+                stream2 = FakeStream(["自定义快捷键"], "自定义快捷键完成")
+                prompt.setProperty("text", "")
+                chord = Qt.ControlModifier | Qt.ShiftModifier
+                QTest.keyPress(window, Qt.Key_M, chord)
+                until(lambda: backend.voiceInput.listening)
+                mics[-1].feed(tone_pcm16(0.18))
+                until(lambda: prompt.property("text") == "自定义快捷键")
+                QTest.keyRelease(window, Qt.Key_M, chord)
+                until(lambda: not backend.voiceInput.active and prompt.property("text") == "自定义快捷键完成")
+                assert backend.saveDesktopSettings('{"voiceInputShortcut":"RightAlt"}')
 
             backend.sideChat.open()
             until(lambda: find(window, "sidePromptInput").hasActiveFocus() if find(window, "webPane").property("opened") else False)
