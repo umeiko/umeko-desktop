@@ -351,6 +351,37 @@ def verify_computer_use(binary, resources, node, runtime):
             raise RuntimeError("CUA uninstall failed")
 
 
+def verify_qt_payload(resources):
+    """Check both halves of a macOS bundle and the separate WebView frontend."""
+    roots = [resources]
+    if sys.platform == 'darwin':
+        roots.append(resources.with_name('Resources'))
+    for root in roots:
+        for folder in (root, root / 'PySide6', root / 'webview-support'):
+            entries = folder.glob('*') if folder == root else folder.rglob('*')
+            for entry in entries:
+                if 'webengine' in entry.name.lower():
+                    raise RuntimeError(f'Package unexpectedly contains Qt WebEngine: {entry}')
+
+    qt = resources / 'PySide6'
+    support = resources / 'webview-support'
+    qml = qt / ('qml' if sys.platform == 'win32' else 'Qt/qml')
+    required = [support / 'qml/QtWebView/qmldir', qml / 'QtMultimedia/qmldir']
+    if sys.platform == 'win32':
+        required += [qt / 'QtMultimedia.pyd', qt / 'Qt6Multimedia.dll',
+                     support / 'bin/Qt6WebView.dll', support / 'plugins/webview/qtwebview_webview2.dll']
+    elif sys.platform == 'darwin':
+        required += [qt / 'Qt/lib/QtMultimedia.framework/Versions/A/QtMultimedia',
+                     support / 'lib/QtWebView.framework/Versions/A/QtWebView',
+                     support / 'plugins/webview/libqtwebview_darwin.dylib']
+    else:
+        required += [qt / 'Qt/lib/libQt6Multimedia.so.6', support / 'lib/libQt6WebView.so.6',
+                     support / 'lib/libQt6WebViewQuick.so.6', resources / 'runtime/webview-component.json']
+    for path in required:
+        if not path.is_file():
+            raise RuntimeError(f'Missing Qt runtime file: {path}')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dist", default="dist")
@@ -365,13 +396,9 @@ def main():
         executable = output / ("Umeko/Umeko.exe" if sys.platform == "win32" else "Umeko/Umeko")
         resources = output / "Umeko/_internal"
     if not executable.is_file(): raise RuntimeError("Packaged executable is missing")
+    verify_qt_payload(resources)
     verify_runtime_bridge_resources(resources / 'runtime')
     if sys.platform == 'win32':
-        qt = resources / 'PySide6'
-        if list(qt.glob('Qt6WebEngine*.dll')) or (qt / 'qml/QtWebEngine').exists():
-            raise RuntimeError('Windows package unexpectedly contains Qt WebEngine')
-        if not (qt / 'QtMultimedia.pyd').is_file() or not (qt / 'Qt6Multimedia.dll').is_file():
-            raise RuntimeError('Packaged audio playback is missing Qt Multimedia')
         sandbox = resources / f'runtime/releases/{RELEASE_NAME}/bin/windows-sandbox'
         if any(sandbox.glob('git-bash-*.tar.xz')) or (sandbox / 'git').exists():
             raise RuntimeError('Windows package unexpectedly contains the Git Bash component')
@@ -446,6 +473,10 @@ def main():
         raise RuntimeError("Bundled Pi package installer is missing")
     if not (runtime / 'apply-patch.mjs').is_file() or not (resources / 'runtime/apply-patch.mjs').is_file():
         raise RuntimeError('Bundled apply_patch module is missing')
+    if os.name == 'nt':
+        name = 'powershell-script.mjs'
+        if (resources / 'runtime' / name).read_bytes() != (runtime / name).read_bytes():
+            raise RuntimeError('Bundled PowerShell script module differs from source')
     for folder in (runtime, resources / 'runtime'):
         if not (folder / 'skills/batch/SKILL.md').is_file():
             raise RuntimeError('Bundled batch skill is missing')

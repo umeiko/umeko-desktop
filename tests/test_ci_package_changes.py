@@ -73,11 +73,43 @@ class PackageChangesTests(unittest.TestCase):
         self.assertFalse(scope.needs_packages([]))
         self.assertTrue(scope.needs_packages(['app/controller.py','app/qml/skill.svg']))
 
+    def test_ui_shards_keep_timed_order_and_discover_new_scripts(self):
+        bash = shutil.which('bash') if os.name != 'nt' else str(Path(shutil.which('git')).parents[1]/'bin/bash.exe')
+        if not bash or not Path(bash).is_file():
+            self.skipTest('Bash is unavailable')
+        runner = ROOT/'scripts/ci-ui-smokes.bash'
+        source = runner.read_text(encoding='utf-8')
+        timed = source.split('smokes=(\n', 1)[1].split('\n)', 1)[0].split()
+        excluded = source.split('excluded=(\n', 1)[1].split('\n)', 1)[0].split()
+        self.assertEqual(len(timed), 110)
+        self.assertEqual(len(set(timed)), len(timed))
+        for name in timed:
+            self.assertTrue((ROOT/name).is_file(), name)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'tests').mkdir()
+            for script in (ROOT/'tests').glob('*_ui_smoke.py'):
+                (root/'tests'/script.name).touch()
+            future = 'tests/synthetic_future_ui_smoke.py'
+            for added in ([], [future]):
+                if added:
+                    (root/future).touch()
+                paths = {p.relative_to(root).as_posix() for p in (root/'tests').glob('*_ui_smoke.py')}
+                expected = timed + sorted(paths - set(timed) - set(excluded))
+                self.assertEqual(expected.count(future), len(added))
+                for index in range(4):
+                    result = subprocess.check_output(
+                        [bash, str(runner), '--list', '--shard', f'{index+1}/4'],
+                        cwd=root, text=True, timeout=10,
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                    self.assertEqual(result.splitlines(), expected[index::4])
+
     def test_parallel_worker_status_and_isolation(self):
         bash = shutil.which('bash') if os.name != 'nt' else str(Path(shutil.which('git')).parents[1]/'bin/bash.exe') if shutil.which('git') else ''
         if not bash or not Path(bash).is_file():self.skipTest('Bash is unavailable')
         workflow=(ROOT/'.github/workflows/build.yml').read_text(encoding='utf-8')
-        self.assertIn('needs: [checks-runtime, checks-unit, checks-ui]', workflow)
+        self.assertIn('needs: [changes, checks-runtime, checks-unit, checks-ui, windows-path-checks]', workflow)
         self.assertIn('bash scripts/ci-with-keyring.bash .venv/bin/python scripts/ci-unit-tests.py --jobs "$(nproc)"', workflow)
         self.assertIn('bash scripts/ci-ui-smokes.bash --shard "${{ matrix.shard }}/4" --jobs 2', workflow)
         keyring_helper=(ROOT/'scripts/ci-with-keyring.bash').read_text(encoding='utf-8')

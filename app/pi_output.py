@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 READ_BYTES = 512 * 1024
 EVENTS_PER_TICK = 96
 OUTPUT_FAILURE = 74
+WAKE_HEADER = b"\0umeko-wake-v1\0"
 
 
 class PiOutput:
@@ -20,19 +21,36 @@ class PiOutput:
         self.partial = bytearray()
         self.exit_code = None
         self.read_failed = False
+        self.notifies = False
+        self.may_have_more = False
+        self._wake_tail = b""
+
+    def wake_received(self, data):
+        if self.notifies:
+            return b"\0" in data
+        # stdout may also contain diagnostics, and Qt can split the header.
+        data = self._wake_tail + data
+        self.notifies = WAKE_HEADER in data
+        self._wake_tail = b"" if self.notifies else data[1 - len(WAKE_HEADER):]
+        return self.notifies
 
     def _read(self):
+        self.may_have_more = False
         # Observe the successor before reading. Otherwise the writer could
         # append to this segment between our EOF and the successor check.
         while True:
             current = self.path / str(self.segment)
             sealed = (self.path / str(self.segment + 1)).is_file()
             try:
-                if current.stat().st_size > self.offset:
+                size = current.stat().st_size
+                if size > self.offset:
                     with current.open("rb") as source:
                         source.seek(self.offset)
                         data = source.read(READ_BYTES)
                     self.offset += len(data)
+                    # A full read can end exactly at a newline, with no
+                    # partial line or queued event to signal the backlog.
+                    self.may_have_more = sealed or len(data) == READ_BYTES or self.offset < size
                     return data
             except FileNotFoundError:
                 return b""

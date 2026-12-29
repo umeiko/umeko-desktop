@@ -1,12 +1,12 @@
 # 管理桌面小宠物 / 自定义桌宠动画
 
-官方 Widget ID 为 `desktop-pet`，使用 `umeko_desktop` 的现有 Widget 接口。先 `widgets.docs {"id":"desktop-pet"}`，再 `widgets.call {"id":"desktop-pet","method":"status","arguments":{}}`。调用返回 requestId，使用 `widgets.result` 读取完成结果。普通 Agent 继续使用现有 Widget 接口；绑定的悬浮小助手另有专属说话工具。
+官方 Widget ID 为 `desktop-pet`，使用 `umeko_desktop` 的现有 Widget 接口。先 `widgets.docs {"id":"desktop-pet"}`，再 `widgets.call {"id":"desktop-pet","method":"status","arguments":{}}`。收到 `completed` 或 `failed` 时直接读取 `result`，收到 `accepted` 时用 `requestId` 调用 `widgets.result`。普通 Agent 继续使用现有 Widget 接口；绑定的悬浮小助手另有专属说话工具。
 
 ## 方法
 
 ### 本机提醒与待办
 
-先读取 `widgets.docs {"id":"desktop-pet"}`。调用仍使用 `widgets.call`，取得 requestId 后通过 `widgets.result` 读取完成结果，看到 `completed` 后再告诉用户已保存。
+先读取 `widgets.docs {"id":"desktop-pet"}`，再使用 `widgets.call`。收到 `accepted` 时用 `requestId` 调用 `widgets.result`，看到 `completed` 后再告诉用户已保存。
 
 - `listItems {"status":"open"}`：返回 `{items,now,localNow}`；status 可为 open（默认）、completed、all。items 包含完整事项、localDate、localTime 和 overdue，按逾期、未来提醒、无时间待办排序。
 - `getItem {"id":"..."}`：返回 `{item,now,localNow}`。
