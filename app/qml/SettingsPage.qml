@@ -11,6 +11,8 @@ Item {
     property int tab: 0
     signal tabSelected(int value)
     signal back()
+    property bool showUmekoButton: false
+    signal returnToUmeko()
     property bool editingProvider: false
     property bool editingCommon: false
     property bool requestHeadersOpen: false
@@ -419,7 +421,10 @@ Item {
                 }
                 Flickable {
                     id: settingsNavScroll
+                    objectName: "settingsNavScroll"
                     anchors.fill: parent
+                    anchors.bottomMargin: root.showUmekoButton ? returnButton.height + Theme.control(16) : 0
+                    onHeightChanged: if (root.visible) Qt.callLater(settingsNav.syncTarget)
                     contentWidth: width
                     contentHeight: navColumn.implicitHeight + 12
                     clip: true
@@ -536,6 +541,40 @@ Item {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+                Rectangle {
+                    visible: returnButton.visible
+                    anchors { left: parent.left; right: parent.right; bottom: returnButton.top; bottomMargin: Theme.control(8) }
+                    height: 1; color: Theme.line
+                }
+                ActionButton {
+                    id: returnButton
+                    objectName: "settingsReturnToUmeko"
+                    visible: root.showUmekoButton
+                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                    height: Math.max(Theme.control(40), label.implicitHeight + 12)
+                    text: I18n.t("返回 Umeko")
+                    Accessible.name: text
+                    onClicked: root.returnToUmeko()
+                    background: Rectangle {
+                        radius: 8
+                        color: returnButton.interactionHovered || returnButton.visualFocus ? Theme.hover : Theme.accentBg
+                    }
+                    contentItem: Item {
+                        StyledIcon {
+                            id: returnIcon
+                            anchors { left: parent.left; leftMargin: 14; verticalCenter: parent.verticalCenter }
+                            width: Theme.icon(18); height: width
+                            assetName: "umeko-mode"; selected: true; tint: Theme.accent
+                        }
+                        Text {
+                            id: label
+                            anchors { left: returnIcon.right; leftMargin: 8; right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
+                            text: returnButton.text; color: Theme.ink
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12.5)
+                            elide: Text.ElideRight
                         }
                     }
                 }
