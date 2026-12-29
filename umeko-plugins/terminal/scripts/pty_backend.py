@@ -131,20 +131,6 @@ elif sys.platform.startswith('linux'):
     import termios
     from ptyprocess import PtyProcess
 
-    # Keep Python callbacks out of the fork-to-exec interval in the threaded
-    # worker. posix_spawn maps the error pipe to fd 3 in this fresh interpreter.
-    _EXEC = """
-import os, signal, sys
-try:
-    os.set_inheritable(3, False)
-    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-    os.chdir(sys.argv[1])
-    os.execvp(sys.argv[2], sys.argv[2:])
-except OSError as exc:
-    os.write(3, str(exc.errno).encode())
-    os._exit(127)
-"""
-
     def _launch(argv, cwd, env, slave, err_w):
         # Open after setsid to acquire the controlling tty.
         actions = [(os.POSIX_SPAWN_OPEN, 0, os.ttyname(slave), os.O_RDWR, 0),
@@ -155,7 +141,14 @@ except OSError as exc:
         else:
             actions.extend((os.POSIX_SPAWN_CLOSE, int(fd))
                            for fd in os.listdir('/proc/self/fd') if int(fd) > 3)
-        command = [sys.executable, '-I', '-S', '-c', _EXEC, os.path.abspath(cwd), *argv]
+        # Never run Python in the fork-to-exec interval of the threaded worker.
+        # In a frozen build sys.executable is Umeko, not a Python interpreter.
+        if getattr(sys, 'frozen', False):
+            launcher = ['--umeko-pty-exec']
+        else:
+            helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pty_exec.py')
+            launcher = ['-I', '-S', helper]
+        command = [sys.executable, *launcher, os.path.abspath(cwd), *argv]
         return os.posix_spawn(sys.executable, command, env, setsid=True, file_actions=actions)
 
     def spawn_pty(argv, cwd, env, columns, rows):

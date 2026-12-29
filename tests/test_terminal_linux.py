@@ -4,12 +4,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux PTY backend')
@@ -42,6 +44,20 @@ class LinuxTerminalTests(unittest.TestCase):
             if time.monotonic() >= deadline:
                 self.fail(message)
             time.sleep(.01)
+
+    def test_frozen_worker_uses_desktop_entry_before_qt(self):
+        # Emulate the PyInstaller executable, which does not accept python -c.
+        entry = Path(__file__).resolve().parents[1] / 'main.py'
+        launcher = self.cwd / 'Umeko'
+        launcher.write_text('#!/bin/sh\nexec ' + shlex.join([sys.executable, '-I', '-S', str(entry)]) + ' "$@"\n')
+        launcher.chmod(0o700)
+        with patch.object(sys, 'frozen', True, create=True), patch.object(sys, 'executable', str(launcher)):
+            with self.assertRaises(FileNotFoundError):
+                self.start('./missing')
+            terminal = self.start('/bin/sh', '-c', 'printf "%s" "$1" > result', 'sh', 'two words')
+        self.wait_for(lambda: not terminal.isalive(), 'PTY launcher did not exec the command')
+        self.assertEqual(terminal.exit_code(), 0)
+        self.assertEqual((self.cwd / 'result').read_text(), 'two words')
 
     def test_synchronous_launch_errors(self):
         command = self.cwd/'program'
