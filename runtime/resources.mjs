@@ -177,21 +177,29 @@ async function prepareLocalSettings(Pi, input) {
   return settings;
 }
 
-async function discover(Pi, input, settings) {
-  const manager = new Pi.DefaultPackageManager({ cwd: input.cwd, agentDir: input.agentDir, settingsManager: settings, builtinExtensions: builtins });
-  const resolved = await manager.resolve(async () => "skip");
+// One lazy snapshot per session factory invocation. The SDK loader still
+// resolves with its own builtin set, filters and missing-package installer.
+export function sessionDiscovery(Pi, { cwd, agentDir }, settings) {
+  let result;
+  return () => result ??= new Pi.DefaultPackageManager({
+    cwd, agentDir, settingsManager: settings, builtinExtensions: builtins,
+  }).resolve(async () => "skip");
+}
+
+async function discover(Pi, input, settings, resolvePackages = sessionDiscovery(Pi, input, settings)) {
+  const extensions = [...(await resolvePackages()).extensions];
   // pi config can replace an external file declaration with only '-file'.
   // Keep that existing, explicitly disabled file available for re-enabling.
   for (const [scope, data, base] of [["user", settings.getGlobalSettings(), input.agentDir], ["project", settings.getProjectSettings(), join(input.cwd, ".pi")]]) {
     for (const value of data.extensions || []) {
       if (!value.startsWith("-") || value.startsWith("-builtin:") || /[*?]/.test(value)) continue;
       const path = canonical(target(value), base);
-      if (!resolved.extensions.some(row => row.path === path) && /\.[jt]s$/.test(path) && existsSync(path) && statSync(path).isFile()) {
-        resolved.extensions.push({ path, enabled: false, metadata: { scope, origin: "top-level", source: "local" } });
+      if (!extensions.some(row => row.path === path) && /\.[jt]s$/.test(path) && existsSync(path) && statSync(path).isFile()) {
+        extensions.push({ path, enabled: false, metadata: { scope, origin: "top-level", source: "local" } });
       }
     }
   }
-  return resolved.extensions.filter(row => !input.agent?.safeMode || row.path.startsWith("builtin:")).map(row => ({ ...row,
+  return extensions.filter(row => !input.agent?.safeMode || row.path.startsWith("builtin:")).map(row => ({ ...row,
     id: createHash("sha256").update(JSON.stringify([row.path, row.metadata.scope, row.metadata.source])).digest("hex").slice(0, 24),
     name: extensionName(row.path, row.metadata),
     scope: row.metadata.scope === "project" ? "project" : "global",
@@ -221,18 +229,19 @@ function selectExtension(settings, input, row, enabled) {
     if (project) settings.setProjectExtensionPaths(paths); else settings.setExtensionPaths(paths);
   }
 }
-export async function sessionExtensionPaths(Pi,input,settings) {
-  const rows=await discover(Pi,input,settings),legacy=input.sessionExtensions || {};
+export async function sessionExtensionPaths(Pi,input,settings,resolvePackages) {
+  const rows=await discover(Pi,input,settings,resolvePackages),legacy=input.sessionExtensions || {};
   return rows.filter(row=>pluginSelection(input.piCapabilities,row.path,
     typeof legacy[row.path]==="boolean" ? legacy[row.path] : row.enabled)).map(row=>row.path);
 }
-export async function sessionResourceSettings(Pi, input, native) {
+export async function sessionResourceSettings(Pi, input, native, resolvePackages) {
   const overrides = input.sessionExtensions;
   if (input.pluginSessionPolicy?.isolatedContext || input.agent?.safeMode || !overrides || typeof overrides !== "object" || Array.isArray(overrides) || !Object.values(overrides).some(value=>typeof value === "boolean")) return native;
-  const rows = await discover(Pi, input, native);
+  const rows = await discover(Pi, input, native, resolvePackages);
   const selected = rows.filter(row=>typeof overrides[row.path] === "boolean");
   if(!selected.length) return native;
   const data = {global:JSON.stringify(native.getGlobalSettings()), project:JSON.stringify(native.getProjectSettings())};
+  let initial = resolvePackages && { ...data };
   const storage = {withLock(scope, fn) { const next=fn(data[scope]); if(typeof next === "string") data[scope]=next; }};
   const settings = Pi.SettingsManager.fromStorage(storage,{projectTrusted:native.isProjectTrusted()});
   for(const row of selected) selectExtension(settings,input,row,overrides[row.path]);
@@ -242,9 +251,16 @@ export async function sessionResourceSettings(Pi, input, native) {
   const reload=settings.reload.bind(settings);
   settings.reload=async()=>{
     await native.reload(); checkErrors(native);
+    const previous = initial;
+    initial = undefined;
+    const global = JSON.stringify(native.getGlobalSettings());
+    const projectData = JSON.stringify(native.getProjectSettings());
+    // Only the SDK's initial reload may reuse the already applied overrides.
+    // An explicit /reload must see newly installed files even without a settings edit.
+    if (previous && previous.global === global && previous.project === projectData) return;
     const rows=await discover(Pi,input,native);
-    data.global=JSON.stringify(native.getGlobalSettings());
-    data.project=JSON.stringify(native.getProjectSettings());
+    data.global=global;
+    data.project=projectData;
     await reload();
     for(const row of rows) if(typeof overrides[row.path] === "boolean") selectExtension(settings,input,row,overrides[row.path]);
     await settings.flush(); checkErrors(settings);
