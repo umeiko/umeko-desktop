@@ -16,7 +16,7 @@ Item {
     readonly property bool obscured: !!viewport.item?.obscured
     readonly property bool currentControlled: controlled(host.current)
     function controlled(tab) { return active && !!tab && controlledTabs.includes(tab.controlId) }
-    readonly property var bridge: backend.browserControl ?? null
+    readonly property var bridge: host.channel
     readonly property bool available: host.available && backend.desktopSettings.webDisplay !== "external"
                                       && backend.desktopSettings.browserUseEnabled !== false
     readonly property bool active: !!bridge && bridge.active
@@ -44,7 +44,7 @@ Item {
     // A single native pointer survives page loads, reads, and model think time.
     Loader {
         id: pointer
-        active: control.active && !!control.controlledTabs.length
+        active: control.host.presented && control.active && !!control.controlledTabs.length
         sourceComponent: BrowserPointer {
             viewport: control.viewport
             diagnosing: !!control.capture
@@ -208,9 +208,10 @@ Item {
         }
         if (task.phase === "moving") {
             if (changed || view !== task.view || viewport.width !== task.width || viewport.height !== task.height
-                    || !pointer.item || !pointer.item.visible || (action !== "scroll" && backend.desktopSettings.browserUseReadOnly))
+                    || (host.presented && !pointer.item?.visible)
+                    || (action !== "scroll" && backend.desktopSettings.browserUseReadOnly))
                 return fail("Target changed during pointer movement. Take a fresh snapshot.")
-            if (pointer.item.moving) return
+            if (pointer.item?.moving) return
             return execute(task, info, false)
         }
         if (task.phase === "script") {
@@ -235,16 +236,16 @@ Item {
         task.url = info.url
         if (action === "resize") {
             const pane = host.sidePane, width = params.width
-            if (pane.resizing || pane.passiveResizing || pane.deferContentLayout)
+            if (host.presented && (pane.resizing || pane.passiveResizing || pane.deferContentLayout))
                 return fail("Finish resizing the window first.")
             if (task.phase === "ready") {
                 if (!["max","reset"].includes(width) && (!Number.isInteger(width) || width < 1 || width > 32768))
                     return fail("Use a positive width in pixels, max or reset.")
                 task.phase = "resizing"
-                pane.browserWidth = width === "reset" ? 0 : width === "max" ? -1 : width
+                host.requestedWidth = width === "reset" ? 0 : width === "max" ? -1 : width
                 return
             }
-            if (Math.abs(pane.width - pane.preferredWidth) > 1) return
+            if (host.presented && Math.abs(pane.width - pane.preferredWidth) > 1) return
             task.view = view
             return execute(task, info, false)
         }
@@ -440,14 +441,14 @@ Item {
             if (locateOnly) {
                 const p = result.point
                 if (!p || ![p.x, p.y, p.width, p.height].every(Number.isFinite) || p.width <= 0 || p.height <= 0
-                        || p.x < 0 || p.y < 0 || p.x >= p.width || p.y >= p.height || !pointer.item
+                        || p.x < 0 || p.y < 0 || p.x >= p.width || p.y >= p.height
                         || view.documentEpoch !== task.epoch || view.loading || location(tab) !== task.url)
                     return fail("Cannot locate the target. Take a fresh snapshot.")
                 task.phase = "moving"
                 task.width = viewport.width
                 task.height = viewport.height
                 task.point = {x:p.x, y:p.y, width:p.width, height:p.height}
-                pointer.item.moveTo(task.point)
+                pointer.item?.moveTo(task.point)
                 return
             }
             if (action === "resize" || action === "scroll") {
@@ -472,7 +473,7 @@ Item {
                     return
                 }
                 const pane = host.sidePane
-                return finish(Object.assign(info, {ok:true, action, scroll:result.scroll, width:Math.round(pane.width),
+                return finish(Object.assign(info, {ok:true, action, scroll:result.scroll, width:Math.round(host.width),
                               minWidth:pane.minimumPaneWidth, maxWidth:Math.floor(pane.maximumPaneWidth)}))
             }
             if (reading && !info.contentState) tab.controlPopupParent = ""

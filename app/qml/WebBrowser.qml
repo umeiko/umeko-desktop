@@ -5,7 +5,15 @@ FocusScope {
     id: browser
     objectName: "webBrowser"
     required property Item sidePane
-    required property bool opened
+    required property var channel
+    required property bool presented
+    property bool opened: false
+    property real requestedWidth: 0
+    onPresentedChanged: if (!presented) {
+        blankTabFocus.stop()
+        addressMenu.close()
+        strip.closeMenu()
+    }
     required property bool live
     required property real headerHeight
     required property real leftInset
@@ -31,7 +39,7 @@ FocusScope {
     readonly property string blankTitle: I18n.t("新标签页")
 
     function focusAddress() {
-        if (!opened || !available || !current) return
+        if (!presented || !opened || !available || !current) return
         address.forceActiveFocus()
         address.selectAll()
     }
@@ -55,7 +63,7 @@ FocusScope {
         current = tab
         address.text = tab.draft !== null ? tab.draft : tab.location
         if (!tab.location) Qt.callLater(function() {
-            if (current !== tab || tab.location || !opened) return
+            if (!presented || current !== tab || tab.location || !opened) return
             if (Qt.platform.os === "windows") {
                 backend.activateChatWindow()
                 blankTabFocus.targetTab = tab
@@ -66,7 +74,7 @@ FocusScope {
     }
     function addTab(url = "", title = "", origin = null) {
         if (!opened || count >= tabLimit) {
-            if (opened) backend.toast(I18n.t("最多打开 16 个标签页，请先关闭一个标签页"))
+            if (presented && opened) backend.toast(I18n.t("最多打开 16 个标签页，请先关闭一个标签页"))
             return
         }
         const tab = page.createObject(surface, {location: url, caption: title, origin: origin,
@@ -130,6 +138,7 @@ FocusScope {
         blankTabFocus.stop()
         address.focus = false
         address.text = ""
+        requestedWidth = 0
         current = null
         const old = tabs
         tabs = []

@@ -810,19 +810,25 @@ ApplicationWindow {
         }
     }
     Connections { target: backend; function onToast(message) { window.notification = message; toastTimer.restart() }
+        function onViewAboutToChange() { webPane.parkBrowser() }
         function onViewChanged() {
             if (videoViewer.visible && videoViewer.session !== backend.activeSession) videoViewer.close()
             window.avatarChatKey = String(Math.random())
             const hadWorkspace = webPane.opened && (webPane.mode === "study" || webPane.mode === "database")
             window.syncStudySidebar()
             if ((!window.studyBuddyActive || !window.studySidebarExpanded) && backend.desktopPlugins.page.id !== "global-agents") webPane.dismiss()
+            webPane.restoreBrowser()
             // Give the incoming conversation its final width before laying out its rows.
             // Explicit panel toggles still animate.
             if (hadWorkspace !== (webPane.opened && (webPane.mode === "study" || webPane.mode === "database")))
                 webPane.snapWidth()
         }
         function onWebRequested(url, title) { if (backend.desktopSettings.webDisplay === "external") backend.openWebPreview(url,title); else {if (!window.groupPageOpen) window.page = "chat"; webPane.submit(url, title)} }
-        function onDesktopSettingsChanged() { if (backend.desktopSettings.webDisplay === "external" && (webPane.mode === "web" || webPane.mode === "document" && backend.documentPreview.state.fileType === "html")) webPane.dismiss() }
+        function onDesktopSettingsChanged() {
+            if (backend.desktopSettings.webDisplay !== "external") return
+            for (const item of Object.values(webPane.browsers)) item.opened = false
+            if (webPane.mode === "web" || webPane.mode === "document" && backend.documentPreview.state.fileType === "html") webPane.dismiss()
+        }
         function onDocumentRequested(path, title, kind) { window.previewChatDocument({path:path, title:title, kind:kind}) }
         function onWidgetDocumentRequested(path, title, kind, widget) {
             // Task records keep a remote project's files by server path; preview them from the server.

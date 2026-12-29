@@ -154,6 +154,7 @@ class PreferencesMixin:
             return False
         self._pool.limit = size
         self._pool.trim()
+        self.browserSessions.trim()
         self.changed.emit()
         return True
 

@@ -33,6 +33,7 @@ Watch the target window, control indicator and result. After a window changes, a
 
 ## Take back control {#stop}
 
+- Each chat has its own tabs. Browser actions continue in the background when you switch chats. Return to the original chat to check progress.
 - Browser permission belongs to the conversation and survives restarts. Right-click a tab to stop browser control and revoke that permission. Disabling browser control revokes all browser grants.
 - Desktop control asks on first use by default. Use **Stop** on the control indicator, then check the current state. Completed actions are not undone.
 - Page content, diagnostics and screenshots may reach the selected model. Close unrelated windows first. Enter passwords, verification codes and payment information yourself.

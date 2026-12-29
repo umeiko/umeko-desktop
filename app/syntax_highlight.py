@@ -106,7 +106,10 @@ def tokenize(text, language, *, skip_lines=0):
         units.append(units[-1] + (2 if ord(character) > 0xffff else 1))
         if character == "\n": starts.append(pos + 1)
     result, count, deadline = {}, 0, time.monotonic() + 0.15
-    for offset, token, value in lexer.get_tokens_unprocessed(text):
+    # DiffLexer matches changes only through a terminating newline. Window
+    # slices omit it, so supply it to the lexer without extending the document.
+    source = text + "\n" if language == "diff" and not text.endswith("\n") else text
+    for offset, token, value in lexer.get_tokens_unprocessed(source):
         if time.monotonic() > deadline:
             return Tokens({})  # Best-effort time budget, in addition to hard size limits.
         group = ("keyword" if token in Keyword else "string" if token in String else "comment" if token in Comment

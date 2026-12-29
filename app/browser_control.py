@@ -1,4 +1,4 @@
-"""Route approved Pi actions to the one visible, in-process Qt browser."""
+"""Route approved Pi actions to the requesting session's embedded Qt browser."""
 import json
 import re
 from urllib.parse import urlsplit
@@ -121,6 +121,69 @@ def _validate_diagnostics(result, params):
     return True
 
 
+class BrowserSessions(QObject):
+    """One channel per desktop record. Pi request, turn and tab IDs are local to it."""
+    hostRequested = Signal(QObject)
+    released = Signal(str)
+
+    def __init__(self, backend):
+        super().__init__(backend)
+        self._backend = backend
+        self._channels = {}
+        backend.viewChanged.connect(self.trim)
+        backend.desktopSettingsChanged.connect(self.check_policy)
+
+    def channel(self, record):
+        key = record.key
+        if key not in self._channels:
+            self._channels[key] = BrowserControl(self, record)
+        return self._channels[key]
+
+    def handle(self, record, event):
+        if self._backend._pool.records.get(record.key) is not record:
+            return
+        channel = self.channel(record)
+        if event.get('type') == 'browser_granted':
+            # Pi sends this after the desktop confirmation. The user may have
+            # already switched chats by the time its acknowledgement arrives.
+            if record.phase == 'running' and not record.cancelled and channel.available(record):
+                channel.set_granted(record, True)
+            return
+        channel.handle(record, event)
+
+    def finish(self, record=None):
+        if record is None:
+            for channel in tuple(self._channels.values()):
+                channel.finish()
+        elif channel := self._channels.get(record.key):
+            channel.finish(record)
+            self.trim()
+
+    def check_policy(self):
+        for channel in tuple(self._channels.values()):
+            channel.check_policy()
+
+    def release(self, key):
+        channel = self._channels.pop(key, None)
+        if channel is not None:
+            channel.stop()
+            self.released.emit(key)
+            channel.deleteLater()
+
+    def trim(self):
+        # Keep recent pages even when the idle Pi process is recycled. Never
+        # evict a running chat between two tool calls or during an approval.
+        pool = self._backend._pool
+        current = self._backend._view.key
+        if current in self._channels:
+            self._channels[current] = self._channels.pop(current)
+        idle = [key for key, channel in self._channels.items()
+                if not channel.active and not pool.protected(channel.record)]
+        for key in idle[:max(0, len(idle) - pool.limit)]:
+            if key != current:
+                self.release(key)
+
+
 class BrowserControl(QObject):
     request = Signal(str, 'QVariantMap')
     cancelled = Signal(str)
@@ -128,9 +191,10 @@ class BrowserControl(QObject):
     activeChanged = Signal()
     _saved = Signal(str, object)
 
-    def __init__(self, backend):
-        super().__init__(backend)
-        self._backend = backend
+    def __init__(self, sessions, record):
+        super().__init__(sessions)
+        self._backend = sessions._backend
+        self.record = record
         self._capture = None
         self._saved.connect(self._capture_done)
         self._owner = None
@@ -139,8 +203,10 @@ class BrowserControl(QObject):
         self._params = {}
         self._timer = QTimer(self, singleShot=True, interval=16000)
         self._timer.timeout.connect(self._timeout)
-        backend.viewAboutToChange.connect(self.stop)
-        backend.desktopSettingsChanged.connect(self.check_policy)
+
+    @Property(str, constant=True)
+    def sessionKey(self):
+        return self.record.key
 
     @Property(bool, notify=activeChanged)
     def active(self):
@@ -156,14 +222,21 @@ class BrowserControl(QObject):
         b = self._backend
         return (b.webviewAvailable and b.desktopSettings.get('browserUseEnabled', True)
                 and not b.windowsSandbox.state['enabled'] and not b.store.data['agent'].get('safeMode')
-                and (not record.terminal_owned or (getattr(record, 'acp_session', False) and record is b._view))
+                and (not record.terminal_owned or (getattr(record, 'acp_session', False) and (record is b._view or record is self._owner)))
                 and not (record.global_agent or record.im_channel or record.cowork
                          or record.cowork_builder or record.external_pi or getattr(record, '_plugin_policy', None))
                 and not b._remote_project_for_workspace(record.workspace))
 
     def _allowed(self, record, params):
         write = params.get('action') in _WRITES or (params.get('action') == 'diagnostics' and params.get('mode') == 'start')
-        return (record is self._backend._view and record.phase == 'running' and not record.cancelled
+        b = self._backend
+        if record is not self.record or b._pool.records.get(record.key) is not record:
+            return False
+        if record is not b._view:
+            meta = b.store.data.get('sessionMeta', {}).get(record.id, {})
+            if not record.id or meta.get('browserUseSession') != record.id:
+                return False
+        return (record.phase == 'running' and not record.cancelled
                 and self.available(record)
                 and not (write and self._backend.desktopSettings.get('browserUseReadOnly')))
 
@@ -189,6 +262,7 @@ class BrowserControl(QObject):
         # Leave room for BrowserControl's bounded navigation/observation wait.
         self._timer.start(64000 if action in ('open', 'switch', 'snapshot', 'text', 'screenshot') else 16000)
         if new:
+            self.parent().hostRequested.emit(self)
             self.activeChanged.emit()
         if self._pending == key:
             self.request.emit(key, params)
@@ -228,7 +302,7 @@ class BrowserControl(QObject):
                     raise ValueError('Empty browser capture.')
                 more = capture.append(image, spec)
                 if not more:
-                    capture.save(self._backend.store.directory, lambda result: self._saved.emit(key, result))
+                    capture.save(self._backend.store.directory, lambda result: self._saved_result(key, result))
                 self.tileReady.emit(key, dict(ok=True, saving=not more, **more))
             except (ValueError, OSError, RuntimeError, TypeError) as exc:
                 self.tileReady.emit(key, _error(str(exc)[:200]))
@@ -241,6 +315,15 @@ class BrowserControl(QObject):
             self._capture.grab(view, ready)
         except (ValueError, OSError, RuntimeError, TypeError, AttributeError) as exc:
             self.tileReady.emit(key, _error(str(exc)[:200]))
+
+    def _saved_result(self, key, result):
+        # An idle host can be evicted while the encoder is finishing.
+        try:
+            self._saved.emit(key, result)
+        except RuntimeError:
+            if result.get('ok'):
+                from pathlib import Path
+                Path(result['path']).unlink(missing_ok=True)
 
     @Slot(str, object)
     def _capture_done(self, key, result):

@@ -562,6 +562,7 @@ class SessionFiles(QObject):
                     record.attachments, record.queue, record.subagents = [], [], {}
                     record.draft, record.transcript = '', None
                     record.loaded, record.body_bytes = False, 0
+                    b.browserSessions.release(record.key)
                     b._pool.records.pop(record.key, None)
                     for workspace, draft in list(b._project_drafts.items()):
                         if draft is record: b._project_drafts.pop(workspace, None)
