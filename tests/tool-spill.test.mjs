@@ -375,6 +375,40 @@ test('curly quotes end a path before surrounding prose', async t => {
   assert.ok(stub(result).includes('打开‘[path]’即可。\n‘[path]’now\n[path]\n'));
 });
 
+test('Latin apostrophes stay inside paths in summaries, desktop previews and session JSONL', async t => {
+  const cases = [
+    ['‘C:\\vault\\O’Brien.txt’', '‘[path]’'],
+    ['C:\\D’Ávila\\PRIVATE68.txt', '[path]'],
+    ['‘C:\\D’Ávila\\PRIVATE68.txt’', '‘[path]’'],
+    ['‘C:\\vault\\O’Brien’s\\file.txt’', '‘[path]’'],
+    ['打开‘C:\\vault\\file.txt’即可。', '打开‘[path]’即可。'],
+    ['C:\\O’Brien\\CURLY61.txt', '[path]'],
+    ['‘C:\\vault\\file.txt’and‘C:\\vault\\b.txt’', '‘[path]’and‘[path]’'],
+    ["C:\\D'Ávila\\PRIVATE68.txt", '[path]'],
+    ["'C:\\vault\\O'Brien.txt'", "'[path]'"],
+    ["'C:\\vault\\file.txt'", "'[path]'"],
+    ['See ‘C:\\vault\\file.txt’ in docs.', 'See ‘[path]’ in docs.'],
+    ['‘C:\\vault\\file.txt’now\rnext’', '‘[path]’now\rnext’'],
+    ['‘C:\\vault\\file.txt’now\nnext’', '‘[path]’now\nnext’'],
+  ];
+  const ctx = fixture(t);
+  const toolName = 'mcp__fixture__list';
+  const lines = cases.map(([line]) => line);
+  const expected = cases.map(([, safe]) => safe);
+  const text = lines.join('\n') + '\n' + big;
+  const result = await spill(event(text, { toolName,
+    details: { umekoMcp: { structuredContent: { lines } } } }), ctx);
+  assert.deepEqual(result.details.umekoMcp.structuredContent.lines, expected);
+  assert.ok(stub(result).includes(expected.join('\n') + '\n'));
+  assert.equal(disk(ctx, result), text);
+  ctx.sessionManager.appendMessage({ role: 'assistant', content: blocks('start'), timestamp: Date.now() });
+  ctx.sessionManager.appendMessage({ role: 'toolResult', toolName, toolCallId: 'a',
+    content: result.content, details: result.details, timestamp: Date.now() });
+  const jsonl = fs.readFileSync(ctx.sessionFile, 'utf8');
+  assert.ok(jsonl.includes(JSON.stringify(expected)));
+  assert.doesNotMatch(jsonl, /vault|Brien|Ávila|PRIVATE68|CURLY61/);
+});
+
 test('inline root dotfiles are hidden in text and nested preview keys and values', async t => {
   const ctx = fixture(t);
   const line = 'Read /.env for details.';

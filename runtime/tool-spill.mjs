@@ -328,9 +328,9 @@ function preview(text) {
       const ch = text[end];
       if (ch === '\r' || ch === '\n') break;
       if (ch === "'" && /[\p{L}\p{N}]/u.test(text[end - 1]) && /[\p{L}\p{N}]/u.test(text[end + 1] ?? '')) continue;
-      // A quoted O’Brien directory can still precede the actual closing quote.
-      if (ch === '’' && /[A-Za-z]/.test(text[end - 1]) && /[A-Za-z]/.test(text[end + 1] ?? '') &&
-          (quote !== ch || /^[A-Za-z]+[\\/][^‘’\r\n]*’/.test(text.slice(end + 1)))) continue;
+      // Inside ‘…’, a Latin apostrophe needs a later closing quote before the next opening quote or line break.
+      if (ch === '’' && /\p{Script=Latin}/u.test(text[end - 1]) && /\p{Script=Latin}/u.test(text[end + 1] ?? '') &&
+          (quote !== ch || /^[^‘’\r\n]*’/.test(text.slice(end + 1)))) continue;
       if (quote) {
         if (ch === quote) break;
         continue;
