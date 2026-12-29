@@ -44,6 +44,7 @@ runtime_files = (
     'background-jobs.mjs',
     'shell-snapshot.mjs',
     'command-process.mjs',
+    'powershell-script.mjs',
     'command-output.mjs',
     'recent-images.mjs',
     'auxiliary-vision.mjs',
@@ -129,7 +130,7 @@ analysis = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hidden_imports,
-    hookspath=[str(root / "scripts/pyinstaller-windows")],
+    hookspath=[str(root / "scripts/pyinstaller-hooks")],
 )
 modules = PYZ(analysis.pure)
 entry = dict(exclude_binaries=True, icon=str(root / "app/icons/app.ico"))

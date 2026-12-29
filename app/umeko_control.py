@@ -381,7 +381,13 @@ class UmekoControl(QObject):
                 if result is None:
                     return None
             else:
-                result = self._execute(operation, args, caller, queue, _job_id, _widget_install=_widget_install)
+                widget_reply = None
+                if operation == 'widgets.call' and reply is not None:
+                    widget_reply = lambda value: reply({'ok': True, 'operation': operation, **value})
+                result = self._execute(operation, args, caller, queue, _job_id,
+                                       _widget_install=_widget_install, widget_reply=widget_reply)
+                if result is None:
+                    return None
             return {'ok': True, 'operation': operation, **result}
         except Exception as error:
             result = {'ok': False, 'status': 'failed', 'operation': request.get('operation', '') if isinstance(request, dict) else '', 'error': str(error)}
@@ -390,7 +396,7 @@ class UmekoControl(QObject):
                 result['jobId'] = _job_id
             return result
 
-    def _execute(self, operation, args, caller, queue, job_id=None, *, _widget_install=False):
+    def _execute(self, operation, args, caller, queue, job_id=None, *, _widget_install=False, widget_reply=None):
         b = self.b
         # These two operations are private runtime bridges. They deliberately
         # live outside the published operation catalog so ordinary agents
@@ -487,7 +493,7 @@ class UmekoControl(QObject):
                                  and values['method'] in ('list', 'read', 'interrupt'))
                 if 'process.execute' in perms and not terminal_read:
                     raise ValueError('This Widget starts processes outside the Windows sandbox. Use bash, powershell or background_job to run the command in the sandbox.')
-            return b.desktopPlugins.bridge.execute(operation,values,caller,self)
+            return b.desktopPlugins.bridge.execute(operation,values,caller,self,reply=widget_reply)
         if operation.startswith('hooks.'):
             if not getattr(caller, 'hooks_available', False) or caller.task_attempt or caller.prepared_task:
                 raise ValueError('Hooks require a local desktop session')

@@ -49,6 +49,7 @@ if [[ "$(uname -s)" == Linux ]]; then
     trap 'rm -rf -- "$bundle_output"' EXIT
 fi
 .venv/bin/python -m PyInstaller --clean --noconfirm --windowed --onedir --name Umeko \
+    --additional-hooks-dir scripts/pyinstaller-hooks \
     --add-data "build/local-capabilities/$cua_bundle:local-capabilities" \
     --add-binary 'build/local-capabilities/umeko-local-capabilities:local-capabilities' \
     --add-binary 'build/system-snapshot/umeko-system-snapshot:system-snapshot' \
@@ -59,6 +60,7 @@ fi
     --add-data 'runtime/bridge.mjs:runtime' --add-data 'runtime/desktop-output.mjs:runtime' --add-data 'runtime/input-queue.mjs:runtime' --add-data 'runtime/widget-messages.mjs:runtime' --add-data 'runtime/background-jobs.mjs:runtime' --add-data 'runtime/shell-snapshot.mjs:runtime' --add-data 'runtime/command-process.mjs:runtime' --add-data 'runtime/process-guard.mjs:runtime' --add-data 'runtime/tool-permissions.mjs:runtime' --add-data 'runtime/apply-patch.mjs:runtime' --add-data 'runtime/read-text.mjs:runtime' --add-data 'runtime/subagents.mjs:runtime' --add-data 'runtime/batch.mjs:runtime' --add-data 'runtime/subagent-admission.mjs:runtime' --add-data 'runtime/subagent-sdk.mjs:runtime' --add-data 'runtime/subagent-settings.mjs:runtime' --add-data 'runtime/rpc-ui.mjs:runtime' --add-data 'runtime/provider-policy.mjs:runtime' \
     --add-data 'runtime/resources.mjs:runtime' --add-data 'runtime/chatbox.mjs:runtime' --add-data 'runtime/network-retry.mjs:runtime' --add-data 'runtime/pi-commands.mjs:runtime' --add-data 'runtime/umeko-control.mjs:runtime' --add-data 'runtime/user-hooks.mjs:runtime' --add-data 'runtime/umeko-documents.mjs:runtime' --add-data 'runtime/umeko-operations.json:runtime' --add-data 'runtime/umeko-docs:runtime/umeko-docs' --add-data 'runtime/webview-component.mjs:runtime' --add-data 'runtime/webview-component.json:runtime' --add-data 'build/webview-support:webview-support' \
     --add-data 'runtime/package-install.mjs:runtime' --add-data 'runtime/windows-sandbox.mjs:runtime' --add-data 'runtime/computer-use.mjs:runtime' --add-data 'runtime/browser-use.mjs:runtime' \
+    --add-data 'runtime/powershell-script.mjs:runtime' \
     --add-data 'runtime/auxiliary-vision.mjs:runtime' --add-data 'runtime/command-output.mjs:runtime' \
     --add-data 'runtime/generation.mjs:runtime' --add-data 'runtime/multimodal-tools.mjs:runtime' --add-data 'runtime/quotemem.mjs:runtime' --add-data 'runtime/http-retry-boundary.mjs:runtime' \
     --add-data 'runtime/mcp-connection-pool.mjs:runtime' --add-data 'runtime/recent-images.mjs:runtime' \
@@ -70,6 +72,7 @@ from pathlib import Path
 import shutil, sys
 sys.path.insert(0, str(Path.cwd() / 'scripts'))
 from package_payload import optimize_payload
+from webview_package import strip_linux_engine
 import json
 from app.pi_runtime import RELEASE_NAME
 root = Path.cwd().resolve()
@@ -82,6 +85,9 @@ if sys.platform == 'darwin':
     targets.append(bundle / 'Umeko.app/Contents/Frameworks')
 for target in targets:
     if target.is_dir():
+        if sys.platform.startswith('linux'):
+            # Remove engine leftovers before copytree dereferences library links.
+            strip_linux_engine(target / 'PySide6/Qt')
         shutil.copytree(root / 'runtime/releases' / RELEASE_NAME, target / 'runtime/releases' / RELEASE_NAME, dirs_exist_ok=True, ignore=shutil.ignore_patterns('.cache'))
         shutil.copytree(root / 'runtime/node', target / 'runtime/node', dirs_exist_ok=True, symlinks=True)
         shutil.copy2(root / 'runtime/preview-network.mjs', target / 'runtime/preview-network.mjs')

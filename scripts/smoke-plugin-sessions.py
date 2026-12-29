@@ -97,8 +97,17 @@ def main():
     base = Path(temporary.name).resolve()
     profile, workspace = isolated_settings(base)
     os.environ['UMEKO_DATA_DIR'] = str(profile)
+    # The timed pet greeting otherwise sends its own turn to this SSE fixture.
+    plugins = profile / 'desktop-plugins/settings.json'
+    plugins.parent.mkdir(parents=True, exist_ok=True)
+    plugins.write_text(json.dumps({'enabled': {'desktop-pet': False}}), encoding='utf-8')
     gates = {name: threading.Event() for name in ('hold-first', 'cancel-me')}
-    received, advertised, upstream_models, reasoning = [], [], [], []
+    requests = []
+
+    def request_for(prompt):
+        matches = [row for row in requests if row[0] == prompt]
+        assert len(matches) == 1, (prompt, matches)
+        return matches[0]
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -110,10 +119,9 @@ def main():
             content = users[-1]
             if isinstance(content, list):
                 content = ''.join(part.get('text', '') for part in content)
-            received.append(content)
-            upstream_models.append(body.get('model'))
-            reasoning.append(body.get('chat_template_kwargs'))
-            advertised.append({tool['function']['name'] for tool in body.get('tools', [])})
+            # Publish all fields together. Independent sessions use different HTTP threads.
+            requests.append((content, body.get('model'), body.get('chat_template_kwargs'),
+                             {tool['function']['name'] for tool in body.get('tools', [])}))
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Cache-Control', 'no-cache')
@@ -142,7 +150,7 @@ def main():
                     chunk({}, 'stop')
                 self.wfile.write(b'data: [DONE]\n\n')
                 self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass  # Cancellation deliberately closes an in-flight stream.
 
     upstream = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -199,8 +207,8 @@ def main():
         invoke('subscribe', one['handle'])
         invoke('subscribe', two['handle'])
         first = invoke('submit', one['handle'], 'request-one', 'hold-first')
-        pump_until(app, lambda: 'hold-first' in received, 'Real Pi never called local provider', 60)
-        assert reasoning[-1] == {'enable_thinking': True, 'reasoning_effort': 'medium'}, reasoning
+        pump_until(app, lambda: any(row[0] == 'hold-first' for row in requests), 'Real Pi never called local provider', 60)
+        assert request_for('hold-first')[2] == {'enable_thinking': True, 'reasoning_effort': 'medium'}
         changed = backend._umeko_control.execute({'operation': 'pluginSessions.setModel',
             'arguments': {'plugin': owner, 'profile': 'tasks', 'reasoningEffort': 'high'}})
         assert changed['ok'], changed
@@ -214,7 +222,7 @@ def main():
         gates['hold-first'].set()
         first_done = invoke('wait', one['handle'], first['runId'])
         second_done = invoke('wait', one['handle'], queued['runId'])
-        assert reasoning[received.index('queued-second')] == {'enable_thinking': True, 'reasoning_effort': 'high'}, reasoning
+        assert request_for('queued-second')[2] == {'enable_thinking': True, 'reasoning_effort': 'high'}
         for result, text in ((first_done, 'reply:hold-first'), (second_done, 'reply:queued-second')):
             assert result['status'] == 'completed' and text in json.dumps(result), result
         events = call('events', {})
@@ -225,7 +233,7 @@ def main():
         assert 'reply:queued-second' not in json.dumps(endings[first['runId']])
         assert 'reply:hold-first' not in json.dumps(endings[queued['runId']])
         assert backend._view is selected, 'Background session stole desktop selection'
-        assert all('write' not in tools and 'bash' not in tools for tools in advertised), advertised
+        assert all('write' not in tools and 'bash' not in tools for _, _, _, tools in requests), requests
         history = invoke('history', one['handle'])
         assert 'reply:queued-second' in json.dumps(history)
         backend._pool.retire(record)
@@ -235,20 +243,20 @@ def main():
         assert record.id == one['sessionId'], 'Eviction created a replacement native chat'
         # Switch the profile model through the desktop operation while Pi is running;
         # the next input reaches the provider with the new model.
-        assert upstream_models[-1] == 'test-model', upstream_models
+        assert request_for('after-eviction')[1] == 'test-model', requests
         changed = backend._umeko_control.execute({'operation': 'pluginSessions.setModel',
             'arguments': {'plugin': owner, 'profile': 'tasks', 'model': 'test-model-b'}})
         assert changed['ok'], changed
         switched = invoke('submit', one['handle'], 'request-switched', 'after-model-change')
         switched_done = invoke('wait', one['handle'], switched['runId'])
         assert switched_done['status'] == 'completed' and 'reply:after-model-change' in json.dumps(switched_done)
-        assert upstream_models[-1] == 'test-model-b', upstream_models
+        assert request_for('after-model-change')[1] == 'test-model-b', requests
         assert backend.store.data['pluginSessionProfiles'][owner]['tasks']['tools'] == ['read']
         rejected = backend._umeko_control.execute({'operation': 'pluginSessions.setModel',
             'arguments': {'plugin': owner, 'profile': 'tasks', 'model': 'test-model', 'tools': ['write']}})
         assert not rejected['ok'], rejected
         cancelled = invoke('submit', one['handle'], 'request-cancel', 'cancel-me')
-        pump_until(app, lambda: 'cancel-me' in received, 'Cancellation run never reached provider', 60)
+        pump_until(app, lambda: any(row[0] == 'cancel-me' for row in requests), 'Cancellation run never reached provider', 60)
         invoke('cancel', one['handle'], cancelled['runId'])
         assert invoke('wait', one['handle'], cancelled['runId'])['status'] == 'cancelled'
         gates['cancel-me'].set()
@@ -298,7 +306,7 @@ def main():
         assert backend._pool.find(restored['sessionId']).reasoning_effort == 'high'
         restored_two = invoke('acquire', 'channel-two', profile='tasks')
         assert restored_two['sessionId'] == two['sessionId'] and restored_two['created'] is False
-        print('UPSTREAM_MODELS:', json.dumps(upstream_models), flush=True)
+        print('UPSTREAM_MODELS:', json.dumps([row[1] for row in requests]), flush=True)
         print('PLUGIN_SESSIONS_OK: actual SDK worker, real Pi, distinct native sessions, separate queued runs, scoped replies, cancellation, read-only ceiling, eviction resume, profile model switch at the next input, both restart mappings, SDK approval allow and unhandled desktop denial', flush=True)
     finally:
         for gate in gates.values():
