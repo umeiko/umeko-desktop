@@ -742,12 +742,23 @@ async function lockHolder(t, lock, role='cleanup') {
   await once(child.stdout,'data');
   return {child,async kill(){const exited=once(child,'exit');child.kill();await exited;}};
 }
+async function waitForChild(event, description) {
+  let timer;
+  const timeout=new Promise((_,reject)=>{
+    timer=setTimeout(()=>reject(new Error('Timed out waiting for '+description)),10000);
+  });
+  try {return await Promise.race([event,timeout]);}
+  finally {clearTimeout(timer);}
+}
+
 // A file another program keeps open without delete sharing, as a loaded DLL is.
 async function busyFile(t, file, milliseconds) {
   const child=spawn(process.execPath,['-e',"const fs=require('fs');fs.openSync(process.argv[1],fs.constants.O_RDWR|0x10000000);console.log('held');setTimeout(()=>{},+process.argv[2]);",file,String(milliseconds)],{windowsHide:true,stdio:['ignore','pipe','inherit']});
+  const released=once(child,'close');
   t.after(()=>{if(child.exitCode===null && child.signalCode===null)child.kill();});
-  await once(child.stdout,'data');
-  return child;
+  const [ready]=await waitForChild(Promise.race([once(child.stdout,'data'),released]),'file holder readiness');
+  assert.equal(ready?.toString().trim(),'held');
+  return {holder:child,released};
 }
 
 test('an update lock left by a killed holder is reclaimed by startup cleanup and by the installer',async t=>{
@@ -1272,9 +1283,9 @@ test('a busy file is retried by whole removals, so the wait does not grow with f
 test('Windows startup cleanup waits out a briefly busy backup file and removes the backup', {skip:process.platform!=='win32'}, async t=>{
   const {job,backup,context}=await cleanupFixture(t);
   const file=path.join(backup,'runtime','python312.dll');await fs.mkdir(path.dirname(file));await fs.writeFile(file,'loaded');
-  const holder=await busyFile(t,file,2500), started=Date.now(), released=once(holder,'exit');
+  const {released}=await busyFile(t,file,2500), started=Date.now();
   const lines=await startupCleanup(context);
-  await released;
+  await waitForChild(released,'file holder close');
   assert.ok(Date.now()-started<20000,String(Date.now()-started));
   assert.ok(lines.some(line=>line.kind==='removed' && line.path===backup),JSON.stringify(lines));
   for(const item of [backup,job.cache,lockOf(job.installDir)])assert.equal(await present(item),false,item);
@@ -1283,7 +1294,7 @@ test('Windows startup cleanup waits out a briefly busy backup file and removes t
 test('Windows startup cleanup killed while it retries a busy file does not block the next start', {skip:process.platform!=='win32'}, async t=>{
   const {job,backup,context}=await cleanupFixture(t), lock=lockOf(job.installDir);
   const file=path.join(backup,'runtime','python312.dll');await fs.mkdir(path.dirname(file));await fs.writeFile(file,'loaded');
-  const holder=await busyFile(t,file,60000);
+  const {holder,released}=await busyFile(t,file,60000);
   const contextFile=path.join(path.dirname(context.updatesDir),'cleanup-context.json');
   await fs.writeFile(contextFile,JSON.stringify(context));
   // Observe real failed unlinks without changing the result or the retry delay.
@@ -1303,14 +1314,14 @@ test('Windows startup cleanup killed while it retries a busy file does not block
   const worker=spawn(process.execPath,['--import','data:text/javascript,'+encodeURIComponent(observer),
     fileURLToPath(new URL('../runtime/update-engine.mjs',import.meta.url)),'cleanup-startup',contextFile],
     {windowsHide:true,env:{...process.env,BUSY_DLL:file},stdio:['ignore','pipe','pipe','ipc']});
-  t.after(()=>{if(worker.exitCode===null && worker.signalCode===null)worker.kill();});
   const closed=once(worker,'close');
+  t.after(()=>{if(worker.exitCode===null && worker.signalCode===null)worker.kill();});
   const [phase]=await Promise.race([once(worker,'message',{signal:AbortSignal.timeout(10000)}),closed]);
   assert.equal(phase,'retrying');
   assert.ok((await fs.readdir(lock)).some(name=>name.startsWith('owner.')));
-  worker.kill();await closed;
+  worker.kill();await waitForChild(closed,'cleanup worker close');
   assert.ok(await present(lock));
-  const released=once(holder,'close');holder.kill();await released;
+  holder.kill();await waitForChild(released,'file holder close');
   const lines=await startupCleanup(context);
   assert.ok(lines.some(line=>line.kind==='reclaimed'),JSON.stringify(lines));
   for(const item of [backup,job.cache,lock])assert.equal(await present(item),false,item);

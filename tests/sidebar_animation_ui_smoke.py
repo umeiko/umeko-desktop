@@ -85,7 +85,8 @@ with tempfile.TemporaryDirectory(prefix='umeko-sidebar-animation-') as directory
         window.afterAnimating.connect(loop.quit)
         try:
             while not check():
-                assert deadline.isActive(), message
+                if not deadline.isActive():
+                    raise AssertionError(message)
                 window.update()
                 loop.exec()
         finally:

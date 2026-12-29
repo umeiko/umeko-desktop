@@ -5,6 +5,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import patch
 
@@ -42,13 +43,15 @@ with tempfile.TemporaryDirectory(prefix='umeko-history-window-') as temporary:
             stack.extend(item.childItems())
         return None
 
+    observe_seconds = 20
+
     def wait_until(check):
         # Wake on model/view progress. The existing GUI heartbeat also covers
         # worker events (threading.Event) that have no Qt notification.
         loop = QEventLoop()
         deadline = QTimer()
         deadline.setSingleShot(True)
-        deadline.start(20000)
+        deadline.start(observe_seconds * 1000)
         signals = (deadline.timeout, timer.timeout, window.afterAnimating,
                    app.clipboard().dataChanged, backend.chatChanged)
         for signal in signals:
@@ -100,20 +103,26 @@ with tempfile.TemporaryDirectory(prefix='umeko-history-window-') as temporary:
             # Pause one obsolete range to make the spinner and priority ordering
             # observable, then jump across several distant ranges.
             entered, release = threading.Event(), threading.Event()
+            released = Future()
             prepared_ranges = []
             prepare = backend._chat_model._presentation.prepare
             def prepare_range(rows, cancelled):
                 prepared_ranges.append(min(rows) if rows else -1)
                 if 400 in rows:
-                    entered.set();release.wait(3)
+                    entered.set()
+                    released.set_result(release.wait(observe_seconds))
                 return prepare(rows, cancelled)
             with patch.object(backend._chat_model._presentation,'prepare',prepare_range):
-                jump(400);wait_until(entered.is_set)
-                spinner = find('historyLoading_400')
-                assert spinner and spinner.isVisible() and spinner.property('running')
-                for row in (800,1600,2000):jump(row)
-                wait_until(lambda: (spinner := find('historyLoading_2000')) and spinner.isVisible())
-                release.set()
+                try:
+                    jump(400);wait_until(entered.is_set)
+                    spinner = find('historyLoading_400')
+                    assert spinner and spinner.isVisible() and spinner.property('running')
+                    for row in (800,1600,2000):jump(row)
+                    wait_until(lambda: (spinner := find('historyLoading_2000')) and spinner.isVisible())
+                finally:
+                    release.set()
+                if not released.result(timeout=observe_seconds):
+                    raise AssertionError('History preparation resumed before explicit release')
                 wait_until(lambda: backend.messageModel.isReady(2000) and not view.property('restoring'))
                 assert not ({800,1600} & set(prepared_ranges)), prepared_ranges
                 assert backend._view.scroll_index==2000, backend._view.scroll_index

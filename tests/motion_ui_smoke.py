@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+from time import monotonic_ns
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
@@ -25,16 +26,28 @@ def click(item):QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,item.mapToSc
 def wait_until(signal, check, message, timeout=4000):
     loop=QEventLoop()
     deadline=QTimer()
+    deadline.setTimerType(Qt.PreciseTimer)
     deadline.setSingleShot(True)
     deadline.timeout.connect(loop.quit)
     deadline.start(timeout)
     signal.connect(loop.quit)
     try:
         while not check():
-            assert deadline.isActive(),message
+            if not deadline.isActive():
+                raise AssertionError(message)
             loop.exec()
     finally:
         signal.disconnect(loop.quit)
+
+def close_popup(popup, trigger):
+    limit_ms=950
+    started=monotonic_ns()
+    trigger()
+    message=f'Popup did not close within {limit_ms} ms'
+    remaining=limit_ms-(monotonic_ns()-started)//1_000_000
+    wait_until(popup.visibleChanged,lambda:not popup.property('visible'),message,max(0,remaining))
+    if monotonic_ns()-started>limit_ms*1_000_000:
+        raise AssertionError(message)
 
 def settled(popup):
     wait_until(popup.animatingChanged,lambda:not popup.property('animating'),'PID failed to settle')
@@ -79,14 +92,10 @@ try:
     assert all(width>button.width() and abs(width-before)<80 for width in samples),(button.width(),before,samples)
     assert popup.property('desiredOpen') and abs(popup.property('width')-before)<80,'Rapid retarget reset the animation'
     settled(popup);assert popup.property('visible') and abs(popup.property('width')-365)<.2
-    click(button)
-    wait_until(popup.visibleChanged,lambda:not popup.property('visible'),'Popup remained visible')
-    assert not popup.property('visible')
+    close_popup(popup,lambda:click(button))
     click(button)
     wait_until(popup.widthChanged,lambda:popup.property('width')>=halfway,'Popup failed to reopen')
-    QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,QPoint(400,90))
-    wait_until(popup.visibleChanged,lambda:not popup.property('visible'),'Popup remained visible')
-    assert not popup.property('visible')
+    close_popup(popup,lambda:QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,QPoint(400,90)))
     backend._sessions=[{'id':str(i),'title':f'Fixture {i}','workspace':''} for i in range(5)]
     backend._view.id='0';backend.chatChanged.emit();QTest.qWait(1500)
     highlight=find('sidebarHighlight')
