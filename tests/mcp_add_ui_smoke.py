@@ -37,7 +37,6 @@ with tempfile.TemporaryDirectory(prefix='umeko-mcp-popup-') as temp:
   target=find(name);assert target.property('enabled'),name
   assert QMetaObject.invokeMethod(target,'clicked',Qt.DirectConnection)
  window.setProperty('page','settings');window.setProperty('settingsTab',3);QTest.qWait(300)
- click('openPiSettingsButton')
  find('piFold_extensions').setProperty('expanded',True);find('piFold_mcp').setProperty('expanded',True)
  wait(lambda:not controller.piManagement.busy)
  click('addMcpButton');QTest.qWait(150)

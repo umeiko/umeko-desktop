@@ -10,6 +10,8 @@ import shiboken6
 
 # How long one history batch waits for its formula images before the rest stay as source.
 FORMULA_WAIT = 4.0
+# First-frame open caps formula wait so a cold or busy math process cannot freeze opening.
+FIRST_FRAME_FORMULA_WAIT = 0.6
 IMAGE = re.compile(r'<img\b[^>]*>', re.I)
 
 
@@ -29,7 +31,7 @@ class HistoryPresentation:
         self.cache = WeightedLRU(24 * 1024 * 1024)
         self.script = (Path(__file__).parent / 'qml/markdown.js').read_text(encoding='utf-8').replace('.pragma library', '', 1)
 
-    def prepare(self, rows, cancelled=lambda: False):
+    def prepare(self, rows, cancelled=lambda: False, *, formula_wait=FORMULA_WAIT):
         engine = None
         gui = isinstance(QGuiApplication.instance(), QGuiApplication)
         renderer = style = None
@@ -64,15 +66,18 @@ class HistoryPresentation:
             return None
 
         # Pass 1: split new bodies into blocks and collect their formulas.
+        from . import native_core
         pending = {}
         def want(text, compact):
             if cached(text, compact) is not None or (text, compact) in pending:
                 return
-            blocks = call('blocks', text, True, compact).toVariant()
+            blocks = native_core.split_blocks(text, True, compact)
+            if blocks is None:
+                blocks = call('blocks', text, True, compact).toVariant()
             spans = []
             if gui:
                 for block in blocks:
-                    if not block['code']:
+                    if not block['code'] and ('$' in block['text'] or '\\' in block['text']):
                         spans.extend(span for span in call('mathSpans', block['text']).toVariant() if span['closed'])
             pending[text, compact] = blocks, spans
 
@@ -91,8 +96,17 @@ class HistoryPresentation:
         # with its final formula images and height.
         table, complete = {}, True
         requests = [{'tex': span['tex'], 'display': span['display']} for _blocks, spans in pending.values() for span in spans]
+        if cancelled():
+            return {}
         if requests and renderer is not None:
-            table, complete = renderer.wait_table(requests, FORMULA_WAIT, style)
+            try:
+                table, complete = renderer.wait_table(requests, formula_wait, style, cancelled=cancelled)
+            except TypeError as exc:
+                if 'unexpected keyword argument' not in str(exc):
+                    raise
+                table, complete = renderer.wait_table(requests, formula_wait, style)
+            if cancelled():
+                return {}
 
         def blocks(text, compact=False):
             value = cached(text, compact)
@@ -100,23 +114,42 @@ class HistoryPresentation:
                 return value
             if (text, compact) not in pending:  # evicted since pass 1
                 want(text, compact)
-            result, spans = pending[text, compact]
+            raw_result, spans = pending[text, compact]
+            result = [dict(block) for block in raw_result]
+            missing_formula = bool(
+                spans
+                and not complete
+                and any((('D' if span['display'] else 'I') + span['tex']) not in table for span in spans)
+            )
             if gui:
                 for block in result:
                     if cancelled():
                         return None
                     if not block['code']:
-                        normalized = call('forQt', block['text'], table if spans else None).toString()
-                        document = LocalDocument()
-                        document.setMarkdown(normalized)
-                        html = document.toHtml()
-                        # Inherit the current theme/font instead of baking the
-                        # worker's application default font into cached HTML.
-                        html = re.sub(r'<body[^>]*>', '<body>', html)
-                        html = IMAGE.sub(_keep_formula, html)
-                        if spans:
-                            html = renderer.retag(html)
+                        # If any formula in this body timed out, omit static pre-rendered HTML
+                        # so QML renders immediately via markup() and subscribes to
+                        # mathRenderer.revision to swap in images as soon as they finish.
+                        if missing_formula and ('$' in block['text'] or '\\' in block['text']):
+                            block.pop('html', None)
+                            continue
+                        if spans or '<br' in block['text'].lower() or '](' in block['text']:
+                            normalized = call('forQt', block['text'], table if spans else None, None, True).toString()
+                        else:
+                            normalized = block['text']
+                        html = native_core.render_markdown_html(normalized, False, 13)
+                        if html is None:
+                            document = LocalDocument()
+                            document.setMarkdown(normalized)
+                            html = document.toHtml()
+                            # Inherit the current theme/font instead of baking the
+                            # worker's application default font into cached HTML.
+                            html = re.sub(r'<body[^>]*>', '<body>', html)
+                            html = IMAGE.sub(_keep_formula, html)
+                            if spans:
+                                html = renderer.retag(html)
                         block['html'] = html
+            if missing_formula:
+                return result
             return self.cache.put(key(text, compact, complete if spans else None), result)
 
         prepared = {}

@@ -130,6 +130,72 @@ class ProcessLayoutTests(unittest.TestCase):
         api.wait.assert_called_once_with(123, 1)
         api.close.assert_called_once_with(123)
 
+    @unittest.skipUnless(os.name == "nt", "Windows native error API")
+    def test_stop_blockers_elevates_on_access_denied_and_handles_uac_cancel(self):
+        api = object.__new__(update_windows.WindowsAPI)
+        api.kernel32 = Mock()
+        api.shell32 = Mock()
+        api._process_records = Mock(return_value=iter([(os.getpid(), 10, "python.exe"), (444, 1, "Umeko.exe")]))
+        api._processes = Mock(return_value=iter([(444, "Umeko.exe")]))
+        api._image_path = Mock(return_value="C:\\UmekoTests\\issue171\\install\\Umeko.exe")
+        api._current_directory = Mock(return_value="C:\\outside")
+        api.is_elevated = Mock(return_value=False)
+
+        def open_process(access, inherit, pid):
+            if access & update_windows.PROCESS_TERMINATE:
+                return None
+            return pid
+
+        api.kernel32.OpenProcess.side_effect = open_process
+        with patch.object(ctypes, "get_last_error", return_value=update_windows.ERROR_ACCESS_DENIED):
+            # When UAC is cancelled, return cancelled=True cleanly without crashing.
+            with patch.object(api, "_run_elevated_stop_blockers", return_value={"cancelled": True, "elevated": False}) as run_uac:
+                cancelled = api.stop_blockers("C:\\UmekoTests\\issue171\\install", elevate=True)
+                run_uac.assert_called_once()
+            self.assertTrue(cancelled["cancelled"])
+            self.assertFalse(cancelled["elevated"])
+            self.assertTrue(cancelled["accessDenied"])
+            self.assertEqual(cancelled["denied"], ["Umeko.exe"])
+
+            # When UAC succeeds, return elevated=True and cleared remaining blockers.
+            with patch.object(api, "_run_elevated_stop_blockers", return_value={
+                "stopped": ["Umeko.exe"], "denied": [], "failed": [], "remaining": [],
+                "accessDenied": False, "elevated": True, "cancelled": False,
+            }) as run_uac:
+                elevated = api.stop_blockers("C:\\UmekoTests\\issue171\\install", elevate=True)
+                run_uac.assert_called_once()
+            self.assertFalse(elevated["cancelled"])
+            self.assertTrue(elevated["elevated"])
+            self.assertEqual(elevated["stopped"], ["Umeko.exe"])
+            self.assertEqual(elevated["remaining"], [])
+
+    def test_protocol_stop_blockers_command_and_oneshot_mode_without_stdio(self):
+        api = Mock()
+        api.open_parent.return_value = 123
+        api.stop_blockers.return_value = {
+            "stopped": ["node.exe"], "denied": [], "failed": [], "remaining": [],
+            "accessDenied": False, "elevated": False, "cancelled": False,
+        }
+        commands = '{"command":"stop_blockers","elevate":true}\n'
+        output = io.StringIO()
+        with patch.object(update_windows, "WindowsAPI", return_value=api), patch.object(sys, "stdin", io.StringIO(commands)), patch.object(sys, "stdout", output):
+            self.assertEqual(update_windows.main(["321", "C:\\UmekoTests\\issue171\\install"]), 0)
+        self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()], [
+            {"state": "ready"},
+            {"state": "stopped", "stopped": ["node.exe"], "denied": [], "failed": [], "remaining": [],
+             "accessDenied": False, "elevated": False, "cancelled": False},
+        ])
+        api.stop_blockers.assert_called_once_with("C:\\UmekoTests\\issue171\\install", elevate=True)
+
+        # Windowed elevated --stop-blockers mode must work with None stdio and write JSON result.
+        with tempfile.TemporaryDirectory() as tmp:
+            result_file = os.path.join(tmp, "result.json")
+            api.stop_blockers.reset_mock()
+            with patch.object(update_windows, "WindowsAPI", return_value=api), patch.object(sys, "stdin", None), patch.object(sys, "stdout", None):
+                self.assertEqual(update_windows.main(["--stop-blockers", "C:\\UmekoTests\\issue171\\install", result_file, "100,200"]), 0)
+            api.stop_blockers.assert_called_once_with("C:\\UmekoTests\\issue171\\install", elevate=False, exclude_pids=[100, 200])
+            self.assertEqual(json.loads(Path(result_file).read_text(encoding="utf-8"))["stopped"], ["node.exe"])
+
 
 @unittest.skipUnless(os.name == "nt", "Windows native process API")
 class NativeProcessTests(unittest.TestCase):
@@ -141,8 +207,9 @@ class NativeProcessTests(unittest.TestCase):
         self.api = update_windows.WindowsAPI()
 
     def _child(self, cwd):
+        executable = getattr(sys, "_base_executable", None) or sys.executable
         child = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(120)"],
+            [executable, "-c", "import time; time.sleep(120)"],
             cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
         )
@@ -183,6 +250,23 @@ class NativeProcessTests(unittest.TestCase):
         child.terminate()
         child.wait(timeout=10)
         self.assertEqual(self.api.blockers(self.workspace.name), [])
+
+    def test_real_stop_blockers_terminates_locking_child_without_uac_and_spares_sibling(self):
+        sibling = tempfile.TemporaryDirectory(prefix="native-sibling-", dir=Path(self.workspace.name).parent)
+        self.addCleanup(sibling.cleanup)
+        holder = self._child(self.workspace.name)
+        unrelated = self._child(sibling.name)
+        expected_name = Path(sys.executable).name.casefold()
+        self.assertIn(expected_name, [name.casefold() for name in self.api.blockers(self.workspace.name)])
+        with patch.object(self.api, "_run_elevated_stop_blockers") as run_uac:
+            result = self.api.stop_blockers(self.workspace.name, elevate=True)
+            run_uac.assert_not_called()
+        self.assertIn(expected_name, [name.casefold() for name in result["stopped"]])
+        self.assertEqual(result["remaining"], [])
+        self.assertFalse(result["cancelled"])
+        self.assertIsNotNone(holder.wait(timeout=5))
+        # Unrelated process outside install directory must remain untouched.
+        self.assertIsNone(unrelated.poll())
 
     def test_real_wow64_current_directory_and_occupancy(self):
         executable = Path(os.environ.get("WINDIR", "C:/Windows")) / "SysWOW64" / "cmd.exe"

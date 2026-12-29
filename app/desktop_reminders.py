@@ -38,8 +38,9 @@ class DesktopReminders(PetReminders):
                 or not self.manager.enabled('global-agents') or record.global_agent not in bus.agents):
             return ''
         agent = record.global_agent
-        if (bus.records.get(agent) is record or bus.member_sessions.get(agent) is record
-                or record.im_channel and any(state is record for state, _ in bus.im_channel.channels.values())):
+        if bus.im_channel.is_external(record):
+            return ''
+        if bus.records.get(agent) is record or bus.member_sessions.get(agent) is record:
             return self.binding
         return ''
 

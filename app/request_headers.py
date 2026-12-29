@@ -1,6 +1,7 @@
 """User-editable headers for Umeko's built-in model transports only."""
 import re
 import urllib.request
+from .credentials import provider_key
 
 DEFAULTS = [
     {'id': 'content-type', 'name': 'Content-Type', 'value': 'application/json', 'enabled': True},
@@ -44,14 +45,44 @@ def validate(value):
     return rows
 
 
+KEY_ERRORS = {
+    'semicolon': 'API Key 中含有中文分号「；」。请在供应商设置中只粘贴密钥，去掉分号和附加文字。',
+    'spaces': 'API Key 中含有空格或换行。请在供应商设置中重新粘贴完整的单行密钥。',
+    'characters': 'API Key 中含有中文标点或不可见字符。请在供应商设置中只粘贴密钥。',
+    'prefix': 'API Key 带有额外的前缀。请只粘贴密钥，去掉 Bearer 或供应商名称。',
+    'length': 'API Key 展开后的请求头过长。请检查密钥和自定义请求头。',
+}
+
+
+def key_issue(key):
+    """Safe to display verbatim. Never echo part of a credential."""
+    if '；' in key:
+        return KEY_ERRORS['semicolon']
+    if re.match(r'(?i)^(?:bearer[ ]+|(?:openai|kimi|anthropic|api[-_ ]?key)[:：])', key):
+        return KEY_ERRORS['prefix']
+    if any(c.isspace() for c in key):
+        return KEY_ERRORS['spaces']
+    if not key.isascii() or not key.isprintable():
+        return KEY_ERRORS['characters']
+    if len(key) > 4096:
+        return KEY_ERRORS['length']
+    return ''
+
+
 def build(value, provider):
     rows = validate(value if value is not None else [])
     protocol = 'anthropic' if provider.get('api') == 'anthropic' else 'openai'
     rows = [row for row in rows if SCOPES.get(row['id'], protocol) == protocol]
-    headers = {row['name']: row['value'].replace('{{apiKey}}', provider.get('key', ''))
+    key = ''
+    if any(row['enabled'] and '{{apiKey}}' in row['value'] for row in rows):
+        key = provider_key(provider)
+        issue = key_issue(key)
+        if issue:
+            raise ValueError(issue)
+    headers = {row['name']: row['value'].replace('{{apiKey}}', key)
                for row in rows if row['enabled']}
     if any(len(text) > 4096 or any(ord(c) < 32 or ord(c) == 127 or ord(c) > 255 for c in text) for text in headers.values()):
-        raise ValueError('展开密钥后的请求头值无效或超过 4096 字符')
+        raise ValueError(KEY_ERRORS['length'])
     # Prevent urllib/undici from silently restoring disabled or renamed defaults.
     present = {name.lower() for name in headers}
     omitted = {row['name'].lower() for row in rows if not row['enabled']}

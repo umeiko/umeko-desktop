@@ -84,6 +84,7 @@ class PiManagement(QObject):
         self._extension_details = {}
         self._global_target = None
         self._extensions_context = None
+        self._job_release_pending = False
         backups = controller.store.directory / "pi-backups"
         if backups.is_dir():
             saved = sorted(p for p in backups.iterdir() if p.is_dir() and (p / "restore.json").is_file())
@@ -106,9 +107,9 @@ class PiManagement(QObject):
     @Slot(str)
     def loadExtensionDetails(self, extension_id):
         if self._busy: return
-        context = self._context()
+        _, cwd, agent_dir, agent = self._context()
         self._extension_details = {"id":extension_id, "busy":True}
-        self._start("details", "正在读取扩展说明…", lambda: resource_command(*context,action="details",id=extension_id),
+        self._start("details", "正在读取扩展说明…", lambda: resource_command(self.controller._release, cwd, agent_dir, agent, action="details", id=extension_id),
                     catalog=('extension-details', {'extensionId': extension_id}))
 
     @Slot(str, str)
@@ -121,8 +122,8 @@ class PiManagement(QObject):
         record = self.controller._view
         if mode == "global":
             self._global_target = (record, row["path"])
-            context = self._context()
-            self._start("enable-global", "正在保存扩展配置…", lambda: resource_command(*context,action="enable-global",id=extension_id))
+            _, cwd, agent_dir, agent = self._context()
+            self._start("enable-global", "正在保存扩展配置…", lambda: resource_command(self.controller._release, cwd, agent_dir, agent, action="enable-global", id=extension_id))
             return
         record.extension_modes[row["path"]] = mode
         self._save_modes(record)
@@ -156,7 +157,9 @@ class PiManagement(QObject):
     def _capability_catalog(self, record):
         from .pi_capabilities import catalog
         owner = 'builtin:widget-tools'
-        registered = [tool for tool in catalog(record.resources) if tool['owner'] != owner]
+        registered = [tool for tool in catalog(record.resources) if tool['owner'] != owner
+                      and not (tool['name'] == 'browser_use' and tool['owner'] == 'builtin:umeko-control'
+                               and not self.controller.browserControl.available(record))]
         # Widget declarations remain configurable while Pi excludes the tool.
         widgets = [{"name": tool["name"], "description": tool["description"], "owner": owner,
                     "source": owner, "exposure": "direct"}
@@ -293,9 +296,9 @@ class PiManagement(QObject):
     @Slot(str)
     def checkExtensionUpdate(self, extension_id):
         if self._busy or self.controller.kernelBusy: return
-        context = self._context()
+        _, cwd, agent_dir, agent = self._context()
         self._extension_update = {"id": extension_id, "status": "checking", "message": "正在检查扩展更新…"}
-        self._start("extension-check", "正在检查扩展更新…", lambda: resource_command(*context, action="check-update", id=extension_id))
+        self._start("extension-check", "正在检查扩展更新…", lambda: resource_command(self.controller._release, cwd, agent_dir, agent, action="check-update", id=extension_id))
 
     @Slot(str, result=bool)
     def saveNpmConfig(self, raw):
@@ -333,6 +336,7 @@ class PiManagement(QObject):
     def _start(self, name, status, work, catalog=None):
         if self._busy or self.controller.kernelBusy: return
         self._job_context = self._resource_key()
+        self._job_release_pending = getattr(self.controller, '_pending_kernel_candidate', None) is not None
         self._busy, self._status = True, status
         self.changed.emit()
         if catalog:
@@ -340,7 +344,12 @@ class PiManagement(QObject):
             if self.controller._pool.query_catalog(self.controller._view, kind,
                     lambda result: self._finished('pi-admin:' + name, result), **arguments):
                 return
-        self.controller._job("pi-admin:" + name, work)
+        def guarded():
+            wait_kernel = getattr(self.controller, '_wait_for_startup_kernel_verification', None)
+            if callable(wait_kernel):
+                wait_kernel()
+            return work()
+        self.controller._job("pi-admin:" + name, guarded)
 
     def _resource_key(self):
         c = self.controller
@@ -348,8 +357,8 @@ class PiManagement(QObject):
 
     def _scan(self, apply=False):
         if self._busy or self.controller.kernelBusy: return
-        context = self._context()
-        self._start("reload" if apply else "scan", "正在读取 Pi 扩展…", lambda: resource_command(*context, action="scan"),
+        _, cwd, agent_dir, agent = self._context()
+        self._start("reload" if apply else "scan", "正在读取 Pi 扩展…", lambda: resource_command(self.controller._release, cwd, agent_dir, agent, action="scan"),
                     catalog=('extensions', {}) if not apply else None)
 
     @Slot()
@@ -363,8 +372,8 @@ class PiManagement(QObject):
     @Slot(str, bool)
     def setExtensionEnabled(self, extension_id, enabled):
         if self._busy or self.controller.kernelBusy: return
-        context = self._context()
-        self._start("toggle", "正在保存扩展配置…", lambda: resource_command(*context, action="toggle", id=extension_id, enabled=enabled))
+        _, cwd, agent_dir, agent = self._context()
+        self._start("toggle", "正在保存扩展配置…", lambda: resource_command(self.controller._release, cwd, agent_dir, agent, action="toggle", id=extension_id, enabled=enabled))
 
     @Slot(str)
     def uninstallPackage(self, extension_id):
@@ -374,15 +383,15 @@ class PiManagement(QObject):
         row = next((item for item in self._extensions if item.get('id') == extension_id), None)
         if not row or row.get('source') in ('', 'builtin', 'local', None):
             raise ValueError('Only a registered third-party package can be removed')
-        context = self._context()
-        release, cwd, agent_dir, agent = context
+        _, cwd, agent_dir, agent = self._context()
         if agent.get('safeMode'): raise ValueError('Leave recovery mode before removing a package')
         source, local = row['source'], row.get('scope') == 'project'
         if not Path(source).is_absolute() and not re.match(r'^(npm:|git:|https?:|ssh:|git@)', source):
             source = os.path.abspath((cwd / '.pi' if local else agent_dir) / source)
         def uninstall():
+            release = self.controller._release
             remove_package(release, cwd, agent_dir, source, local, npm_config=agent)
-            return resource_command(*context, action='scan')
+            return resource_command(release, cwd, agent_dir, agent, action='scan')
         self._start('remove', '正在卸载 Pi 扩展包…', uninstall)
 
     @Slot()
@@ -419,16 +428,17 @@ class PiManagement(QObject):
             self._install_state, self._install_message = "failed", str(exc)
             self.changed.emit()
             return
-        release, cwd, agent_dir, agent = context
+        _, cwd, agent_dir, agent = context
         target = "项目 " + str(cwd) if local else "全局 " + str(agent_dir)
         self._install_cancel=threading.Event()
         cancel=self._install_cancel
         def install():
+            release = self.controller._release
             install_package(release, cwd, agent_dir, source, local, npm_config=agent,
                 progress=self.installProgress.emit,cancelled=cancel.is_set)
             # Installation has succeeded even if a separate damaged config prevents scanning.
             try:
-                rows = resource_command(*context, action="scan")
+                rows = resource_command(release, cwd, agent_dir, agent, action="scan")
                 warning = ""
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 rows, warning = [], "\n列表读取失败：" + str(exc)[:250]
@@ -448,8 +458,11 @@ class PiManagement(QObject):
         workspace = c._view.workspace
         if local and (not workspace or not Path(workspace).is_dir()):
             raise ValueError(self.mcp_text('workspace'))
+        # A remote project's MCP configuration is the server's .pi/mcp.json.
+        from .remote_project_config import remote_project
+        remote = remote_project(c, c._view) if local else None
         return {'release': release, 'cwd': cwd, 'agentDir': agent_dir, 'agent': agent,
-                'record': c._view, 'workspace': workspace, 'local': local}
+                'record': c._view, 'workspace': workspace, 'local': local, 'remote': remote}
 
     @Slot(object)
     def _progress_mcp(self, rows):
@@ -538,6 +551,9 @@ class PiManagement(QObject):
         if self._busy or self.controller.kernelBusy:
             raise ValueError(self.mcp_text('busy'))
         checking = action == 'mcp-check'
+        if context.get('remote'):
+            # Never test-start or prepare a server project's MCP server on this computer.
+            values = {**values, 'probe': False, 'remoteProject': True}
         testing = checking and values.get('probe', True)
         cancelled = threading.Event() if testing else None
         payload = {'cwd': str(context['cwd']), 'agentDir': str(context['agentDir']),
@@ -547,10 +563,17 @@ class PiManagement(QObject):
         payload['progress'] = progress is not None
         references = re.findall(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\{env:([A-Za-z_][A-Za-z0-9_]*)\}|--bearer-token-env-var[ =]["\']?([A-Za-z_][A-Za-z0-9_]*)', values.get('text', ''))
         payload['env'] = {name: os.environ[name] for match in references for name in match if name and name in os.environ}
+        remote = context.get('remote')
         def run():
+            if remote:
+                from .remote_mcp import run_on_server_copy
+                return run_on_server_copy(self.controller, context, remote, action, lambda staged: run_local(staged))
+            return run_local(None)
+        def run_local(staged):
             from .windows_job import run_managed
             flag = {'mcp-check': '--mcp-check-add', 'mcp-add': '--mcp-commit-add', 'mcp-remove': '--mcp-remove'}[action]
-            command = [node_executable(), str(context['release'] / 'bridge.mjs'), flag]
+            active_release = self.controller._release
+            command = [node_executable(), str(active_release / 'bridge.mjs'), flag]
             if cancelled:
                 command.append('--mcp-cancel-stdin')
             options = dict(text=True, encoding='utf-8', env=npm_environment(context['agent']), creationflags=CREATE_NO_WINDOW)
@@ -561,7 +584,7 @@ class PiManagement(QObject):
                     cache = context['agentDir'] / 'mcp-uvx'
                     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
                     stage = tempfile.mkdtemp(prefix='batch-', dir=cache)
-                data = json.dumps({**payload, **({'stage': stage} if stage else {})})
+                data = json.dumps({**payload, **({'cwd': str(staged)} if staged else {}), **({'stage': stage} if stage else {})})
                 timeout = 175 if managed else 45 if checking else 25
                 if progress is not None or stage:
                     result = self._read_mcp_progress(command, data, options, timeout, cancelled)
@@ -599,10 +622,11 @@ class PiManagement(QObject):
             preview = public_mcp_check(result, local, english)
             entries = {row['name']: row['config'] for row in result['entries']}
             prepared = {'context': context, 'text': json.dumps({'mcpServers': entries}),
-                        'snapshot': result['snapshot'], 'replace': args.get('replace', False), 'managed': result.get('managed', False),
+                        'snapshot': result['snapshot'], 'replace': args.get('replace', False), 'managed': result.get('managed', False) and not context['remote'],
                         'stage': result.get('stage'), 'uvReady': result.get('uvReady', []),
                         'loading': [{'name': row['name'], 'scope': row['scope'],
-                                     'state': 'disabled' if row['config'].get('enabled') is False else 'starting'}
+                                     **({'state': 'remote', 'remote': True} if context['remote'] and row['scope'] == 'project' else
+                                        {'state': 'disabled' if row['config'].get('enabled') is False else 'starting'})}
                                     for row in result['entries']]}
             callback(prepared, preview)
         def report(rows):
@@ -623,7 +647,11 @@ class PiManagement(QObject):
                 c = self.controller
                 scope = 'project' if context['local'] else 'global'
                 deferred = c._pool.protected(context['record'])
-                c._reload_mcp_scope(scope, context['workspace'], prepared['loading'])
+                if context['remote']:
+                    # Server project entries never connect here: update the list, keep Pi running.
+                    c.remoteProjectConfig.apply_saved_mcp(context['workspace'], result.get('remoteText'))
+                else:
+                    c._reload_mcp_scope(scope, context['workspace'], prepared['loading'])
                 callback({'ok': True, 'result': {'deferred': deferred}})
             else:
                 issue = result.get('issue') or {'code': 'unavailable'}
@@ -641,6 +669,10 @@ class PiManagement(QObject):
         if not identifier.startswith('mcp:') or scope not in ('global', 'project') or record.cowork or record.global_agent:
             raise ValueError(self.mcp_text('changed'))
         context = self.mcp_context(scope == 'project')
+        if context['remote']:
+            # Checked against the server file when the removal runs (remote_mcp.run_on_server_copy).
+            path = self.controller.remoteProjectConfig.mcp_display(context['remote'])
+            return {'context': context, 'scope': scope, 'name': name, 'path': path, 'modified': None}
         path = context['cwd'] / '.pi/mcp.json' if scope == 'project' else context['agentDir'] / 'mcp.json'
         try:
             modified = path.stat()
@@ -652,7 +684,7 @@ class PiManagement(QObject):
         context = prepared['context']
         self._check_mcp_context(context)
         try:
-            unchanged = prepared['path'].stat().st_mtime_ns == prepared['modified']
+            unchanged = context['remote'] is not None or prepared['path'].stat().st_mtime_ns == prepared['modified']
         except OSError:
             unchanged = False
         if not unchanged:
@@ -661,7 +693,10 @@ class PiManagement(QObject):
             if result.get('ok'):
                 c = self.controller
                 deferred = c._pool.protected(context['record'])
-                c._reload_mcp_scope(prepared['scope'], context['workspace'], removed=prepared['name'])
+                if context['remote']:
+                    c.remoteProjectConfig.apply_saved_mcp(context['workspace'], result.get('remoteText'))
+                else:
+                    c._reload_mcp_scope(prepared['scope'], context['workspace'], removed=prepared['name'])
                 callback({'ok': True, 'result': {'deferred': deferred}})
             else:
                 issue = result.get('issue') or {'code': 'unavailable'}
@@ -698,9 +733,10 @@ class PiManagement(QObject):
     @Slot()
     def openTerminal(self):
         if self._busy or self.controller.kernelBusy: return
-        release, cwd, agent_dir, agent = self._context()
+        _, cwd, agent_dir, agent = self._context()
         directory, root = self.controller.store.directory, self.controller.root
         def prepare():
+            release = self.controller._release
             try:
                 resource_command(release, cwd, agent_dir, agent, action="scan")
             except RuntimeError:
@@ -720,6 +756,9 @@ class PiManagement(QObject):
         if self._busy or c.kernelBusy: return
         old = c.store.data["agent"].get("safeMode", False)
         try:
+            from .database import release
+            for record in c._pool.records.values():
+                release(record)
             c.store.data["agent"]["safeMode"] = enabled
             c.store.save()
         except (OSError, RuntimeError):
@@ -731,6 +770,9 @@ class PiManagement(QObject):
     @Slot()
     def restoreFactory(self):
         c = self.controller
+        if getattr(c, '_pending_kernel_candidate', None) is not None:
+            c._begin_startup_kernel_verification()
+            return c.toast.emit("请等待当前任务结束")
         if self._busy or c.kernelBusy: return
         if any(record.busy for record in c._pool.records.values()):
             return c.toast.emit("请等待所有任务结束后恢复 Pi 内核")
@@ -787,6 +829,11 @@ class PiManagement(QObject):
     def _apply_finished(self, name, result):
         action, c = name.split(":", 1)[1], self.controller
         self._busy = False
+        release_pending, self._job_release_pending = self._job_release_pending, False
+        if release_pending and self._job_context is not None:
+            current_key = self._resource_key()
+            if self._job_context[0] == current_key[0] and self._job_context[2] == current_key[2]:
+                self._job_context = current_key
         if action == "details":
             self._extension_details = ({**result["value"], "busy":False} if result["ok"] else {**self._extension_details,"busy":False,"error":str(result["value"])}) if self._job_context == self._resource_key() else {}
             self._status = self._extension_details.get("error", "")

@@ -28,6 +28,19 @@ function fixture() {
   return {queue,run,release,calls,native,returned,publications,aborted,edited};
 }
 
+test("desktop chat source survives interrupts and deferred delivery without changing user text", async () => {
+  for (const type of ["steer", "follow-up"]) {
+    const f=fixture();
+    await f.queue.submit({type,text:"你好",fromPet:true});
+    f.release();
+    await f.run;
+    assert.equal(f.calls.length,2);
+    assert.equal(f.calls[1].text,"你好");
+    assert.equal(f.calls[1].fromPet,true);
+    assert.equal(f.aborted.length,type==="steer" ? 1 : 0);
+  }
+});
+
 test("model-changing follow-ups preserve FIFO request snapshots after the running turn",async()=>{
   const f=fixture();
   const second={type:"follow-up",messageId:"second",text:"Use the new choice",

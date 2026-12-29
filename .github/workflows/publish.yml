@@ -12,9 +12,9 @@ on:
         required: true
         type: string
       platforms:
-        description: Publish stable release platforms (macOS Intel only in .0 releases) or Windows first
+        description: Publish the selected verified platforms (macOS Intel only in .0 releases)
         type: choice
-        options: [all, windows]
+        options: [all, windows, windows-macos-arm64]
         default: all
       replace_existing:
         description: Explicitly overwrite the existing same-version assets and retarget its tag

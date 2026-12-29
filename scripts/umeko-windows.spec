@@ -6,23 +6,38 @@ from PyInstaller.utils.hooks import collect_all
 
 root = Path(SPECPATH).parent
 runtime_files = (
+    'package.json',
     'coordinator-skills.mjs',
     'cowork-tools.mjs',
+    'pi-web-network.mjs',
     'cowork-local.mjs',
+    'quick-ocr.mjs',
     'study-pdf.mjs',
     'cowork-subagents.mjs',
     'skills.mjs',
+    'database-mcp.mjs',
     'markdown-preview.mjs',
     'math-service.mjs',
+    'mermaid-service.cjs',
     'session-capabilities.mjs',
     'tool-visibility.mjs',
     'conversation-search.mjs',
     'session-files.mjs',
+    'context-tokens.mjs',
+    'session-archive-files.mjs',
+    'session-archive-index.mjs',
+    'tool-spill.mjs',
+    'session-archive.mjs',
+    'session-fork.mjs',
     'update-engine.mjs',
+    'pet-catalog.mjs',
     'update-cleanup.mjs',
     'widget-market.mjs',
     'async-compaction.mjs',
+    'compaction-policy.mjs', 'context-recovery.mjs',
     'bridge.mjs',
+    'computer-use.mjs',
+    'browser-use.mjs',
     'desktop-output.mjs',
     'input-queue.mjs',
     'widget-messages.mjs',
@@ -33,6 +48,8 @@ runtime_files = (
     'recent-images.mjs',
     'auxiliary-vision.mjs',
     'generation.mjs',
+    'multimodal-tools.mjs',
+    'quotemem.mjs',
     'http-retry-boundary.mjs',
     'system-prompt.mjs',
     'side-chat.mjs',
@@ -43,6 +60,7 @@ runtime_files = (
     'apply-patch.mjs',
     'read-text.mjs',
     'subagents.mjs',
+    'batch.mjs',
     'subagent-admission.mjs',
     'subagent-sdk.mjs',
     'subagent-settings.mjs',
@@ -53,12 +71,16 @@ runtime_files = (
     'network-retry.mjs',
     'pi-commands.mjs',
     'umeko-control.mjs',
+    'user-hooks.mjs',
     'umeko-documents.mjs',
     'umeko-operations.json',
     'webview-component.mjs',
     'webview-component.json',
+    'external-pi-bridge.mjs',
+    'external-pi-extension.mjs',
 )
 data_files = (
+    ('runtime/skills', 'runtime/skills'),
     ('bundled-skills', 'bundled-skills'),
     ('cowork-skills', 'cowork-skills'),
     ('build/desktop-plugin-resources', 'desktop-plugin-resources'),
@@ -70,6 +92,7 @@ data_files = (
     ('app/provider-presets.json', 'app'),
     ('app/icons', 'app/icons'),
     ('runtime/umeko-docs', 'runtime/umeko-docs'),
+    ('docs/releases', 'docs/releases'),
     ('build/webview-support', 'webview-support'),
     ('build/build-info.json', '.'),
     ('build/provider-resources', 'provider-resources'),
@@ -78,13 +101,24 @@ data_files = (
 )
 datas = [(str(root / path), destination) for path, destination in data_files]
 datas += [(str(root / "runtime" / name), "runtime") for name in runtime_files]
+cua_bundle = root / "build/local-capabilities/umeko-cua-win-x64.zip"
+if cua_bundle.is_file():
+    datas.append((str(cua_bundle), "local-capabilities"))
 binaries = [
     (str(root / "build/notification-runtime/umeko_notifications.dll"), "notification-runtime"),
     (str(root / "build/command-host/umeko-command-host.exe"), "command-host"),
     (str(root / "build/system-snapshot/umeko-system-snapshot.exe"), "system-snapshot"),
+    (str(root / "build/local-capabilities/umeko-data-launcher.exe"), "local-capabilities"),
+    (str(root / "build/local-capabilities/umeko-local-capabilities.exe"), "local-capabilities"),
+    (str(root / "build/pet-speech/umeko_pet_speech.dll"), "pet-speech"),
+    (str(root / "build/pet-soul/umeko_pet_soul.dll"), "pet-soul"),
+    (str(root / "build/umeko-core/umeko_core.dll"), "umeko-core"),
 ]
+transcript_worker = root / "build/transcript-worker/umeko-transcript-worker.exe"
+if transcript_worker.is_file():
+    binaries.append((str(transcript_worker), "transcript-worker"))
 hidden_imports = ["zoneinfo"]
-for package in ("pypinyin", "tzdata"):
+for package in ("pypinyin", "tzdata", "sspilib"):
     package_data, package_binaries, package_imports = collect_all(package)
     datas += package_data
     binaries += package_binaries
@@ -99,6 +133,8 @@ analysis = Analysis(
 )
 modules = PYZ(analysis.pure)
 entry = dict(exclude_binaries=True, icon=str(root / "app/icons/app.ico"))
-desktop = EXE(modules, analysis.scripts, [], name="Umeko", console=False, **entry)
+# The desktop process keeps PyInstaller's default manifest and adds the Windows segment heap.
+desktop = EXE(modules, analysis.scripts, [], name="Umeko", console=False,
+              manifest=str(root / "scripts/umeko-windows.manifest"), **entry)
 cli = EXE(modules, analysis.scripts, [], name="Umeko-cli", console=True, **entry)
 bundle = COLLECT(desktop, cli, analysis.binaries, analysis.datas, name="Umeko")

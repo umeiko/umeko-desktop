@@ -9,6 +9,11 @@ SectionCard {
     readonly property bool hasModel: !!(saved && saved.providerId && saved.model)
     readonly property bool voiceInputEnabled: !!(saved && saved.voiceInputEnabled)
     readonly property string microphoneId: (saved && saved.microphoneId) || ""
+    readonly property var correctionChoices: [
+        {providerId: "", model: "", label: I18n.t("不纠错")}
+    ].concat(backend.transcriptionCorrectionModels)
+    readonly property int correctionIndex: Math.max(0, correctionChoices.findIndex(
+        row => row.providerId === (saved?.correctionProviderId || "") && row.model === (saved?.correctionModel || "")))
     readonly property var microphoneChoices: {
         if (!backend || !backend.voiceInput) return []
         const rows = (backend.voiceInput.audioInputDevices || []).slice()
@@ -22,9 +27,14 @@ SectionCard {
         microphonePicker.currentIndex = Math.max(0, microphoneChoices.findIndex(row => row.id === microphoneId))
     }
 
+    function syncCorrectionPicker() {
+        if (correctionPicker) correctionPicker.currentIndex = root.correctionIndex
+    }
+
     Component.onCompleted: {
         if (backend && backend.voiceInput) backend.voiceInput.refreshAudioDevices()
         Qt.callLater(syncMicPicker)
+        Qt.callLater(syncCorrectionPicker)
     }
     Component.onDestruction: {
         if (backend && backend.voiceInput) backend.voiceInput.stopMicTest()
@@ -39,6 +49,7 @@ SectionCard {
         }
     }
     onMicrophoneIdChanged: Qt.callLater(syncMicPicker)
+    onCorrectionIndexChanged: Qt.callLater(syncCorrectionPicker)
 
     ColumnLayout {
         width: parent.width; spacing: 12
@@ -147,6 +158,38 @@ SectionCard {
             Layout.fillWidth: true
             visible: !!backend && !!backend.voiceInput && backend.voiceInput.testStatus.length > 0
             text: backend && backend.voiceInput ? I18n.t(backend.voiceInput.testStatus) : ""
+            color: Theme.muted; wrapMode: Text.Wrap
+            font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+        }
+
+        Rectangle {
+            Layout.fillWidth: true; Layout.topMargin: 2; Layout.bottomMargin: 2
+            height: 1; color: Theme.line
+        }
+        Text {
+            text: I18n.t("文本纠错"); color: Theme.ink
+            font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold
+        }
+        Picker {
+            id: correctionPicker
+            objectName: "transcriptionCorrectionModel"
+            Layout.fillWidth: true
+            plainText: true
+            model: root.correctionChoices.map(row => row.label)
+            onModelChanged: Qt.callLater(root.syncCorrectionPicker)
+            onActivated: index => {
+                const choice = root.correctionChoices[index]
+                if (!choice) return
+                backend.saveMultimodalSettings(JSON.stringify({transcription: {
+                    correctionProviderId: choice.providerId, correctionModel: choice.model
+                }}))
+                Qt.callLater(root.syncCorrectionPicker)
+            }
+            Accessible.name: I18n.t("文本纠错")
+        }
+        Text {
+            Layout.fillWidth: true
+            text: I18n.t("使用聊天模型纠正麦克风转写结果。")
             color: Theme.muted; wrapMode: Text.Wrap
             font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
         }

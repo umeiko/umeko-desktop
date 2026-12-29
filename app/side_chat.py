@@ -370,6 +370,8 @@ class SideChat(QObject):
                 items.append(item)
             accepted = True
         if accepted:
+            from .remote_attachments import service as remote_attachments
+            remote_attachments(self.controller).stage(record, lambda: self._state(record).attachments, self.changed.emit)
             self.changed.emit()
         return accepted
 
@@ -399,7 +401,9 @@ class SideChat(QObject):
     # ----- questions -----------------------------------------------------------
     @Slot(str, result=bool)
     def ask(self, text):
-        return self._submit(text)
+        # Each side question runs in a one-shot worker with no steering
+        # channel, so "after the current tool round" queues like "after task".
+        return self._submit(text, priority=getattr(self.controller, "runningInputDelivery", "afterTask") == "sendNow")
 
     @Slot(str, result=bool)
     def steer(self, text):
@@ -435,6 +439,9 @@ class SideChat(QObject):
         state = self._state(record)
         attachments = state.attachments if send_attachments else []
         if not question and not attachments:
+            return False
+        if any(item.get("uploading") for item in attachments):
+            self.controller.toast.emit("附件正在上传到服务器，上传完成后再发送")
             return False
         item = {"id": uuid.uuid4().hex, "question": question, "answer": "", "state": "queued",
                 "timestamp": int(time.time() * 1000)}
@@ -482,7 +489,7 @@ class SideChat(QObject):
             record.side_running = True
             requested_model = item.get("model", "")
             gateway = getattr(self.controller, "gateway", None)
-            model_info = next((row for row in gateway.models() if row["id"] == requested_model), None) if gateway else None
+            model_info = next((row for row in gateway.models(include_hidden=True) if row["id"] == requested_model), None) if gateway else None
             question = attachment_prompt(item["question"], item.get("attachments", []))
             self.controller._write_pi({"type": "side_question", "id": item["id"], "question": question,
                                        "history": history, "model": requested_model, "modelInfo": model_info,

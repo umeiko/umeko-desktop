@@ -1,12 +1,14 @@
 """Persistent calendar and run history for the scheduled tasks Widget."""
 from __future__ import annotations
 
+from calendar import monthrange
 from collections import Counter
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -16,6 +18,36 @@ from zoneinfo import ZoneInfo
 # Windows/standalone Python may have no system IANA database. Keep the pinned
 # fallback as an importable zip; avoid installation or extraction at startup.
 sys.path.append(str(Path(__file__).resolve().parents[1] / "vendor/tzdata-2026.6-py2.py3-none-any.whl"))
+
+WEEKDAY_NAMES = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
+WEEKDAY_INDEX = {name: index for index, name in enumerate(WEEKDAY_NAMES)}
+CALENDAR_RECURRING = frozenset(('daily', 'weekly', 'monthly', 'weekdays'))
+
+
+def _parse_local_time(value) -> time:
+    if not isinstance(value, str):
+        raise ValueError('Local time must be HH:MM or HH:MM:SS')
+    text = value.strip()
+    if re.fullmatch(r'\d:\d{2}(?::\d{2})?', text):
+        text = '0' + text
+    parsed = time.fromisoformat(text)
+    if parsed.tzinfo is not None:
+        raise ValueError('Specify the time zone separately')
+    return parsed
+
+
+def _normalize_weekdays(values) -> tuple[str, ...]:
+    if not isinstance(values, (list, tuple)) or not values:
+        raise ValueError('Select at least one weekday (mon..sun)')
+    normalized = set()
+    for item in values:
+        if not isinstance(item, str):
+            raise ValueError('Weekdays must be strings from mon..sun')
+        key = item.strip().lower()
+        if key not in WEEKDAY_INDEX:
+            raise ValueError('Invalid weekday: ' + item)
+        normalized.add(key)
+    return tuple(name for name in WEEKDAY_NAMES if name in normalized)
 
 
 @dataclass(frozen=True)
@@ -27,21 +59,48 @@ class Schedule:
     interval_value: str = '1'
     interval_unit: str = 'minutes'
     anchor_at: int | float | None = None
+    weekdays: tuple[str, ...] = ()
+    day_of_month: int | None = None
 
     def __post_init__(self):
-        # Calendar recurrences are read-only compatibility for early PR builds.
-        # The Widget and Agent creation API expose only once / interval.
-        if self.frequency not in {'once', 'interval', 'daily', 'weekly', 'weekdays'}:
+        if self.frequency not in {'once', 'interval', 'daily', 'weekly', 'monthly', 'weekdays'}:
             raise ValueError('Unknown schedule frequency')
         if self.frequency == 'interval':
+            if self.weekdays or self.day_of_month is not None:
+                raise ValueError('Use an interval and unit for an interval timer')
             self.interval_us()
             if self.anchor_at is not None:
                 self.timestamp_us(self.anchor_at)
             return
-        if not isinstance(self.first_date, date) or not isinstance(self.local_time, time):
-            raise ValueError('Date and local time are required')
+        if not isinstance(self.local_time, time):
+            raise ValueError('Local time is required')
         if self.local_time.tzinfo is not None:
             raise ValueError('Specify the time zone separately')
+        if self.first_date is not None and not isinstance(self.first_date, date):
+            raise ValueError('First date must be a valid date')
+        if self.frequency == 'once':
+            if not isinstance(self.first_date, date):
+                raise ValueError('Date and local time are required')
+            if self.weekdays or self.day_of_month is not None:
+                raise ValueError('One-time schedules cannot include recurrence fields')
+        elif self.frequency == 'weekly':
+            if self.day_of_month is not None:
+                raise ValueError('Weekly schedules cannot include day_of_month')
+            if self.weekdays:
+                if not isinstance(self.weekdays, tuple) or any(day not in WEEKDAY_INDEX for day in self.weekdays):
+                    raise ValueError('Weekdays must be valid weekday names')
+                if len(set(self.weekdays)) != len(self.weekdays):
+                    raise ValueError('Duplicate weekdays are not allowed')
+            elif self.first_date is None:
+                raise ValueError('Weekly schedules require weekdays')
+        elif self.frequency == 'monthly':
+            if self.weekdays:
+                raise ValueError('Monthly schedules cannot include weekdays')
+            if isinstance(self.day_of_month, bool) or not isinstance(self.day_of_month, int) or not 1 <= self.day_of_month <= 31:
+                raise ValueError('Monthly schedules require day_of_month between 1 and 31')
+        else:
+            if self.weekdays or self.day_of_month is not None:
+                raise ValueError('Daily schedules cannot include weekdays or day_of_month')
         ZoneInfo(self.zone)
 
     @staticmethod
@@ -85,16 +144,32 @@ class Schedule:
             self.timestamp_us(Decimal(candidate) / 1000000)
             return candidate / 1000000
         zone = ZoneInfo(self.zone)
-        day = max(self.first_date, datetime.fromtimestamp(timestamp, zone).date())
+        today = datetime.fromtimestamp(timestamp, zone).date()
+        start_day = max(self.first_date, today) if self.first_date is not None else today
         if self.frequency == 'once':
-            if day != self.first_date:
+            if start_day != self.first_date:
                 return None
-            candidate = self._timestamp(day, zone)
+            candidate = self._timestamp(start_day, zone)
             return candidate if candidate > timestamp else None
+        if self.frequency == 'monthly':
+            year, month = start_day.year, start_day.month
+            while True:
+                target_day = date(year, month, min(self.day_of_month, monthrange(year, month)[1]))
+                if target_day >= start_day:
+                    candidate = self._timestamp(target_day, zone)
+                    if candidate > timestamp:
+                        return candidate
+                if month == 12:
+                    year, month = year + 1, 1
+                else:
+                    month += 1
+        target_weekdays = ({WEEKDAY_INDEX[name] for name in self.weekdays} if self.weekdays
+                           else ({self.first_date.weekday()} if self.first_date is not None else set()))
+        day = start_day
         while True:
             matches = (self.frequency == 'daily'
                        or self.frequency == 'weekdays' and day.weekday() < 5
-                       or self.frequency == 'weekly' and day.weekday() == self.first_date.weekday())
+                       or self.frequency == 'weekly' and day.weekday() in target_weekdays)
             if matches:
                 candidate = self._timestamp(day, zone)
                 if candidate > timestamp:
@@ -111,14 +186,20 @@ class Schedule:
         if self.frequency == 'interval':
             return {'frequency': 'interval', 'interval_value': str(self.interval_value),
                     'interval_unit': self.interval_unit, 'anchor_at': self.anchor_at, 'zone': 'UTC'}
-        return {'frequency': self.frequency, 'first_date': self.first_date.isoformat(),
-                'local_time': self.local_time.isoformat(), 'zone': self.zone}
+        data = {'frequency': self.frequency, 'local_time': self.local_time.isoformat(), 'zone': self.zone}
+        if self.first_date is not None:
+            data['first_date'] = self.first_date.isoformat()
+        if self.frequency == 'weekly' and self.weekdays:
+            data['weekdays'] = list(self.weekdays)
+        if self.frequency == 'monthly':
+            data['day_of_month'] = self.day_of_month
+        return data
 
     @classmethod
     def from_dict(cls, values: dict, *, now=None, system_zone='UTC') -> Schedule:
         frequency = values['frequency']
         if frequency == 'interval':
-            if {'at', 'day'} & values.keys():
+            if {'at', 'day', 'first_date', 'local_time', 'weekdays', 'day_of_month'} & values.keys():
                 raise ValueError('Use an interval and unit for a recurring timer')
             return cls('interval', interval_value=values['interval_value'], interval_unit=values['interval_unit'],
                        anchor_at=now if now is not None else values.get('anchor_at'))
@@ -146,9 +227,34 @@ class Schedule:
             cls.timestamp_us(instant.timestamp())
             return cls('once', instant.date(), instant.time(), 'UTC')
 
-        zone = values.get('zone', system_zone)
-        clock = time.fromisoformat(values['local_time'])
-        if frequency != 'once' or 'first_date' in values:
+        if {'at', 'delay_value', 'delay_unit', 'interval_value', 'interval_unit'} & values.keys():
+            raise ValueError('Do not mix countdown, interval, or absolute timestamp fields with calendar fields')
+        raw_zone = values.get('zone')
+        if raw_zone is not None and not isinstance(raw_zone, str):
+            raise ValueError('Time zone must be an IANA zone string')
+        zone = (raw_zone or '').strip() or system_zone or 'UTC'
+        clock = _parse_local_time(values['local_time'])
+        if frequency in CALENDAR_RECURRING:
+            if 'day' in values:
+                raise ValueError('Do not use day with recurring calendar schedules')
+            raw_first = values.get('first_date')
+            first = date.fromisoformat(raw_first) if raw_first else None
+            if frequency == 'weekly':
+                if 'day_of_month' in values:
+                    raise ValueError('Weekly schedules cannot include day_of_month')
+                weekdays = _normalize_weekdays(values['weekdays']) if 'weekdays' in values else ()
+                return cls('weekly', first, clock, zone, weekdays=weekdays)
+            if frequency == 'monthly':
+                if 'weekdays' in values:
+                    raise ValueError('Monthly schedules cannot include weekdays')
+                return cls('monthly', first, clock, zone, day_of_month=values.get('day_of_month'))
+            if {'weekdays', 'day_of_month'} & values.keys():
+                raise ValueError('Daily schedules cannot include weekdays or day_of_month')
+            return cls(frequency, first, clock, zone)
+
+        if {'weekdays', 'day_of_month'} & values.keys():
+            raise ValueError('One-time schedules cannot include recurrence fields')
+        if 'first_date' in values:
             if 'day' in values:
                 raise ValueError('Choose either day or first_date')
             return cls(frequency, date.fromisoformat(values['first_date']), clock, zone)
@@ -167,8 +273,9 @@ class Schedule:
 
 
 class ScheduledTasks:
-    def __init__(self, database):
+    def __init__(self, database, *, on_schedule_change=None):
         self.database = database
+        self.on_schedule_change = on_schedule_change
         with self._write() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS schedules (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, message TEXT NOT NULL,
@@ -196,10 +303,71 @@ class ScheduledTasks:
         return db
 
     @contextmanager
-    def _write(self):
+    def _write(self, *, schedules=False):
         with closing(self._connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             yield db
+            changed = schedules and db.total_changes > 0
+        if changed and self.on_schedule_change:
+            self.on_schedule_change()
+
+    def scheduled_sessions(self):
+        # Shared Super Agent timers belong to their creator, not every session
+        # that can see them. No prompts, titles or run history leave the worker.
+        with closing(self._connect()) as db:
+            return {row['owner'].removeprefix('session:') for row in db.execute(
+                """SELECT DISTINCT owner FROM schedules WHERE enabled=1 AND next_at IS NOT NULL
+                   AND owner LIKE 'session:%'""")}
+
+    def scheduled_session_details(self, now=None, *, include_paused_expiry=False):
+        # Privacy-preserving per-session timer summary for sidebar badges/tooltips.
+        # No prompts, titles, or run history leave the worker.
+        if now is None:
+            now = int(datetime.now(timezone.utc).timestamp())
+        details = {}
+        earliest_paused_oneshot = None
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                """SELECT owner, enabled, next_at, schedule, model_oneshot
+                   FROM schedules WHERE owner LIKE 'session:%'""").fetchall()
+        for row in rows:
+            session_id = row['owner'].removeprefix('session:')
+            if not session_id:
+                continue
+            enabled = bool(row['enabled'])
+            next_at = row['next_at']
+            if enabled and next_at is not None:
+                entry = details.setdefault(session_id, {
+                    'state': 'active', 'activeCount': 0, 'pausedCount': 0, 'nextAt': 0,
+                })
+                entry['activeCount'] += 1
+                next_ms = int(round(float(next_at) * 1000))
+                if next_ms > 0 and (entry['nextAt'] == 0 or next_ms < entry['nextAt']):
+                    entry['nextAt'] = next_ms
+                continue
+            if not enabled:
+                try:
+                    sched = Schedule.from_dict(json.loads(row['schedule']))
+                except (ValueError, TypeError, KeyError):
+                    continue
+                # Expired one-shots are completed timers, not paused schedules.
+                if sched.frequency == 'once':
+                    if row['model_oneshot']:
+                        continue
+                    future_due = sched.next_after(now)
+                    if future_due is None:
+                        continue
+                    if earliest_paused_oneshot is None or future_due < earliest_paused_oneshot:
+                        earliest_paused_oneshot = future_due
+                entry = details.setdefault(session_id, {
+                    'state': 'paused', 'activeCount': 0, 'pausedCount': 0, 'nextAt': 0,
+                })
+                entry['pausedCount'] += 1
+        for entry in details.values():
+            entry['state'] = 'active' if entry['activeCount'] > 0 else 'paused'
+        if include_paused_expiry:
+            return details, earliest_paused_oneshot
+        return details
 
     def bind_session(self, session):
         token, identifier = session.get('token'), session.get('id')
@@ -210,18 +378,21 @@ class ScheduledTasks:
         owner = 'agent:' + agent if agent else 'session:' + identifier if identifier else 'draft:' + token
         source = {key: session.get(key, '') for key in ('token', 'id', 'workspace')}
         if agent:source['timerAgentId'] = agent
+        promoted = False
         with self._write() as db:
             previous = db.execute('SELECT owner FROM session_owners WHERE token=?', (token,)).fetchone()
             if previous:
                 if not identifier:owner = previous['owner']
                 elif previous['owner'] != owner:
-                    db.execute('UPDATE schedules SET owner=? WHERE owner=?', (owner, previous['owner']))
+                    promoted = db.execute('UPDATE schedules SET owner=? WHERE owner=?', (owner, previous['owner'])).rowcount > 0
             if not identifier and owner.startswith('session:'):
                 source['id'] = owner.removeprefix('session:')
             db.execute('INSERT INTO session_owners VALUES (?,?) ON CONFLICT(token) DO UPDATE SET owner=excluded.owner', (token, owner))
             # Persist promotion from a draft to a native ID for app restarts.
             if identifier or not previous:
                 db.execute('UPDATE schedules SET source=? WHERE owner=?', (json.dumps(source), owner))
+        if promoted and self.on_schedule_change:
+            self.on_schedule_change()
         return owner, source
 
     def save(self, *, name, message, schedule, enabled, now, task_id=None, profile='', owner='', source=None, target='main', model_oneshot=False):
@@ -231,7 +402,7 @@ class ScheduledTasks:
         if enabled and next_at is None:
             raise ValueError('Schedule has no future occurrence')
         model_oneshot = bool(model_oneshot and enabled and schedule.frequency == 'once')
-        with self._write() as db:
+        with self._write(schedules=True) as db:
             if task_id is None and model_oneshot:
                 # Reuse only a proven model-created, automatically expired slot.
                 # The same transaction protects quota and concurrent create/claim.
@@ -258,7 +429,7 @@ class ScheduledTasks:
         return task_id
 
     def set_enabled(self, task_id, enabled, now, *, owner=None):
-        with self._write() as db:
+        with self._write(schedules=True) as db:
             task = self._task(db, task_id, owner)
             # An explicit pause transfers control back to the user/ordinary API.
             if not enabled:db.execute('UPDATE schedules SET model_oneshot=0 WHERE id=?', (task_id,))
@@ -300,7 +471,7 @@ class ScheduledTasks:
         per task per poll so a long absence cannot block the dispatcher indefinitely.
         """
         claimed = []
-        with self._write() as db:
+        with self._write(schedules=True) as db:
             tasks = db.execute('''SELECT * FROM schedules WHERE enabled=1 AND next_at<=?
                                   ORDER BY next_at, id''', (now,)).fetchall()
             for task in tasks:
@@ -323,7 +494,7 @@ class ScheduledTasks:
         return claimed
 
     def delete(self, task_id, *, owner):
-        with self._write() as db:
+        with self._write(schedules=True) as db:
             self._task(db, task_id, owner)
             # Already submitted messages cannot be retracted. Keep their run
             # history and stop all future occurrences by removing the timer.
@@ -375,7 +546,7 @@ class ScheduledTasks:
 
     def reconcile_global_targets(self, targets):
         """A missing global Agent pauses its timers; identity and history survive."""
-        with self._write() as db:
+        with self._write(schedules=True) as db:
             missing = [row['id'] for row in db.execute(
                 "SELECT id,target FROM schedules WHERE target LIKE 'agent:%' AND (enabled!=0 OR next_at IS NOT NULL OR model_oneshot!=0)")
                 if row['target'] not in targets]

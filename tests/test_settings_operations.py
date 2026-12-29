@@ -115,6 +115,22 @@ class SettingsOperationTests(unittest.TestCase):
     def persisted(self):
         return json.loads((self.b.store.directory / 'settings.json').read_text(encoding='utf-8'))
 
+    def test_direct_trust_can_be_revoked_after_permission_loss(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        plugins = self.b.desktopPlugins
+        channel = plugins.global_agents.im_channel
+        entry = {'lifecycle': 'application', 'permissions': ['sessions.manage']}
+        run = SimpleNamespace(widget='sample', direct=True)
+        with patch.dict(plugins.entries, sample=entry), patch.dict(channel.active, sample=run), \
+                patch.object(channel, 'cancel_run') as cancel:
+            self.assertTrue(self.b.setTrustedDirectImWidget('sample', True))
+            cancel.assert_not_called()
+            entry['permissions'].clear()
+            self.assertTrue(self.b.setTrustedDirectImWidget('sample', False))
+            cancel.assert_called_once_with(run)
+            self.assertFalse(self.b.setTrustedDirectImWidget('sample', True))
+
     def test_retired_backend_history_opens_without_a_runtime(self):
         profile = self.b.store.directory
         session = {'id': 'dsh-Test1', 'backend': 'dsh', 'file': '', 'title': '旧会话'}
@@ -194,14 +210,15 @@ class SettingsOperationTests(unittest.TestCase):
         caller = self.b._view
         caller.busy = True
         patch = {'config': {'image': {'count': 2, 'format': 'png'}}}
-        ticket = self.execute('generation.configure', patch, caller=caller)
-        self.assertEqual(ticket.get('status'), 'queued', ticket)
-        self.assertEqual(self.execute('settings.get')['config']['multimodal']['image']['count'], 1)
-
-        caller.busy = False
-        self.control._drain()
-        job, = self.execute('jobs.get', {'id': ticket['jobId']}, caller=caller)['jobs']
-        self.assertEqual(job['status'], 'done', job)
+        registry = self.b.gateway.generation_contexts
+        token = registry.create(caller.key, self.b.store.data['multimodal'])
+        try:
+            self.applied('generation.configure', patch, caller=caller)
+            self.assertTrue(caller.busy)
+            self.assertEqual(registry.resolve(token, 'image')['count'], 1)
+        finally:
+            caller.busy = False
+            registry.release(token)
         saved = self.execute('settings.get')['config']['multimodal']
         self.assertEqual(saved['image']['count'], 2)
         self.assertEqual(saved['image']['format'], 'png')
@@ -386,6 +403,24 @@ class SettingsOperationTests(unittest.TestCase):
         with patch.object(self.b.store, 'save', side_effect=OSError('fixture save failed')):
             self.rejected('agent.save', {'config': {'maxContextImages': 7}})
         self.assertEqual(self.b.store.data['agent'], previous)
+        self.write.assert_not_called()
+        self.restart.assert_not_called()
+
+    def test_system_changelog_reads_local_version_and_notes_while_session_busy(self):
+        from app.project_info import VERSION
+        listed = self.execute('operations.list', {'prefix': 'system.'})
+        self.assertTrue(listed['ok'], listed)
+        self.assertIn('system.changelog', listed['reads'])
+        self.assertIn('system.changelog', listed['operations'])
+        caller = self.b._view
+        caller.busy = True
+        result = self.execute('system.changelog', {'version': 'v0.9.14', 'limit': 2}, caller=caller)
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['umekoVersion'], VERSION)
+        self.assertTrue(result['current']['found'])
+        self.assertTrue(result['requested']['found'])
+        self.assertEqual(result['requested']['version'], '0.9.14')
+        self.assertEqual(len(result['releases']), 2)
         self.write.assert_not_called()
         self.restart.assert_not_called()
 
