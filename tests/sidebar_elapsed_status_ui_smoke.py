@@ -315,9 +315,10 @@ def run(screenshot_dir=None):
             assert clock_timer is not None and clock_timer.property("running") is True
             assert live_timer is not None and live_timer.property("running") is True
 
-            # Stays active on non-chat pages where sidebar remains visible (e.g. settings).
+            # Settings starts collapsed. Its temporary sidebar still needs live elapsed times.
             window.setProperty("page", "settings")
-            settle(40)
+            assert clock_timer.property("running") is False
+            window.setProperty("settingsSidebarExpanded", True)
             assert clock_timer.property("running") is True
             window.setProperty("page", "chat")
             settle(40)

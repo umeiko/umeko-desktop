@@ -106,7 +106,8 @@ try:
 
     # 2. Switch back to chat; on empty draft header rename must stay disabled.
     window.setProperty('page', 'chat')
-    QTest.qWait(100)
+    wait(lambda: find('projectList').isEnabled() and not find('sidebarWidthMotion').property('moving'),
+         'sidebar did not reopen after settings')
     assert backend.activeSession == ''
     assert find('headerTitleRenameArea').property('enabled') is False
 

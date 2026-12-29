@@ -78,7 +78,9 @@ def submit(media):
 try:
     assert webview.configuration().get('disabled') and not webview._libraries
     assert not backend.webviewAvailable
-    window.setProperty('settingsTab',11);window.setProperty('page','settings');QTest.qWait(150)
+    window.setProperty('settingsTab',11);window.setProperty('page','settings')
+    js('toggleSidebar()')
+    wait(lambda:find('openLocalCapabilities') and find('projectList').isEnabled(),'settings sidebar ready')
     assert find('openLocalCapabilities').isVisible()
     with patch.object(cli_path, 'configure_path') as configure:
         button = find('configureUmekoCliPath')

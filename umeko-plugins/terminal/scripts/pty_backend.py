@@ -124,10 +124,38 @@ if os.name=='nt':
             for handle in (self.job,self.process,self.write_handle,self.read_handle):
                 if handle:CloseHandle(handle)
 else:
+    import sys
     from ptyprocess import PtyProcess
+
+    def spawn_pty(argv, cwd, env, columns, rows):
+        if not sys.platform.startswith('linux'):
+            return PtyProcess.spawn(argv, cwd=str(cwd), env=env, dimensions=(rows, columns))
+
+        # The plugin already has reader/writer threads. Let libc create the
+        # session and open its controlling tty without running Python after fork.
+        import fcntl, struct, termios
+        master, slave = os.openpty()
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
+            actions = [(os.POSIX_SPAWN_OPEN, 0, os.ttyname(slave), os.O_RDWR, 0),
+                       (os.POSIX_SPAWN_DUP2, 0, 1), (os.POSIX_SPAWN_DUP2, 0, 2)]
+            # posix_spawn has no cwd argument on Python 3.12. Pass every
+            # value as a positional parameter and keep the shell's PID.
+            command = ['sh', '-c', 'CDPATH= cd "$1" && shift && exec "$@"', 'sh', str(cwd), *argv]
+            pid = os.posix_spawn('/bin/sh', command, env, setsid=True, file_actions=actions,
+                                 setsigdef=(signal.SIGPIPE,))
+            return PtyProcess(pid, master)
+        except BaseException:
+            os.close(master)
+            raise
+        finally:
+            os.close(slave)
+
     class NativePty(Writer):
         def __init__(self,argv,cwd,env,columns,rows):
-            self.process=PtyProcess.spawn(argv,cwd=str(cwd),env=env,dimensions=(rows,columns));self.pid=self.process.pid;self._exit=None;self.start_writer()
+            self.process=spawn_pty(argv,cwd,env,columns,rows)
+            self.lifecycle=threading.Lock()
+            self.pid=self.process.pid;self._exit=None;self.start_writer()
         def read(self):
             # PtyProcess.read holds its BufferedRWPair's reader lock while
             # waiting for output. Its close() needs that same lock before it
@@ -139,9 +167,18 @@ else:
             while data:data=data[self.process.write(data):]
         def resize(self,columns,rows):
             if not self.closed:self.process.setwinsize(rows,columns)
-        def isalive(self):return not self.closed and self.process.isalive()
-        def exit_code(self):return self._exit if self.closed else self.process.exitstatus
+        def isalive(self):
+            # PtyProcess.isalive() reaps the child. Only one caller may
+            # reach waitpid, including terminate()'s internal probes.
+            with self.lifecycle:
+                return not self.closed and self.process.isalive()
+        def exit_code(self):
+            with self.lifecycle:
+                return self._exit if self.closed else self.process.exitstatus
         def close(self):
+            with self.lifecycle:
+                self._close()
+        def _close(self):
             if self.closed:return
             self.closed=True;self.stop_writer();groups={self.pid}
             try:
