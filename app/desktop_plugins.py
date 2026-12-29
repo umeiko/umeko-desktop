@@ -13,6 +13,18 @@ from .widget_hot_reload import WidgetHotReloadWatcher, WidgetWebServer
 
 LIMIT=2*1024*1024
 IDLE_MS = 60_000
+MAX_PENDING_CALLS = 8
+
+
+def _startup_slot(request):
+    operation = request.get('operation')
+    if operation in ('call', 'agentCall'):
+        return 'rpc'
+    if operation == 'session':
+        return 'session'
+    if operation == 'event' and request['arguments'].get('name') == 'page.visibility':
+        return 'visibility'
+    return 'other'
 
 def read(path, default=None):
     try:
@@ -140,31 +152,21 @@ class DesktopPlugins(QObject):
             self._host = WidgetHost(self)
         return self._host
 
-    def _needs_scheduler(self):
-        import sqlite3
-        from contextlib import closing
-        path = self.worker_state('scheduled-tasks') / 'schedules.sqlite3'
-        try:
-            path.stat()
-        except FileNotFoundError:
-            return False
-        except OSError:
-            return True
-        try:
-            # Paused timers also publish badges and may have an expiry.
-            with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=0)) as db:
-                return bool(db.execute("SELECT 1 FROM schedules LIMIT 1").fetchone()
-                            or db.execute("SELECT 1 FROM runs WHERE state='running' LIMIT 1").fetchone())
-        except (sqlite3.Error, ValueError):
-            return True  # Let the scheduler handle migration or recovery.
-
-    def _autostart(self, identifier, *, startup=False):
-        if self._on_demand and self.is_builtin(identifier):
-            if identifier in ('terminal', 'change-review'):
-                return
-            if identifier == 'scheduled-tasks' and (not startup or not self._needs_scheduler()):
-                return
+    def _autostart(self, identifier):
+        if self._on_demand and identifier in ('terminal', 'change-review') and self.is_builtin(identifier):
+            return
         self.start(identifier)
+
+    @Slot()
+    def prepareSessionMenu(self):
+        # Warm the passive application workers on explicit launcher demand.
+        # No page is opened, so the usual idle deadline starts at readiness.
+        if self._on_demand and not self.closed:
+            for identifier in ('terminal', 'change-review'):
+                if (identifier in self.entries and self.is_builtin(identifier)
+                        and self.enabled(identifier) and self.session_enabled(identifier)
+                        and allowed_widget(self.b._view, identifier)):
+                    self.start(identifier)
 
     def _start_deferred_workers(self):
         if self.closed:
@@ -172,7 +174,7 @@ class DesktopPlugins(QObject):
         self._defer_subprocess_autostart = False
         for identifier, e in self.entries.items():
             if self.enabled(identifier) and (self.application(identifier) or not e.get('page') and self.session_enabled(identifier)):
-                self._autostart(identifier, startup=True)
+                self._autostart(identifier)
 
     def is_builtin(self, identifier):
         return identifier in getattr(self, '_builtin_ids', ()) or bool(self.entries.get(identifier, {}).get('builtin'))
@@ -1158,7 +1160,7 @@ class DesktopPlugins(QObject):
             if identifier == 'task-records':
                 self._clear_prepared_tasks(self.b._pool.records.values())
         elif self.session_enabled(identifier) and (self.application(identifier) or not self.entries[identifier].get('page')):
-            self._autostart(identifier, startup=True)
+            self._autostart(identifier)
         if identifier == 'change-review' and value:
             self._cards_refresh.start(0)
         if identifier=='skill-manager' and old.get('enabled',{}).get(identifier,True)!=value:self.b._skills_widget_changed()
@@ -1349,8 +1351,7 @@ class DesktopPlugins(QObject):
     def frame(self,request):return (json.dumps(request,ensure_ascii=True)+'\n').encode()
     def send(self,identifier,request):
         w=self.workers.get(identifier)
-        if not w:return
-        if 'service' in w:return
+        if not w or 'service' in w:return False
         if 'idle_timer' in w:
             w.pop('probe', None)
             if self._page == identifier:
@@ -1358,10 +1359,16 @@ class DesktopPlugins(QObject):
             else:
                 w['idle_timer'].start()
         if not w['ready']:
-            if request.get('operation')=='session':w['queue']=[item for item in w['queue'] if item.get('operation')!='session']
-            if len(w['queue'])<16:w['queue'].append(request)
-            return
-        w['process'].write(self.frame(request))
+            # Keep chronological order, with independent capacity for calls and state.
+            slot = _startup_slot(request)
+            queue = w['queue']
+            if slot in ('session', 'visibility'):
+                queue[:] = [item for item in queue if _startup_slot(item) != slot]
+            elif sum(_startup_slot(item) == slot for item in queue) >= (MAX_PENDING_CALLS if slot == 'rpc' else 16):
+                return False
+            queue.append(request)
+            return True
+        return w['process'].write(self.frame(request)) >= 0
     def stop(self,identifier, *, idle=False):
         if identifier == 'scheduled-tasks':self._set_scheduled_sessions(set(), clear_details=True)
         if identifier == 'change-review' and not idle:
@@ -1419,7 +1426,11 @@ class DesktopPlugins(QObject):
             return request(self, raw, session, timeout_ms)
         self.start(identifier)
         w=self.workers.get(identifier)
-        if not w or len(w['pending'])>=8 or len(raw)>65536 or len(method)>128:return ''
+        if not w or len(raw)>65536 or len(method)>128:return ''
+        if len(w['pending']) >= MAX_PENDING_CALLS:
+            self._status = '插件请求队列已满，请稍后重试'
+            self.changed.emit()
+            return ''
         try:args=json.loads(raw)
         except ValueError:return ''
         if not isinstance(args,dict):return ''
@@ -1462,7 +1473,11 @@ class DesktopPlugins(QObject):
                 w['pending'].discard(request)
                 QTimer.singleShot(0,self,lambda message=str(error): self.response.emit(request,{'ok':False,'error':message}))
                 return request
-        self.send(identifier,{'id':request,'operation':'agentCall' if agent else 'call','arguments':{'method':method,'arguments':args,'session':snapshot}})
+        if not self.send(identifier,{'id':request,'operation':'agentCall' if agent else 'call','arguments':{'method':method,'arguments':args,'session':snapshot}}):
+            w['pending'].discard(request)
+            self._status = '插件请求无法入队，请稍后重试'
+            self.changed.emit()
+            return ''
         def timeout():
             if self.workers.get(identifier) is w and request in w['pending']:
                 if self.application(identifier):self._failed_services.add(identifier)
@@ -1532,6 +1547,12 @@ class DesktopPlugins(QObject):
     def host_event(self,identifier,event):
         kind=event.get('event');args=event.get('arguments',{});perms=self.entries[identifier].get('permissions',[])
         if not isinstance(args,dict):return
+        if kind == 'terminal.exited' and identifier == 'terminal':
+            w = self.workers.get(identifier)
+            if w and 'idle_timer' in w and self._page != identifier:
+                w.pop('probe', None)
+                w['idle_timer'].start()
+            return
         if kind=='host.request':
             if not self._host_services.request_for(identifier,args) and isinstance(args.get('id'),str) and re.fullmatch('[a-f0-9]{32}',args['id']):
                 self.send(identifier,{'id':uuid.uuid4().hex,'operation':'event','arguments':{'name':'host.response','data':{'requestId':args['id'],'operation':args.get('operation'),'ok':False,'error':'Host request queue is full or unavailable'}}})

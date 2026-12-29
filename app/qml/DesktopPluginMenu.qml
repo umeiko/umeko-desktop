@@ -62,7 +62,10 @@ Item {
     AnchoredPidPopup {
         id: menu
         objectName: "desktopPluginSessionMenu"
-        onAboutToShow: focus = true
+        onAboutToShow: {
+            focus = true
+            root.manager.prepareSessionMenu()
+        }
         onAboutToHide: focus = false
         onClosed: if (backend.sideChat.state.open) root.sideChatFocusRequested()
         parent: root; alignRight: true; padding: 6

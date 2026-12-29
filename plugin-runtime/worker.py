@@ -19,7 +19,10 @@ def idle(plugin, identifier):
     """Only acknowledge known resources on the serialized command thread."""
     if identifier == 'terminal':
         with plugin.lock:
-            return not plugin.visible and not plugin.terminals
+            # Keep exited scrollback through the idle grace period and for
+            # as long as an attached chat can still read it.
+            return not plugin.visible and all(
+                terminal.closed and not terminal.grants for terminal in plugin.terminals.values())
     if identifier == 'change-review':
         # A turn can retain unpersisted diffs even after capture finishes.
         return not (plugin.active or plugin.temporary or plugin.latest or plugin.restore_plans)

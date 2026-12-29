@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+import traceback
 from types import SimpleNamespace
 import unittest
 
@@ -22,6 +23,10 @@ from scheduled_tasks import Schedule, ScheduledTasks
 class ActivationTests(unittest.TestCase):
     def setUp(self):
         self.app = QCoreApplication.instance() or QCoreApplication([])
+        self.callback_errors = []
+        self.addCleanup(setattr, sys, 'excepthook', sys.excepthook)
+        sys.excepthook = lambda *exc: self.callback_errors.append(''.join(traceback.format_exception(*exc)))
+        self.addCleanup(self.check_callbacks)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.host = Host(Path(temp.name))
@@ -29,6 +34,10 @@ class ActivationTests(unittest.TestCase):
         self.addCleanup(self.scheduler.close)
         self.state = self.host.store.directory / 'desktop-plugins/state/scheduled-tasks/application'
         self.responses = {}
+
+    def check_callbacks(self):
+        self.app.processEvents()
+        self.assertFalse(self.callback_errors, self.callback_errors)
 
     def start(self):
         self.manager = m = DesktopPlugins(self.host)
@@ -41,10 +50,17 @@ class ActivationTests(unittest.TestCase):
     def until(self, predicate):
         loop = QEventLoop()
         timer = QTimer(loop)
-        timer.timeout.connect(lambda: loop.quit() if predicate() else None)
+        def check():
+            if self.callback_errors or predicate():
+                loop.quit()
+        timer.timeout.connect(check)
         timer.start(10)
         QTimer.singleShot(8000, loop, loop.quit)
-        loop.exec()
+        try:
+            loop.exec()
+        finally:
+            timer.stop()
+            timer.timeout.disconnect(check)
         self.assertTrue(predicate(), self.manager.status)
 
     def result(self, key):
@@ -58,19 +74,47 @@ class ActivationTests(unittest.TestCase):
         m = self.start()
         self.host._view.title = 'Updated'
         m.synchronize()
-        self.assertEqual(set(m.workers), {'desktop-pet', 'global-agents'})
+        self.assertEqual(set(m.workers), {'desktop-pet', 'global-agents', 'scheduled-tasks'})
+        for _ in range(10):
+            self.assertTrue(m.openPage('terminal'))
+            m.closePage()
         first = m.call_for('terminal', 'list', '{}', agent=True)
         worker = m.workers['terminal']
         second = m.call_for('terminal', 'list', '{}')
         self.assertIs(worker, m.workers['terminal'])
         self.assertEqual(worker['pending'], {first, second})
+        events = [q for q in worker['queue'] if q['arguments'].get('name') == 'page.visibility']
+        self.assertEqual([q['arguments']['data']['visible'] for q in events], [False])
         m._probe_idle('terminal', worker)
         self.assertNotIn('probe', worker)
         self.result(first)
         self.result(second)
+        self.assertNotIn('terminal', m._failed_services)
         m.close()
         self.assertFalse(m.workers)
         self.assertFalse(m._retiring_workers)
+
+    def test_startup_rpc_capacity_is_independent_of_events(self):
+        m = self.start()
+        m.start('terminal')
+        for i in range(16):
+            self.assertTrue(m.send('terminal', {'id': str(i), 'operation': 'event',
+                                                'arguments': {'name': 'test', 'data': {}}}))
+        calls = [m.call_for('terminal', 'list', '{}', agent=bool(i % 2)) for i in range(8)]
+        self.assertEqual(m.call_for('terminal', 'list', '{}'), '')
+        self.assertIn('队列已满', m.status)
+        for key in calls:
+            self.result(key)
+        self.assertNotIn('terminal', m._failed_services)
+
+    def test_menu_warmup_expires_without_opening_a_page(self):
+        m = self.start()
+        m.prepareSessionMenu()
+        self.assertFalse(m.page)
+        for name in ('terminal', 'change-review'):
+            m.workers[name]['idle_timer'].setInterval(100)
+        self.until(lambda: not {'terminal', 'change-review'}.intersection(m.workers))
+        self.assertFalse(m._failed_services)
 
     def test_open_close_reclaim_and_wake(self):
         m = self.start()
@@ -104,6 +148,39 @@ class ActivationTests(unittest.TestCase):
         m._probe_idle('terminal', w)
         self.until(lambda: 'terminal' not in m.workers)
 
+    def test_natural_exit_rearms_idle_after_live_probe(self):
+        m = self.start()
+        self.assertTrue(m.openPage('terminal'))
+        terminal = self.result(m.call_for('terminal', 'create', '{"profile":"cmd"}'))
+        w = m.workers['terminal']
+        command = (f'"{sys.executable}" -c "import time; time.sleep(1)" & exit'
+                   if sys.platform == 'win32' else 'sleep 1 && exit')
+        args = json.dumps({'terminalId': terminal['id'], 'command': command})
+        self.result(m.call_for('terminal', 'run', args))
+        w['idle_timer'].setInterval(100)
+        m.closePage()
+        self.until(lambda: not w['idle_timer'].isActive() and 'probe' not in w)
+        self.assertIs(m.workers['terminal'], w)
+        self.until(lambda: 'terminal' not in m.workers)
+        self.assertNotIn('terminal', m._failed_services)
+
+    def test_grant_keeps_exited_terminal_readable(self):
+        m = self.start()
+        self.assertTrue(m.openPage('terminal'))
+        terminal = self.result(m.call_for('terminal', 'create', '{"profile":"cmd"}'))
+        args = json.dumps({'terminalId': terminal['id']})
+        self.result(m.call_for('terminal', 'attach', args))
+        self.result(m.call_for('terminal', 'run', json.dumps({'terminalId': terminal['id'], 'command': 'exit'})))
+        m.closePage()
+        w = m.workers['terminal']
+        deadline = time.monotonic() + 5
+        while self.result(m.call_for('terminal', 'list', '{}'))['terminals'][0]['alive']:
+            self.assertLess(time.monotonic(), deadline)
+        m._probe_idle('terminal', w)
+        self.until(lambda: 'probe' not in w)
+        self.assertIs(m.workers['terminal'], w)
+        self.result(m.call_for('terminal', 'read', args, agent=True))
+
     def test_background_review_preserves_live_diff(self):
         m = self.start()
         record = self.host._view
@@ -125,13 +202,16 @@ class ActivationTests(unittest.TestCase):
         self.assertIn('-before', diff['text'])
         self.assertIn('+after', diff['text'])
 
-    def test_empty_scheduler_starts_on_page(self):
+    def test_empty_scheduler_stays_resident(self):
         self.state.mkdir(parents=True)
         ScheduledTasks(self.state / 'schedules.sqlite3')
         m = self.start()
-        self.assertNotIn('scheduled-tasks', m.workers)
+        worker = m.workers['scheduled-tasks']
         self.assertTrue(m.openPage('scheduled-tasks'))
-        self.until(lambda: m.workers['scheduled-tasks']['ready'])
+        self.until(lambda: worker['ready'])
+        m.closePage()
+        self.assertIs(m.workers['scheduled-tasks'], worker)
+        self.assertNotIn('idle_timer', worker)
 
     def test_agent_creates_first_timer_without_page(self):
         m = self.start()
@@ -142,7 +222,7 @@ class ActivationTests(unittest.TestCase):
         self.assertFalse(m.page)
         self.until(lambda: self.host._view.id in m.scheduledSessions)
 
-    def test_due_timer_wakes_without_page_and_releases_lock_at_close(self):
+    def test_external_timer_wakes_without_page_and_releases_lock_at_close(self):
         # The scheduler keeps weak references to native session records.
         class Record(SimpleNamespace):
             pass
@@ -153,13 +233,13 @@ class ActivationTests(unittest.TestCase):
         self.host._view = self.host._pool.records[record.key] = record
         self.state.mkdir(parents=True)
         store = ScheduledTasks(self.state / 'schedules.sqlite3')
+        m = self.start()
+        self.until(lambda: m.workers['scheduled-tasks']['ready'])
         now = int(time.time())
         store.save(name='Timer', message='Check progress', enabled=True, now=now,
                    schedule=Schedule('interval', interval_value='1', anchor_at=now + 3 - 60),
                    source={'token': self.host._view.key, 'id': self.host._view.id,
                            'workspace': self.host._view.workspace})
-        m = self.start()
-        self.until(lambda: m.workers['scheduled-tasks']['ready'])
         lock = QLockFile(str(self.state / 'scheduler.lock'))
         lock.setStaleLockTime(0)
         self.assertFalse(lock.tryLock(0))
