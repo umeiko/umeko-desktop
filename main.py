@@ -17,6 +17,15 @@ if __name__ == '__main__':
         from app.terminal_client import main as terminal_main
         sys.exit(terminal_main(sys.argv[2:] if cli_flag else sys.argv[1:]))
 
+if __name__ == '__main__' and sys.platform.startswith('linux') and sys.argv[1:2] == ['--umeko-pty-exec']:
+    # A frozen worker re-enters this executable. Never initialize Qt or route
+    # the shell arguments through the regular desktop launch handlers.
+    import runpy
+    root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
+    sys.argv = sys.argv[1:]
+    runpy.run_path(str(root / 'umeko-plugins/terminal/scripts/pty_exec.py'), run_name='__main__')
+    os._exit(127)
+
 if __name__ == '__main__' and sys.argv[1:2] == ['--umeko-pet-voice']:
     from app.pet_voice_worker import main as voice_main
     sys.exit(voice_main())

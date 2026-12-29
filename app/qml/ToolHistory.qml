@@ -5,6 +5,7 @@ import QtQuick.Window
 Column {
     id: root
     property var tools: []
+    property var sessionRouter: null
     property bool flat: false
     property bool describeBatch: false
     property var expansionState: ({expanded:false, details:({})})
@@ -25,7 +26,7 @@ Column {
         if (tool.name === "analyze_image" && tool.arguments?.model) return preview(tool)
         if (tool.name === "ocr_image" && tool.arguments?.engine) return preview(tool)
         if (tool.name === "browser_use") return preview(tool) || action(tool.name)
-        return tool.name === "super_agent" ? action(tool.name) : tool.name
+        return tool.name === "super_agent" || messageAction(tool) ? toolAction(tool) : tool.name
     }).join(", ")
     readonly property int failures: actualTools.filter(tool => tool.state === "error").length
     readonly property bool commandsOnly: actualTools.length > 0 && actualTools.every(tool => command(tool.name))
@@ -70,7 +71,26 @@ Column {
         return Object.prototype.hasOwnProperty.call(labels, name) ? labels[name] : name
     }
     function continuation(tool) { return tool.name === "subagent" && (tool.subagent?.resumeCall || !!tool.arguments?.resume) }
-    function toolAction(tool) { return continuation(tool) ? I18n.t("继续子代理") : action(tool.name) }
+    function messageAction(tool) {
+        const args = tool.arguments || {}
+        if (tool.name === "umeko_desktop") {
+            if (args.operation === "sessions.send") return "send"
+            if (args.operation === "sessions.reply") return "reply"
+        }
+        if (!sessionRouter || tool.name !== "super_agent") return ""
+        if (args.action === "chat" && String(args.targetId || "").startsWith("session:")) return "send"
+        // Older requests can outlive the routing history. Keep a neutral
+        // message label in that case instead of assuming a Super Agent.
+        if (args.action === "reply" && args.requestId && !sessionRouter.isGlobalAgentRequest(args.requestId))
+            return "reply"
+        return ""
+    }
+    function toolAction(tool) {
+        if (messageAction(tool)) return I18n.t("会话消息")
+        if (sessionRouter && tool.name === "super_agent" && ["list", "requests"].includes(tool.arguments?.action))
+            return I18n.t("会话与智能体")
+        return continuation(tool) ? I18n.t("继续子代理") : action(tool.name)
+    }
     function executionSummary() {
         if (!actualTools.length) return ""
         if (actualTools.length === 1 && actualTools[0].name === "ocr_image" && actualTools[0].arguments?.engine) {
@@ -106,17 +126,23 @@ Column {
     }
     function preparationSummary() {
         if (!pendingCalls.length) return ""
-        if (pendingCalls.length === 1) return preparingLabel(pendingCalls[0].name)
+        if (pendingCalls.length === 1) return preparingLabel(pendingCalls[0])
         const names = [...new Set(pendingCalls.map(tool => {
             if (tool.name === "bash") return "Bash"
             if (tool.name === "powershell") return "PowerShell"
-            return action(tool.name)
+            return preparingAction(tool)
         }).filter(Boolean))]
         const displayed = names.length > 1 ? I18n.t("%1、%2").arg(names[0]).arg(names[1]) : names[0]
         const label = I18n.t("正在准备 %1 项操作").arg(pendingCalls.length)
         return displayed ? label + " · " + (names.length > 2 ? I18n.t("%1 等").arg(displayed) : displayed) : label
     }
-    function preparingLabel(name) {
+    function preparingAction(tool) {
+        if (sessionRouter && tool.name === "super_agent" && !tool.arguments?.action)
+            return I18n.t("会话与智能体")
+        return toolAction(tool)
+    }
+    function preparingLabel(tool) {
+        const name = tool.name
         switch (name) {
         case "edit": return I18n.t("正在准备编辑")
         case "read": return I18n.t("正在准备读取")
@@ -125,7 +151,7 @@ Column {
         case "bash": return I18n.t("正在准备使用 Bash")
         case "powershell": return I18n.t("正在准备使用 PowerShell")
         case "browser_use":
-        case "super_agent": return I18n.t("正在准备调用 %1").arg(action(name))
+        case "super_agent": return I18n.t("正在准备调用 %1").arg(preparingAction(tool))
         default: return name ? I18n.t("正在准备调用 %1").arg(name) : I18n.t("正在准备调用工具")
         }
     }
@@ -142,6 +168,8 @@ Column {
     }
     function agentActivity(value) { return value === "Continuing" ? I18n.t("继续执行中") : value || "" }
     function preview(tool) {
+        const message = messageAction(tool)
+        if (message) return "· " + (message === "send" ? I18n.t("发送") : I18n.t("回复"))
         const args = tool.arguments || {}
         if (tool.name === "browser_use") {
             if (args.action === "diagnostics") {
@@ -268,6 +296,7 @@ Column {
                     objectName: "toolIcon_" + toolRow.tool.id
                     anchors.verticalCenter: parent.verticalCenter
                     toolName: toolRow.tool.name || ""
+                    sessionMessage: !!root.messageAction(toolRow.tool)
                     origin: toolRow.tool.source || ""
                     action: toolRow.tool.arguments?.action || ""
                 }
@@ -276,7 +305,8 @@ Column {
                     x: toolMark.width + 8
                     width: Math.min(implicitWidth, Math.max(0, parent.width - x - Theme.control(42)))
                     anchors.verticalCenter: parent.verticalCenter
-                    text: ["super_agent", "browser_use"].includes(toolRow.tool.name) ? root.action(toolRow.tool.name) : toolRow.tool.label || root.toolAction(toolRow.tool)
+                    text: ["super_agent", "browser_use"].includes(toolRow.tool.name) || toolMark.sessionMessage
+                        ? root.toolAction(toolRow.tool) : toolRow.tool.label || root.toolAction(toolRow.tool)
                     textFormat: Text.PlainText; elide: Text.ElideMiddle
                     color: Theme.muted; font.family: Theme.fontFamily
                     font.pixelSize: Theme.font(12, visible, root.selectionController)

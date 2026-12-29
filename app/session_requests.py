@@ -1,9 +1,9 @@
-"""Correlate a desktop Pi session's question with one turn in another session."""
+"""Correlate a desktop Pi question with a dedicated turn or an in-turn reply."""
 from dataclasses import dataclass, field
 import time
 import uuid
 
-from .pi_sessions import is_stopping
+from .pi_sessions import can_receive_during_turn, is_stopping
 from PySide6.QtCore import QTimer
 
 
@@ -24,6 +24,8 @@ class Request:
     answer: str = ''
     error: str = ''
     recovery: bool = False
+    inserted_key: str = ""
+    accepted: bool = False
     model_update: tuple | None = None
 
 
@@ -97,21 +99,13 @@ class SessionRequests:
                 raise ValueError('sessions.send 需要 id 和 1–8000 字符的 text')
             if record is caller or caller.id == identifier:
                 raise ValueError('不能向自己发起会话')
-            active = [r for r in self.requests.values() if r.status in ACTIVE]
-            if len(active) >= 32 or sum(r.target == identifier for r in active) >= 4:
-                raise ValueError('跨会话队列已满，请稍后重试')
-            # Reject cycles before an Agent starts waiting on its own caller.
-            reachable = {identifier}
-            for _ in active:
-                extra = {r.target for r in active if r.source in reachable} - reachable
-                if not extra:
-                    break
-                reachable.update(extra)
-            if caller.id in reachable:
-                raise ValueError('请求会形成循环等待，请直接回复当前任务')
-            while len(self.requests) >= 128:
-                oldest = next(key for key, r in self.requests.items() if r.status not in ACTIVE)
-                del self.requests[oldest]
+            # Bound retained history, not the number of messages awaiting delivery.
+            if len(self.requests) >= 128:
+                for key, old in list(self.requests.items()):
+                    if old.status not in ACTIVE:
+                        del self.requests[key]
+                    if len(self.requests) < 128:
+                        break
             request = Request(caller.id, caller.key, caller.title[:128], identifier, text, recovery=recovery)
             if recovery:
                 if save_limit:
@@ -122,12 +116,22 @@ class SessionRequests:
                 request.status, request.started = 'running', time.monotonic()
                 self.running[record.key] = request
             self.requests[request.id] = request
-            if not self.timer.isActive():
-                self.timer.start()
+            self.timer.start(0)
             return self.snapshot(request)
 
         identifier = args.get('requestId')
         request = self.requests.get(identifier) if isinstance(identifier, str) else None
+        if operation == 'sessions.reply':
+            # A turn that was already in progress belongs to its original
+            # caller. Only an explicit, correlated reply goes to this sender.
+            if (not request or request.inserted_key != caller.key or request.target != caller.id
+                    or request.status != 'running'):
+                raise ValueError('只能答复已送达当前会话且尚未回复的插入消息')
+            answer = args.get('result')
+            if set(args) != {'requestId', 'result'} or not isinstance(answer, str) or not answer.strip() or len(answer) > 8000:
+                raise ValueError('sessions.reply 需要 requestId 和 1–8000 字符的 result')
+            request.answer, request.status = answer, 'completed'
+            return {'requestId': request.id, 'status': request.status}
         if not request or not (request.source_key == caller.key or
                                (caller.id and not caller.id.startswith('pending-') and caller.id == request.source)):
             raise ValueError('当前会话没有这个 requestId')
@@ -140,11 +144,27 @@ class SessionRequests:
         if seconds and request.status in ACTIVE:
             if not reply or len(self.waiters) >= 32:
                 raise ValueError('请单独调用 sessions.result 或改用非等待查询')
+            # A reverse send is valid even if the original request is still in
+            # flight. Only actual blocking waits can deadlock the two callers.
+            if self._would_wait_on_self(request):
+                return {**self.snapshot(request, True),
+                        'next': 'The other session is waiting for you. Finish your turn before checking again.'}
             self.waiters.append((request, time.monotonic() + seconds, reply))
             if not self.timer.isActive():
                 self.timer.start()
             return None
         return self.snapshot(request, result)
+
+    def _would_wait_on_self(self, request):
+        now = time.monotonic()
+        reachable = {request.target}
+        for _ in self.waiters:
+            extra = {r.target for r, deadline, _reply in self.waiters
+                     if r.source in reachable and r.status in ACTIVE and deadline > now} - reachable
+            if not extra:
+                break
+            reachable.update(extra)
+        return request.source in reachable
 
     def snapshot(self, request, result=False):
         status = request.status
@@ -192,6 +212,8 @@ class SessionRequests:
             self.b.changed.emit()
 
     def drain(self):
+        if self.timer.interval() == 0:
+            self.timer.setInterval(250)
         if self.b._closing:
             self.timer.stop()
             self.waiters.clear()
@@ -211,6 +233,9 @@ class SessionRequests:
                 reply({'ok': True, 'operation': 'sessions.result', **snapshot})
         sessions = None
         for request in list(self.requests.values()):
+            if (request.inserted_key and request.status == 'starting'
+                    and not request.accepted and now - request.started > 120):
+                request.status, request.error = 'failed', '目标会话未确认收到请求，请检查目标会话后再重试'
             if request.status != 'queued':
                 continue
             try:
@@ -219,9 +244,10 @@ class SessionRequests:
                 if sessions is None:
                     sessions = self.b.sessionGroup.sessions()
                 row, record = self.target(request.target, sessions)
-                if (self.b.kernelBusy or request.target in self.b._management_jobs
-                        or record and (record.busy or is_stopping(record) or record.approval or record.async_compaction_running
-                                       or record.key in self.running)):
+                live = record is not None and can_receive_during_turn(record)
+                if not live and (self.b.kernelBusy or request.target in self.b._management_jobs
+                                 or record and (record.busy or is_stopping(record) or record.approval
+                                                or record.async_compaction_running or record.key in self.running)):
                     continue
                 if not record:
                     record = self.b._saved_pi_record(row, read_transcript=False)
@@ -233,14 +259,26 @@ class SessionRequests:
                                'Follow your own tool permissions and approvals. The reply is returned automatically.',
                     'data': {'source': request.source, 'sender': request.sender, 'text': request.text},
                 }
+                if live:
+                    update['afterTools'] = True
+                    update['message'] = (
+                        'Another session asks the question in data.text during your current task. '
+                        'Answer it separately via umeko_desktop operation sessions.reply with arguments '
+                        f'{{"requestId":"{request.id}","result":"your answer"}}. Continue your original task. '
+                        'Your final response stays with the original task.')
+                    request.inserted_key = record.key
+                    request.status, request.started = 'starting', now
+                    self.b._pool.write(record, {'type': 'widget-notify', 'notification': update})
+                    continue
                 if not self.b._command_pi('widget-notify', record, notification=update):
-                    raise ValueError('目标会话已停止或暂时无法执行请求')
+                    raise ValueError('目标会话暂时无法启动，请检查模型与内核状态')
                 request.status, request.started = 'starting', now
                 self.running[record.key] = request
                 break  # At most one cold session start per GUI tick.
             except (ValueError, OSError, RuntimeError) as error:
                 request.status, request.error = 'failed', str(error)
-        if not self.pending_limits and not self.waiters and not any(r.status in ('queued', 'starting') for r in self.requests.values()):
+        if not self.pending_limits and not self.waiters and not any(
+                r.status in ('queued', 'starting') and not r.accepted for r in self.requests.values()):
             self.timer.stop()
 
     def observe(self, record, event):
@@ -249,6 +287,32 @@ class SessionRequests:
             for request in self.requests.values():
                 if request.source_key == record.key and (not request.source or request.source.startswith('pending-')):
                     request.source = record.id
+        if kind in ('done', 'exit') and (record.cancelled or event.get('stopped')):
+            # A stopped caller is no longer waiting, even if its peer is still working.
+            self.waiters = [item for item in self.waiters if item[0].source_key != record.key]
+        if kind == 'widget_delivery':
+            inserted = self.requests.get(event.get('id'))
+            if inserted and inserted.inserted_key == record.key:
+                if inserted.status != 'starting':
+                    return
+                status = event.get('status')
+                if status == 'queued':
+                    inserted.accepted = True
+                elif status == 'delivered':
+                    inserted.status = 'running'
+                elif status in ('failed', 'cancelled'):
+                    inserted.status, inserted.error = status, event.get('error') or '目标未能接收消息'
+                return
+        elif kind in ('done', 'exit'):
+            for inserted in self.requests.values():
+                if inserted.inserted_key != record.key or inserted.status not in ACTIVE:
+                    continue
+                if record.cancelled or event.get('stopped'):
+                    inserted.status, inserted.error = 'cancelled', '目标会话已停止'
+                elif kind == 'exit' or record.failed:
+                    inserted.status, inserted.error = 'failed', '目标会话执行失败'
+                elif inserted.status == 'running' or inserted.accepted:
+                    inserted.status, inserted.error = 'interrupted', '目标会话未单独答复此请求'
         request = self.running.get(record.key)
         if not request:
             return

@@ -26,7 +26,7 @@
 
 ## 跨会话提问和获取回复
 
-通过 `umeko_desktop` 向另一个已有的普通桌面 Pi 会话提问。先用 `sessions.list` 按标题、项目和 ID 确认目标。目标会话使用自己的上下文、模型、工具和审批设置，收到的问题会显示发起会话的名称。发送不会切换窗口或带走任何会话的草稿和附件。涉及全局智能体的对话请直接使用 [`super_agent`](global-agents.md)，结果自动送达。
+通过 `umeko_desktop` 向另一个已有的普通桌面 Pi 会话提问。先用 `sessions.list` 按标题、项目和 ID 确认目标。目标会话使用自己的上下文、模型、工具和审批设置，收到的问题会显示发起会话的名称。发送不会切换窗口或带走任何会话的草稿和附件。如需异步委派给其他会话或全局智能体，使用 [`super_agent`](global-agents.md)，结果自动送达。
 
 ```json
 {"operation":"sessions.status","arguments":{"id":"目标会话ID"}}
@@ -35,9 +35,10 @@
 {"operation":"sessions.result","arguments":{"requestId":"同一请求ID","waitSeconds":30}}
 ```
 
-- 每次发送 1–8000 个字符，目标忙时排队。状态包括 `queued`、`starting`、`running` 和 `waiting_approval`。等待审批时请让用户在目标会话确认。
+- 每次发送 1–8000 个字符，目标执行中会在当前动作或同批工具返回后收到消息，原任务继续。手动停止后可以直接发新请求，无需用户先发一条消息。状态包括 `queued`、`starting`、`running` 和 `waiting_approval`。等待审批时请让用户在目标会话确认。
 - `sessions.result` 可等待 0–60 秒，默认立即查询。若 `done` 为 false，用同一请求 ID 继续等待，避免重复发送。成功时 `status` 为 `completed`，`result` 是最终回复。遇到 `failed`、`cancelled` 或 `interrupted`，说明执行未完成。
-- 仅发起会话能查询该请求。当前应用进程最多保留 128 条请求，重启后请查看目标会话历史。已归档、只读、终端托管和插件专用会话不接收此类请求。
+- 若在执行其他任务时收到跨会话问题，用 `sessions.reply` 传入该消息的 `requestId` 和 `result` 单独答复。原任务的最终回复仍留在原会话。空闲时收到的问题继续自动回传最终答复。
+- 仅发起会话能查询该请求。当前应用进程保留最近 128 条请求和仍在处理的请求，重启后请查看目标会话历史。已归档、只读、终端托管和插件专用会话不接收此类请求。
 
 项目操作：
 

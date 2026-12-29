@@ -368,7 +368,7 @@ class UmekoControl(QObject):
                     reply=(lambda value: reply({'operation': operation, **value})) if reply else None)
                 if result is None:
                     return None
-            elif operation in ('sessions.send', 'sessions.status', 'sessions.result', 'sessions.recover'):
+            elif operation in ('sessions.send', 'sessions.reply', 'sessions.status', 'sessions.result', 'sessions.recover'):
                 result = self.session_requests.execute(operation, args, caller, reply)
                 if result is None:
                     return None

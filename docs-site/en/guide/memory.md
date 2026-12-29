@@ -1,6 +1,6 @@
 # Long-term memory with QuoteMem {#memory}
 
-Enable memory in **Settings → Long-term memory (QuoteMem)** to carry preferences across chats. Memory is shared across projects. Keep repository-specific rules in that project’s instructions.
+Enable memory in **Settings → Long-term memory** to carry preferences across chats. Memory is shared across projects. Keep repository-specific rules in that project’s instructions.
 
 [![Long-term memory switch, component status, extraction model and vector retrieval settings](/images/memory-en.png)](/images/memory-en.png)
 

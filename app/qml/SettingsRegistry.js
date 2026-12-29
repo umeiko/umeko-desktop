@@ -1,7 +1,7 @@
 .pragma library
 
 var ITEMS = [
-    { id: "quotemem", title: "长期记忆（QuoteMem）", titleEn: "Long-term memory (QuoteMem)", category: "模型与能力", categoryEn: "Models & capabilities",
+    { id: "quotemem", title: "长期记忆", titleEn: "Long-term memory", category: "模型与能力", categoryEn: "Models & capabilities",
       keywords: "长期记忆 记忆检索 向量模型 本地向量 提炼 自动更新 检查更新 embedding haidass quotemem memory release", tab: 14, target: "quoteMemSettings" },
     { id: "computer-use", title: "电脑操作", titleEn: "Computer use", category: "模型与能力", categoryEn: "Models & capabilities",
       keywords: "CUA Umeko CUA 默认同意电脑控制 自动授权 ACP auto approve computer_use desktop control 电脑操作 桌面控制 本机应用 安装 组件 macOS 权限 辅助功能 屏幕录制 录屏与系统录音 权限检查 Accessibility Screen Recording permissions", tab: 16, target: "computerUseSettings" },

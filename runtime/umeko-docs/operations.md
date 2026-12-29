@@ -102,6 +102,7 @@
 | `items.pin` | `kind: string`, `id: string` | 无 | 否 |
 | `sessions.open` | `id: string` | 无 | 否 |
 | `sessions.new` | 无 | 无 | 否 |
+| `sessions.reply`（仅 python） | `requestId: string`, `result: string` | 无 | 否 |
 | `sessions.send`（仅 python） | `id: string`, `text: string` | 无 | 是 |
 | `sessions.recover`（仅 python） | `id: string`, `contextWindow: integer=0`, `saveAutomaticLimit: boolean=false` | 无 | 是 |
 | `sessions.status`（仅 python） | `id: string=""`, `requestId: string=""` | 无 | 否 |

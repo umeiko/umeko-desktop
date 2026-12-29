@@ -467,7 +467,7 @@ Item {
                                 { header: true, title: I18n.t("模型与能力") },
                                 { id: 0,  title: I18n.t("模型与供应商") },
                                 { id: 13, title: I18n.t("多模态能力") },
-                                { id: 14, title: I18n.t("长期记忆（QuoteMem）") },
+                                { id: 14, title: I18n.t("长期记忆") },
                                 { id: 15, title: I18n.t("数据库") },
                                 { id: 16, title: I18n.t("电脑操作") },
                                 { id: 11, title: I18n.t("本地能力与环境") },

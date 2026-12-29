@@ -78,6 +78,16 @@ try:
     window.setProperty('page', 'settings')
     window.setProperty('settingsTab', 14)
     QTest.qWait(650)
+    assert find('settingsTab_14').property('text') == '长期记忆'
+    assert find('workspacePageTitle').property('text') == '长期记忆'
+    search = find('globalSettingsSearch')
+    search.forceActiveFocus()
+    search.setProperty('text', 'QuoteMem')
+    QTest.qWait(150)
+    match = find('settingsSearchResult_quotemem').property('modelData')
+    assert match['title'] == '长期记忆'
+    search.setProperty('text', '')
+    QTest.qWait(100)
     privacy = find('quoteMemKeepPrivacyData')
     assert not privacy.property('checked')
     for keep in (True, False):
@@ -121,6 +131,15 @@ try:
     next_provider('chat')
     assert find('chat-modelId').property('displayText') == '选择模型 ID'
     choose('chat', 1, 'chat', 'chat-9999')
+    # On macOS the component update card can push the model pickers below the viewport.
+    scroll = find('settingsScroll')
+    item = find('embed-source')
+    y = item.mapToItem(scroll, item.boundingRect().center()).y()
+    if not 0 <= y < scroll.height():
+        flick = scroll.property('contentItem')
+        offset = flick.property('contentY') + y - scroll.height() / 2
+        flick.setProperty('contentY', max(0, min(offset, flick.property('contentHeight') - flick.height())))
+        QTest.qWait(100)
     next_provider('embed')
     choose('embed', 2, 'v2', 'v2')
     assert find('embed-source').property('currentText') == 'Vectors'

@@ -287,7 +287,7 @@ def scenario():
     backend.selectModel(backend._view.provider, backend._view.model)
     backend.newSession()
     yield 200
-    view, selection = find("conversation"), find("chatSelection")
+    assert find("conversationHost").property("currentPane") is None, "blank draft displaced a retained pane"
     assert not indicator.property("known"), "new conversation inherited context usage"
     from PySide6.QtCore import QObject
     from app.syntax_highlight import tokenize as real_tokenize, Tokens, MAX_CHARS
@@ -298,6 +298,7 @@ def scenario():
     ]
     backend.chatChanged.emit(); backend.transcriptChanged.emit(); backend.viewChanged.emit()
     yield 650
+    view, selection = find("conversation"), find("chatSelection")
     bubble = find("messageBubble_0")
     assert bubble.x() > 0 and abs(bubble.x() + bubble.width() - bubble.parentItem().width()) < 1
     assert bubble.width() <= bubble.parentItem().width() * 0.82 + 1
