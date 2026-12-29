@@ -437,6 +437,9 @@ jobs:
       - name: Set up Windows
         shell: pwsh
         run: ./setup.ps1
+      - name: Build resident command host
+        shell: pwsh
+        run: "& '.venv/Scripts/python.exe' scripts/build-command-host.py"
       - name: Database offscreen UI
         env:
           QT_QPA_PLATFORM: offscreen
