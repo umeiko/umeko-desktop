@@ -417,6 +417,9 @@ class PiSessionPool(QObject):
 
     def write(self, record, payload):
         if record.process:
+            if isinstance(record.process, QProcess) and record.process in self._spools:
+                if not self.closing and self._spool_timer.interval() > 25:
+                    self._spool_timer.start(25)
             if record.key in self._idle_timers:
                 self._schedule_idle(record)
             record.process.write((json.dumps(payload, ensure_ascii=False) + "\n").encode())
@@ -539,6 +542,7 @@ class PiSessionPool(QObject):
                 environment.remove(key)
         environment.remove("PI_OFFLINE")
         environment.remove("UMEKO_PI_OUTPUT_DIR")
+        environment.remove("UMEKO_PI_OUTPUT_WAKE")
         for key, value in npm_overrides(payload.get("agent") or {}).items():
             for existing in environment.keys():
                 if existing.lower() == key: environment.remove(existing)
@@ -555,8 +559,9 @@ class PiSessionPool(QObject):
         self._configure_command_host(environment)
         if output:
             environment.insert("UMEKO_PI_OUTPUT_DIR", str(output.path))
-            process.setStandardOutputFile(QProcess.nullDevice())
+            environment.insert("UMEKO_PI_OUTPUT_WAKE", "1")
             self._spools[process] = output
+            process.readyReadStandardOutput.connect(lambda: self._spool_signal(process))
         else:
             process.readyReadStandardOutput.connect(lambda: self._read(record, process))
         process.setStandardErrorFile(QProcess.nullDevice())
@@ -569,8 +574,8 @@ class PiSessionPool(QObject):
         process.finished.connect(lambda code, _: self._finished(record, process, code))
         process.errorOccurred.connect(lambda error: self._error(record, process, error))
         process.start()
-        if self._spools and not self._spool_timer.isActive():
-            self._spool_timer.start()
+        if output and (not self._spool_timer.isActive() or self._spool_timer.interval() > 25):
+            self._spool_timer.start(25)
         self.touch(record, dirty=False)
 
     def _read(self, record, process):
@@ -622,6 +627,17 @@ class PiSessionPool(QObject):
             else:
                 self.event.emit(record, event)
 
+    def _spool_signal(self, process):
+        # stdout is only a doorbell. Never parse it as a second event stream.
+        data = bytes(process.readAllStandardOutput())
+        output = self._spools.get(process)
+        if output is not None and output.wake_received(data):
+            self._wake_spools()
+
+    def _wake_spools(self):
+        if not self.closing and (not self._spool_timer.isActive() or self._spool_timer.interval() != 0):
+            self._spool_timer.start(0)
+
     def _pump_spools(self):
         # Rotate through live workers so a busy session cannot starve the others.
         deadline = time.monotonic() + .008
@@ -635,6 +651,16 @@ class PiSessionPool(QObject):
                 break
         if not self._spools:
             self._spool_timer.stop()
+        elif not self.closing:
+            # Old runtimes never signal. Preserve their polling cadence and
+            # always drain backlog, partial lines and exit tails promptly.
+            active = time.monotonic() >= deadline or any(
+                not out.notifies or out.pending or out.partial or out.may_have_more
+                or out.exit_code is not None or out.record.busy
+                for out in self._spools.values())
+            interval = 25 if active else 250
+            if self._spool_timer.interval() != interval:
+                self._spool_timer.setInterval(interval)
 
     def _read_spool(self, output, process, *, deadline=None):
         record = output.record
@@ -693,6 +719,7 @@ class PiSessionPool(QObject):
             # The OS child has exited. Deliver the tail across timer ticks
             # before emitting the session's exit event.
             output.exit_code = code
+            self._wake_spools()
             return
         if not output:
             self._read(record, process)
