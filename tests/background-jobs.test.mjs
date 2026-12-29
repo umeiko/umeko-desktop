@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
+import childProcess, { spawn } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
 import { createServer } from "node:http";
 import { mkdtemp, mkdir, readFile, stat, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -261,6 +262,51 @@ console.log(child.pid);setInterval(()=>{},1000);`);
     await rm(directory, { recursive: true, force: true });
     await rm(jobs.directory, { recursive: true, force: true });
     await rm(other.directory, { recursive: true, force: true });
+  }
+});
+
+test("Windows disposal waits for exit after a nonzero taskkill result and rejects a live target", {
+  skip: process.platform !== "win32", timeout: 15000,
+}, async t => {
+  const originalSpawn = spawn;
+  let target, exitAfterKill;
+  const hook = t.mock.method(childProcess, "spawn", (file, args, options) => {
+    if (!file.endsWith("taskkill.exe")) {
+      const child = originalSpawn(file, args, options);
+      if (file === process.execPath) target = child;
+      return child;
+    }
+    assert.deepEqual(args, ["/PID", String(target.pid), "/T", "/F"]);
+    const killer = Object.assign(new EventEmitter(), { kill() {} });
+    queueMicrotask(() => {
+      killer.emit("exit", 128);
+      if (exitAfterKill) target.kill();
+    });
+    return killer;
+  });
+  syncBuiltinESMExports();
+  try {
+    for (exitAfterKill of [true, false]) {
+      const jobs = await createJobManager({ getBashConfig: () => ({ shell: process.execPath, args: ["-e"] }) });
+      const job = await jobs.start({ command: "setInterval(() => {}, 1000)" });
+      try {
+        assert.equal(target.pid, job.pid);
+        if (exitAfterKill) {
+          await jobs.dispose({ removeDirectory: true });
+          assert.equal(jobs.status(job.id).status, "killed");
+          assert.throws(() => process.kill(job.pid, 0), { code: "ESRCH" });
+        } else {
+          await assert.rejects(jobs.dispose(), /Could not stop all background jobs/);
+        }
+      } finally {
+        if (target.exitCode === null && target.signalCode === null) target.kill();
+        await jobs.wait(job.id);
+        await rm(jobs.directory, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
   }
 });
 

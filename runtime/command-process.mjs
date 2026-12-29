@@ -426,16 +426,19 @@ function launchDirect({ file, fileArgs, cwd, logPath, errPath, env, stdinOpen })
     }
     const TASKKILL_TIMEOUT_MS = 3000;
     return new Promise((resolve, reject) => {
-      let settled = false;
+      let settled = false, taskkillError;
+      const onExit = () => finish(resolve);
       const finish = (fn, value) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        child.off("exit", onExit);
         fn(value);
       };
       const killer = spawn(join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"),
         ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
       const timer = setTimeout(() => {
+        if (taskkillError) return finish(reject, taskkillError);
         try { killer.kill(); } catch {}
         if (child.exitCode !== null || child.signalCode !== null) {
           finish(resolve);
@@ -445,8 +448,15 @@ function launchDirect({ file, fileArgs, cwd, logPath, errPath, env, stdinOpen })
         finish(reject, new Error(`Timed out stopping command tree (taskkill > ${TASKKILL_TIMEOUT_MS}ms)`));
       }, TASKKILL_TIMEOUT_MS);
       killer.once("error", error => finish(reject, error));
-      killer.once("exit", code => code === 0 || child.exitCode !== null || child.signalCode !== null
-        ? finish(resolve) : finish(reject, new Error(`Could not stop command tree (taskkill exit ${code})`)));
+      killer.once("exit", code => {
+        if (settled) return;
+        if (code === 0 || child.exitCode !== null || child.signalCode !== null) return finish(resolve);
+        // A short-lived descendant can disappear during /T. The shell's exit
+        // notification may follow taskkill's nonzero exit. Give it the rest
+        // of the same deadline, without retrying against a potentially reused PID.
+        taskkillError = new Error(`Could not stop command tree (taskkill exit ${code})`);
+        child.once("exit", onExit);
+      });
     });
   }
   return {
