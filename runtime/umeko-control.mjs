@@ -1,4 +1,5 @@
 // One desktop tool; detailed instructions are loaded from the bundled docs on demand.
+import { visibleText } from './visible-text.mjs';
 import { Type } from 'typebox';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -302,7 +303,7 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
                 const bash = command.slice(1).trimStart();
                 if (!bash || args.scope) throw new Error('Use pi.run with ! followed by a Bash command and omit scope.');
                 const { result, isError } = await ctx.executeTool('bash', { command: bash }, { signal, onUpdate });
-                const output = result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
+                const output = visibleText(result.content);
                 const exitCode = result.structuredContent?.exit_code ?? null;
                 const commandSession = result.details?.commandSession;
                 const status = isError ? 'failed' : commandSession?.status ?? 'completed';

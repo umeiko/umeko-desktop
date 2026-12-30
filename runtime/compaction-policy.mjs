@@ -1,4 +1,5 @@
 // Desktop projection only. Pi owns the durable branch and the agent execution loop.
+import { visibleText as text } from "./visible-text.mjs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { basename, dirname, relative, resolve, isAbsolute } from "node:path";
@@ -6,8 +7,6 @@ import { realpath, open } from "node:fs/promises";
 import { messageTokens, messagesTokens, textTokens, sliceByTokens, estimatePressure } from "./context-tokens.mjs";
 
 const execute = promisify(execFile);
-const text = value => typeof value === "string" ? value :
-  Array.isArray(value) ? value.filter(b=>b.type==="text").map(b=>b.text).join("\n") : "";
 const calls = m => m.role === "assistant" && Array.isArray(m.content)
   ? m.content.filter(b=>b.type==="toolCall") : [];
 const size = value => {

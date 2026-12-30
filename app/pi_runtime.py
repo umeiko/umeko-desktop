@@ -1164,6 +1164,7 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
         patch_powershell_script_transport(release)
     for name in ("compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "context-tokens.mjs", "tool-visibility.mjs", "session-capabilities.mjs", "bridge.mjs", "session-archive-files.mjs", "session-archive-index.mjs", "tool-spill.mjs", "session-archive.mjs", "session-fork.mjs", "desktop-output.mjs", "package-install.mjs", "update-engine.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "batch.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
         copy_runtime_file(bridge_source.parent / name, release / name)
+    copy_runtime_file(bridge_source.parent / 'visible-text.mjs', release / 'visible-text.mjs')
     copy_runtime_file(bridge_source.parent / 'user-hooks.mjs', release / 'user-hooks.mjs')
     copy_runtime_file(bridge_source.parent / 'update-cleanup.mjs', release / 'update-cleanup.mjs')
     copy_runtime_file(bridge_source.parent / 'apply-patch.mjs', release / 'apply-patch.mjs')

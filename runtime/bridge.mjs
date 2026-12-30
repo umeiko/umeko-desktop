@@ -1,3 +1,4 @@
+import { visibleText as textOf } from "./visible-text.mjs";
 import { boundedState, desktopEventWriter } from "./desktop-output.mjs";
 import { createMcpToolName, mcpNamespace } from "@earendil-works/pi-mcp";
 import { registerSessionResourceCleanup, uuidv7 } from "@earendil-works/pi-ai";
@@ -580,7 +581,6 @@ const subagentOptions = { emit, restoreSession: restoreSubagentSession,
   getAdmission: () => config?.desktopSubagentAdmission === true ? subagentAdmission : null };
 const nativeSubagents = createSubagentExtension(subagentOptions);
 let subagents = nativeSubagents;
-const textOf = content => typeof content === "string" ? content : (content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
 const thinkingOf = content => Array.isArray(content) ? content.filter(c => c.type === "thinking").map(c => c.thinking || "").join("\n") : "";
 const isThinkingSummary = block => block?.type === "thinking" && block.thinkingSignature === "google.thought";
 const summaryFields = content => Array.isArray(content) && content.some(isThinkingSummary) ? {thinkingSummary:true} : {};

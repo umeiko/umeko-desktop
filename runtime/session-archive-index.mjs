@@ -1,3 +1,4 @@
+import { visibleText } from './visible-text.mjs';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -13,9 +14,7 @@ const roles = new Set(['user', 'assistant', 'toolResult', 'bashExecution', 'cust
 function displayText(message, edit) {
   if (message.role === 'bashExecution')
     return [message.command, message.output].filter(Boolean).join('\n');
-  const content = edit ? edit.content : message.content;
-  if (typeof content === 'string') return content;
-  return Array.isArray(content) ? content.filter(b => b?.type === 'text').map(b => b.text).join('\n') : '';
+  return visibleText(edit ? edit.content : message.content);
 }
 
 function branchInfo(branch, file) {
