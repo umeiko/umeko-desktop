@@ -212,6 +212,83 @@ sys.stdin.read()
             self.assertIsNone(launcher.poll())
             self.assertFalse(_installer_alive(launcher, pid))
 
+    def test_migration_cancel_releases_lock_while_parent_is_alive(self):
+        from app.data_location import migration_lock_path
+        from app.login_session import try_profile_lock
+        from app.update import DataMigrationWorker
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, UMEKO_DATA_DIR=temp):
+            anchor = Path(temp).resolve()
+            job = anchor / 'job.json'
+            with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'],
+                                  stdin=subprocess.PIPE,
+                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as parent:
+                worker = DataMigrationWorker(dict(anchor=str(anchor), parentPid=parent.pid), job, None)
+                progress = []
+                worker.progress.connect(progress.append)
+                worker.start()
+                try:
+                    self.wait(lambda: progress)
+                    self.assertEqual(progress[-1]['state'], 'waiting')
+                    lock = migration_lock_path(anchor)
+                    self.assertIsNone(try_profile_lock(lock))
+                    started = time.monotonic()
+                    Path(str(job) + '.cancel').touch()
+                    self.assertTrue(worker.wait(500))
+                    self.assertLess(time.monotonic() - started, .5)
+                    self.assertIsNone(parent.poll())
+                    self.assertEqual(worker.outcome, {'state': 'cancelled'})
+                    released = try_profile_lock(lock)
+                    self.assertIsNotNone(released)
+                    released.unlock()
+                finally:
+                    parent.stdin.close()
+                    worker.requestInterruption()
+                    worker.wait()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows preflight job')
+    def test_preflight_job_errors_leave_unconfirmed_stage_intact(self):
+        from app.windows_job import DedicatedJob
+
+        class Probe(QProcess):
+            def start(self, program, args):
+                super().start(sys.executable, ['-c', 'import time; time.sleep(10)'])
+
+        for failure in ('terminate', 'query', 'both'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                host, updater, _ = self.setup_updater(root)
+                (root / 'installer-runtime').mkdir()
+                updater._silent = True
+                results = []
+                updater.stagingFinished.connect(results.append)
+                tree = DedicatedJob()
+                with (patch('app.update.DedicatedJob', return_value=tree),
+                      patch('app.update.QProcess', Probe),
+                      patch.object(tree, 'close', wraps=tree.close) as close,
+                      patch.object(tree, 'terminate', side_effect=OSError) as terminate,
+                      patch.object(tree, 'active', side_effect=OSError if failure != 'terminate' else None,
+                                   return_value=True) as active):
+                    updater._preflight_installer()
+                    probe = updater._probe
+                    self.assertTrue(probe.waitForStarted())
+                    with patch.object(probe, 'kill', wraps=probe.kill) as kill:
+                        if failure != 'query':
+                            updater._cancel_probe()
+                            terminate.assert_called_once()
+                        else:
+                            QProcess.kill(probe)
+                        self.wait(lambda: results)
+                        kill.assert_called()
+                    active.assert_called_once()
+                    close.assert_called()
+                    self.assertEqual(results, [False])
+                    self.assertIsNone(updater._probe)
+                    self.assertFalse(updater._silent)
+                    self.assertTrue(updater.job_file.exists())
+
+    def test_immediate_retry_waits_for_cancelled_installer_lock(self):
+        self.exercise_staging('retry')
+
     def test_click_during_staging_joins_worker_and_reuses_runtime(self):
         self.exercise_staging('join')
 
@@ -279,6 +356,35 @@ sys.stdin.read()
                   patch('app.update.QStandardPaths.writableLocation', return_value=str(base / 'cache')),
                   patch.object(updater, 'launch_installer') as launch):
                 lock = base / '.Umeko.update-lock'
+                if scenario == 'retry':
+                    from PySide6.QtCore import QTimer
+                    updater.timer = QTimer(updater)
+                    owner = """
+import {acquireUpdateLock} from './update-cleanup.mjs';
+const {held} = await acquireUpdateLock(process.argv[1], 'install');
+if (!held) throw Error('lock unavailable');
+console.log('locked');
+for await (const _ of process.stdin) break;
+await held.release();
+"""
+                    with subprocess.Popen([node_executable_path, '--input-type=module', '-e', owner, str(lock)],
+                                          cwd=script.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as child:
+                        self.assertEqual(child.stdout.readline().strip(), b'locked')
+                        updater._installer = child
+                        updater._abort_handoff('cancelled')
+                        updater.install(release, download)
+                        updater.install(release, download)
+                        self.assertEqual(events[-1]['state'], 'preparing')
+                        self.assertTrue(events[-1]['busy'])
+                        self.assertIsNone(updater.process)
+                        self.assertTrue(lock.exists())
+                        child.stdin.close()
+                        self.wait(lambda: launch.called or updater.state == 'error')
+                        self.assertEqual(child.poll(), 0)
+                        self.assertNotEqual(updater.state, 'error', events)
+                        launch.assert_called_once_with()
+                    return
                 if scenario == 'contention':
                     lock.mkdir()
                 updater.prestage(release, download)

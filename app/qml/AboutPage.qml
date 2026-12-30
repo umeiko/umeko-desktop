@@ -100,8 +100,10 @@ Column {
                 Layout.fillWidth: true; Layout.preferredHeight: 160; clip: true
                 TextArea {
                     objectName: "appReleaseNotes"
-                    text: Markdown.forQt(root.releaseNotes)
-                    textFormat: TextEdit.MarkdownText
+                    // Preserve literal HTML tags instead of letting Qt consume them.
+                    readonly property bool literalHtml: /<\/[a-z][\w-]*\s*>/i.test(root.releaseNotes)
+                    textFormat: literalHtml ? TextEdit.PlainText : TextEdit.MarkdownText
+                    text: textFormat === TextEdit.PlainText ? root.releaseNotes : Markdown.forQt(root.releaseNotes)
                     readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap
                     color: Theme.ink; palette.link: Theme.accent
                     selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText

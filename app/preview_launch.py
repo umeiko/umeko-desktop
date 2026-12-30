@@ -100,7 +100,7 @@ def start_channel(directory, state, arguments=(), *, restart_parent_pid=None):
                             start_new_session=os.name != 'nt')
 
 
-def wait_for_previous_process(pid, *, timeout=30):
+def wait_for_previous_process(pid, *, timeout=30, cancelled=None):
     """Allow Windows to release the source venv executable before removing it."""
     if not pid: return
     if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
@@ -118,13 +118,24 @@ def wait_for_previous_process(pid, *, timeout=30):
             if ctypes.get_last_error() == 87: return  # Process already exited.
             raise OSError('无法确认预览版已退出，暂时保留源码。')
         try:
-            if kernel.WaitForSingleObject(handle, int(timeout * 1000)) != 0:
-                raise OSError('预览版仍在运行，暂时保留源码。')
+            if cancelled is None:
+                if kernel.WaitForSingleObject(handle, int(timeout * 1000)) != 0:
+                    raise OSError('预览版仍在运行，暂时保留源码。')
+                return
+            deadline = time.monotonic() + timeout
+            while not cancelled():
+                remaining = max(0, deadline - time.monotonic())
+                interval = min(.05, remaining)
+                result = kernel.WaitForSingleObject(handle, int(interval * 1000))
+                if result == 0:
+                    return
+                if result != 258 or time.monotonic() >= deadline:  # WAIT_TIMEOUT
+                    raise OSError('预览版仍在运行，暂时保留源码。')
         finally:
             kernel.CloseHandle(handle)
         return
     deadline = time.monotonic() + timeout
-    while True:
+    while not (cancelled and cancelled()):
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
@@ -132,7 +143,7 @@ def wait_for_previous_process(pid, *, timeout=30):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise OSError('预览版仍在运行，暂时保留源码。')
-        time.sleep(min(.1, remaining))
+        time.sleep(min(.05 if cancelled else .1, remaining))
 
 
 def _wait_for_channel_restart(parent_pid):

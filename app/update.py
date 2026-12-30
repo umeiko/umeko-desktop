@@ -228,6 +228,8 @@ class AppUpdater(QObject):
         self._obsolete = False
         self._next_stage = None
         self._installer = None
+        self._reaping = None
+        self._deferred_after_reap = None
         self.buffer = b''
 
     def publish(self, **value):
@@ -247,10 +249,10 @@ class AppUpdater(QObject):
                 self.controller.toast.emit(value.get('message', self.last_error))
 
     def handoff_active(self):
-        return self.migration_busy or self._installer is not None or (hasattr(self, 'timer') and self.timer.isActive())
+        return (self._deferred_after_reap is not None or self.migration_busy or self._installer is not None
+                or (hasattr(self, 'timer') and self.timer.isActive()))
 
     def migrate(self, target, *, create_missing=False):
-        from .data_location import validate_destination
         if self._silent and not self._pending_install:
             self.invalidate_staging()
             child = self.process
@@ -268,6 +270,15 @@ class AppUpdater(QObject):
             self.controller.toast.emit('正在后台准备应用更新，请稍后再试。' if self._silent
                                        else '请等当前应用更新操作结束后再迁移。')
             return False
+        if self._reaping is not None and self._reaping.poll() is None:
+            self._deferred_after_reap = lambda: self._start_migration(target, create_missing)
+            self.job = {'operation': 'data-migration'}
+            self.publish(state='preparing', busy=True)
+            return True
+        return self._start_migration(target, create_missing)
+
+    def _start_migration(self, target, create_missing):
+        from .data_location import validate_destination
         location = self.controller.store.location
         executable = Path(sys.executable)
         frozen = getattr(sys, 'frozen', False)
@@ -317,6 +328,8 @@ class AppUpdater(QObject):
             self._pending_install = None
 
     def prestage(self, release, download):
+        if self._reaping is not None:
+            return False
         self.invalidate_staging()
         if sys.platform != 'win32' or not getattr(sys, 'frozen', False) or is_msi_install():
             return False
@@ -334,6 +347,12 @@ class AppUpdater(QObject):
     def install(self, release, download, *, auto_launch=True, confirmed=True):
         if self.handoff_active() or (self.process and not self._silent):
             return
+        if self._reaping is not None and self._reaping.poll() is None:
+            args = (dict(release), dict(download), auto_launch, confirmed)
+            self._deferred_after_reap = lambda: self._prepare(*args)
+            self.job = {}
+            self.publish(state='preparing', message='正在准备更新…', busy=True, progress=-1)
+            return
         if self._silent:
             # A click during the copy joins it. Never start competing writers.
             self._pending_install = (dict(release), dict(download), auto_launch, confirmed)
@@ -341,7 +360,7 @@ class AppUpdater(QObject):
             return
         self._prepare(release, download, auto_launch, confirmed)
 
-    def _finish_staging(self, success, *, checked=False):
+    def _finish_staging(self, success, *, checked=False, tree_exited=True):
         if success and not checked and not self._pending_install and not self._obsolete:
             self._preflight_installer()
             return
@@ -356,7 +375,7 @@ class AppUpdater(QObject):
             except (OSError, ValueError, KeyError):
                 self._discard(self.job_file)
                 success = False
-        else:
+        elif tree_exited:
             self._discard(self.job_file)
         pending, self._pending_install = self._pending_install, None
         following, self._next_stage = self._next_stage, None
@@ -388,6 +407,8 @@ class AppUpdater(QObject):
         timeout = QTimer(probe)
         timeout.setSingleShot(True)
         cancelled = False
+        completed = False
+        stop_failed = False
         pid = 0
 
         def stop_tree():
@@ -411,10 +432,16 @@ class AppUpdater(QObject):
             return False
 
         def cancel():
-            nonlocal cancelled
+            nonlocal cancelled, stop_failed
+            if completed:
+                return
             cancelled = True
-            stop_tree()
-            probe.kill()  # Also covers cancellation before started.
+            try:
+                stop_tree()
+            except OSError:
+                stop_failed = True
+            finally:
+                probe.kill()  # Also covers cancellation before started.
 
         def started():
             nonlocal pid
@@ -430,24 +457,43 @@ class AppUpdater(QObject):
                 except OSError:
                     cancel()
 
-        def checked(code, status):
-            timeout.stop()
-            if not cancelled and tree_active():
-                stop_tree()
-            # TerminateJobObject can return before the last file handle closes.
-            def drained():
-                if tree_active():
-                    QTimer.singleShot(20, probe, drained)
-                    return
+        def complete(success, tree_exited):
+            nonlocal completed
+            if completed:
+                return
+            completed = True
+            try:
                 tree.close()
+            finally:
                 probe.deleteLater()
-                if self._probe is not probe:
+                if self._probe is probe:
+                    self._probe = self._cancel_probe = None
+                    self._finish_staging(success, checked=True, tree_exited=tree_exited)
+                elif tree_exited:
                     self._discard(file)
-                    return
-                self._probe = self._cancel_probe = None
-                self._finish_staging(not cancelled and code == 0 and status == QProcess.NormalExit, checked=True)
 
-            drained()
+        def checked(code, status):
+            if completed:
+                return
+            timeout.stop()
+            # TerminateJobObject can return before the last file handle closes.
+            def drained(first=False):
+                if completed:
+                    return
+                try:
+                    if tree_active():
+                        if stop_failed:
+                            return complete(False, False)
+                        if first and not cancelled:
+                            stop_tree()
+                        QTimer.singleShot(20, probe, drained)
+                        return
+                except OSError:
+                    probe.kill()
+                    return complete(False, False)
+                complete(not cancelled and code == 0 and status == QProcess.NormalExit, True)
+
+            drained(True)
 
         self._cancel_probe = cancel
         probe.destroyed.connect(tree.close)
@@ -642,21 +688,37 @@ class AppUpdater(QObject):
             logging.warning('Could not cancel installer handoff')
         child, self._installer = self._installer, None
         if child and child.poll() is None:
-            # Each cancelled handoff owns its timer and child, even across retries.
+            self._reaping = child
             deadline = time.monotonic() + 2
+            terminating = False
             reaper = QTimer(self)
 
             def reap():
-                if child.poll() is None:
+                nonlocal deadline, terminating
+                exited = child.poll() is not None
+                if not exited:
                     if time.monotonic() < deadline:
                         return
-                    try:
-                        child.terminate()
-                    except OSError:
-                        logging.warning('Could not stop installer')
-                    detach_subprocess(child)
+                    if not terminating:
+                        try:
+                            child.terminate()
+                            terminating = True
+                            deadline = time.monotonic() + 2
+                            return  # Termination is asynchronous on Windows.
+                        except OSError:
+                            exited = child.poll() is not None
+                    if not exited:
+                        logging.warning('Could not confirm installer exit')
+                        detach_subprocess(child)
                 reaper.stop()
                 reaper.deleteLater()
+                if self._reaping is child:
+                    self._reaping = None
+                    retry, self._deferred_after_reap = self._deferred_after_reap, None
+                    if retry and exited:
+                        retry()
+                    elif retry:
+                        self.publish(state='error', message='安装器仍在退出，请稍后重试。', busy=False)
 
             reaper.timeout.connect(reap)
             reaper.start(50)
@@ -752,9 +814,16 @@ class DataMigrationWorker(QThread):
             if transaction_lock is None:
                 raise OSError('已有数据迁移正在进行。')
             self.progress.emit({'state': 'waiting', 'progress': -1})
-            wait_for_previous_process(self.job['parentPid'])
-            if (self.isInterruptionRequested() or Path(str(self.job_file) + '.cancel').exists()
-                    or not Path(str(self.job_file) + '.commit').is_file()):
+            marker = Path(str(self.job_file) + '.cancel')
+
+            def cancelled():
+                return self.isInterruptionRequested() or marker.is_file()
+
+            wait_for_previous_process(self.job['parentPid'], cancelled=cancelled)
+            if cancelled():
+                self.outcome = {'state': 'cancelled'}
+                return
+            if not Path(str(self.job_file) + '.commit').is_file():
                 raise OSError('Umeko 未确认迁移，现有数据已保留。')
             location = resolve_data_location(anchor)
             if location.directory != Path(self.job['source']):
@@ -914,7 +983,9 @@ class UpdateInstaller(QObject):
     def migration_finished(self):
         self._status = self.worker.outcome
         self.changed.emit()
-        if self._status['state'] == 'complete':
+        if self._status['state'] == 'cancelled':
+            QGuiApplication.instance().quit()
+        elif self._status['state'] == 'complete':
             QTimer.singleShot(450, self, self.finish)
 
     @Property(bool, notify=changed)
