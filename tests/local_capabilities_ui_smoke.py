@@ -75,6 +75,20 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None):
     engine.warnings.connect(lambda items: warnings.extend(i.toString() for i in items))
     try:
         window.resize(1060, 700)
+        assert not manager.rows
+        window.openLocalCapabilities('speech-irodori-service')
+        QTest.qWait(650)
+        cold = window.findChild(QObject, 'localCapabilitiesDialog')
+        assert cold.property('packageId') == 'speech-irodori-service'
+        manager._rows['irodori-sakiko'] = dict(asset('irodori-sakiko', 'speech-irodori'), kind='weights')
+        manager.changed.emit()
+        manager.assetsChanged.emit()
+        QTest.qWait(100)
+        assert cold.property('packageId') == 'speech-irodori'
+        assert cold.property('currentPackage').toVariant()['id'] == 'speech-irodori'
+        cold.close()
+        QTest.qWait(450)
+
         items = [
             asset('quotemem-service', 'quotemem', 'installed'),
             asset('qwen-vector', 'quotemem-embedding'), asset('local-engine', 'quotemem-embedding'),
@@ -83,6 +97,20 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None):
             asset('html-webview', 'html-preview', 'unsupported'), asset('server', 'remote-engine'),
             asset('unlisted', 'future-package'), asset('plugin', 'provider-package')]
         manager._rows = {r['id']: r for r in items}
+        manager.changed.emit()
+        manager.assetsChanged.emit()
+        window.openLocalCapabilities('speech-input')
+        QTest.qWait(650)
+        pending = window.findChild(QObject, 'localCapabilitiesDialog')
+        assert pending.property('packageId') == 'speech-input'
+        manager._rows['input'] = asset('input', 'speech-input')
+        manager.changed.emit()
+        manager.assetsChanged.emit()
+        QTest.qWait(100)
+        assert pending.property('packageId') == 'speech-input'
+        pending.close()
+        QTest.qWait(450)
+        del manager._rows['input']
         manager.changed.emit()
         manager.assetsChanged.emit()
         window.openLocalCapabilities('')

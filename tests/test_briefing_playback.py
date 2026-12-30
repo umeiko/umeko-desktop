@@ -1,6 +1,9 @@
 """No real synthesis, network or speaker is needed for the reader controls."""
 
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from contextlib import nullcontext
 from threading import Event
 from types import SimpleNamespace
@@ -52,6 +55,62 @@ class BriefingPlaybackTests(unittest.TestCase):
     def tearDown(self):
         self.backend.send.assert_not_called()
         self.assertFalse(self.backend.gateway.mock_calls)
+
+    def test_external_irodori_playback_with_and_without_plugin_id(self):
+        from app.briefing_video import narrators
+        from app.irodori_tts import make_irodori_provider_record
+
+        provider = make_irodori_provider_record(
+            irodori_cfg={'deployMode': 'url', 'serverUrl': 'http://127.0.0.1:8765'},
+            voices=[{'id': 'one'}])
+        self.backend.store.data['providers'] = [provider]
+        self.backend.irodoriTts = Mock()
+        generate = self.backend.irodoriTts.synthesize_for_generation
+        generate.return_value = {'data': b'RIFFexternal'}
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy), patch.object(self.playback, '_load') as load:
+                if legacy:
+                    provider.pop('pluginId')
+                voice = narrators(self.backend.store.data)[0]
+                self.assertEqual(voice['providerId'], provider['id'])
+                self.playback.play(['正文'], 'zh')
+                self.deliver()
+                generate.assert_called_once_with(provider, voice['model'], '正文',
+                                                 dict(voice='one', format='wav', lang='zh'),
+                                                 cancelled=self.playback._cancelled)
+                generate.reset_mock()
+                load.assert_called_once_with(b'RIFFexternal')
+                self.synthesize.assert_not_called()
+
+    def test_local_irodori_narrators_follow_installed_checkpoints(self):
+        from app.briefing_video import narrators
+        from app.irodori_tts import make_irodori_provider_record
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(self.playback, '_load') as load:
+            root = Path(directory)
+            leaf = root / 'weights/irodori-ja/0.1.0/all'
+            leaf.mkdir(parents=True)
+            (leaf / 'model.safetensors').write_bytes(b'x')
+            for name in ('iro.exe' if os.name == 'nt' else 'iro', 'weights.pth', 'tokenizer.json'):
+                (root / name).write_bytes(b'x')
+            provider = make_irodori_provider_record(irodori_cfg={'modelDir': directory}, voices=[{'id': 'one'}])
+            data = self.backend.store.data
+            data['providers'] = [provider]
+            row = {'state': 'installed', 'source': {'bytes': 1}}
+            service = self.backend.irodoriTts = Mock()
+            service.server.asset_catalog = {leaf.resolve(): row}
+            service.synthesize_for_generation.return_value = {'data': b'RIFFlocal'}
+            voices = narrators(data, backend=self.backend)
+            self.assertEqual([v['model'] for v in voices], ['irodori-v5-ja-mf'])
+            self.playback.play(['本文'], 'ja')
+            self.deliver()
+            self.assertEqual(service.synthesize_for_generation.call_args.args[1], 'irodori-v5-ja-mf')
+            load.assert_called_once_with(b'RIFFlocal')
+            row['state'] = 'incomplete'
+            self.assertEqual(narrators(data, backend=self.backend), [])
+            self.playback.play(['本文'], 'ja')
+            self.deliver()
+            service.synthesize_for_generation.assert_called_once()
 
     def test_sanitize_content_and_ignore_navigation(self):
         text = ('## **头条**\n\n> [本地新闻](https://example.org/story) 和 `AI`。\n\n'

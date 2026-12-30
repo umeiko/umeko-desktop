@@ -24,7 +24,7 @@ from umeko_provider_sdk import request_scope
 
 from . import briefing_speech as speech
 from .local_provider_deployment import PROVIDERS
-from .multimodal_settings import provider_models, speech_voices
+from .multimodal_settings import IRODORI_CAPABILITY, is_irodori_provider, provider_models, speech_voices
 from .pi_runtime import node_environment, node_executable
 from .windows_job import assign_subprocess
 
@@ -89,18 +89,37 @@ def local_video_tools(managed=None):
     return {**tools, 'browser': browser or shutil.which('chrome') or shutil.which('msedge')}
 
 
-def narrators(data):
+def narrators(data, *, backend=None):
     """Offer registered local voices without changing app-wide TTS settings."""
     current = data.get('multimodal', {}).get('speech', {})
     choices = []
     for provider in data.get('providers', []):
-        spec = PROVIDERS.get(provider.get('localCapability'))
-        if not spec or spec.kind != 'speech' or provider.get('pluginId') != spec.plugin:
+        external = is_irodori_provider(provider)
+        capability = IRODORI_CAPABILITY if external else provider.get('localCapability')
+        spec = PROVIDERS.get(capability)
+        if not spec or spec.kind != 'speech' or (not external and provider.get('pluginId') != spec.plugin):
             continue
         if provider.get('api') not in ('plugin', 'speech'):
             continue
+        models = provider_models(provider, 'speech')
+        if external:
+            from .irodori_tts import (IRODORI_MODEL_MAP, inspect_model_dir, is_irodori_config_ready,
+                                      normalize_irodori_config)
+            cfg = normalize_irodori_config(provider.get('irodori'))
+            discovered = None
+            if cfg['deployMode'] != 'url':
+                server = getattr(getattr(backend, 'irodoriTts', None), 'server', None)
+                discovered = inspect_model_dir(
+                    cfg['modelDir'], cfg['binaryPath'],
+                    profile=getattr(getattr(backend, 'store', None), 'directory', None),
+                    root=getattr(getattr(backend, 'localCapabilities', None), 'root', None),
+                    catalog=getattr(server, 'asset_catalog', None))
+                models = [model for model in models if (spec := IRODORI_MODEL_MAP.get(model))
+                          and discovered.get(spec['language'] + spec['flow'].title())]
+            if not is_irodori_config_ready(cfg, discovered):
+                continue
         catalog = speech_voices(provider)
-        for model in provider_models(provider, 'speech'):
+        for model in models:
             for row in catalog.get(model, []):
                 voice = row['id']
                 key = json.dumps([provider['id'], model, voice], separators=(',', ':'))
@@ -108,7 +127,7 @@ def narrators(data):
                     current.get('providerId'), current.get('model'), current.get('voice'))
                 choices.append({**row, 'key': key, 'providerId': provider['id'],
                                 'providerName': provider['name'], 'model': model, 'default': selected,
-                                'capability': provider['localCapability']})
+                                'capability': capability})
     return sorted(choices, key=lambda row: not row['default'])
 
 

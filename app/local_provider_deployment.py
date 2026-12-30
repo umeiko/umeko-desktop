@@ -81,6 +81,10 @@ class LocalProviderDeployment:
         kind = spec.kind
         result = []
         for record in self.b.store.data.get('providers', ()):
+            if capability == IRODORI_CAPABILITY and is_irodori_provider(record):
+                # Migrated speech accounts may predate the pluginId field.
+                result.append(record['id'])
+                continue
             if record.get('pluginId') != spec.plugin:
                 continue
             declared = set(record.get('generationCapabilities') or ())
@@ -160,7 +164,7 @@ class LocalProviderDeployment:
                 active = settings['speech']
                 enabled = bool(managed and active['providerId'] == managed['id']
                                and active['model'] in IRODORI_MODELS and active['toolEnabled'])
-                ready = bool(iro_service.is_ready()) if iro_service is not None else False
+                ready = bool(managed and iro_service is not None and iro_service.is_ready())
                 state = 'enabled' if enabled and ready else 'installed' if (managed and ready) else 'missing'
                 output.append({'id': capability, 'capability': capability, 'kind': 'providers',
                                'names': ['Irodori-TTS 外部服务', 'Irodori-TTS (External Service)'],

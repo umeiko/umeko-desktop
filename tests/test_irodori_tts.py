@@ -199,6 +199,234 @@ class _MockIrodoriServer:
 
 
 class IrodoriTtsTests(unittest.TestCase):
+    def test_empty_model_dir_uses_library(self):
+        root = self.dir / '中文 模型'
+        (self.dir / 'local-capabilities.json').write_text(json.dumps({'root': str(root)}), encoding='utf8')
+        with patch.dict(os.environ, {'UMEKO_DATA_DIR': str(self.dir)}):
+            for folder in ('weights/irodori-zh/0.1.0/all', 'Irodori-TTS-v5-Small-ZH'):
+                with self.subTest(folder=folder):
+                    path = root / folder / 'model.safetensors'
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(b'x')
+                    try:
+                        self.assertEqual(inspect_model_dir()['zhRf'], str(path.resolve()))
+                    finally:
+                        path.unlink()
+
+    def _managed_files(self, root):
+        paths = {}
+        for asset, name in [('zh', 'model.safetensors'), ('ja', 'model.safetensors'),
+                            ('codec', 'weights.pth'), ('tokenizer', 'tokenizer.json')]:
+            path = root / 'weights' / ('irodori-' + asset) / '0.2.0' / 'all' / name
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'fixture')
+            paths[asset] = path.resolve()
+        (root / ('iro.exe' if os.name == 'nt' else 'iro')).write_bytes(b'iro')
+        return paths
+
+    def test_managed_language_selects_only_matching_flow(self):
+        paths = self._managed_files(self.dir)
+        found = inspect_model_dir(str(self.dir))
+        self.assertEqual((found['zhRf'], found['jaMf']), (str(paths['zh']), str(paths['ja'])))
+        manager = IrodoriServerManager(self.dir, IrodoriTtsClient())
+        for lang, flow, serve in [('zh', 'rf', 'rf16-nonuniform-vnni'), ('ja', 'mf', 'mf6-vnni')]:
+            speech = {'model': f'irodori-v5-{lang}-mf', 'language': lang}
+            cmd = manager.build_command({}, speech, found, 17865)
+            self.assertEqual(cmd[cmd.index('--model') + 1], serve)
+            self.assertEqual(cmd[cmd.index(f'--{flow}-checkpoint') + 1], str(paths[lang]))
+            self.assertNotIn(str(paths['ja' if lang == 'zh' else 'zh']), cmd)
+        with self.assertRaisesRegex(ValueError, 'model.safetensors'):
+            manager.build_command({}, {'model': 'irodori-v5-zh-mf'}, dict(found, zhRf=''), 17865)
+
+    def _flat_checkpoint(self, folder):
+        folder.mkdir(parents=True)
+        for name in ('iro.exe' if os.name == 'nt' else 'iro', 'weights.pth', 'tokenizer.json', 'model.safetensors'):
+            (folder / name).write_bytes(b'x')
+        return str((folder / 'model.safetensors').resolve())
+
+    def test_direct_language_checkpoint(self):
+        manager = IrodoriServerManager(self.dir, IrodoriTtsClient())
+        for suffix, flow in [('ZH', 'rf'), ('ZH-MF', 'mf'), ('ZH-RF', 'rf')]:
+            with self.subTest(suffix=suffix):
+                folder = self.dir / ('Irodori-TTS-v5-Small-' + suffix)
+                checkpoint = self._flat_checkpoint(folder)
+                found = inspect_model_dir(str(folder))
+                self.assertTrue(found['ready'])
+                self.assertEqual(found['zh' + flow.title()], checkpoint)
+                self.assertFalse(found['jaMf'] or found['jaRf'])
+                cmd = manager.build_command({}, {'model': 'irodori-v5-zh-' + flow}, found, 17865)
+                self.assertEqual(cmd[cmd.index('--' + flow + '-checkpoint') + 1], checkpoint)
+                with self.assertRaisesRegex(ValueError, 'model.safetensors'):
+                    manager.build_command({}, {'model': 'irodori-v5-ja-rf'}, found, 17865)
+
+    def test_direct_managed_checkpoint_requires_installed_matching_size(self):
+        folder = self.dir / 'weights/irodori-zh/0.1.0/all'
+        checkpoint = self._flat_checkpoint(folder)
+        manager = IrodoriServerManager(self.dir, IrodoriTtsClient())
+        for state, size in [('incomplete', 4747968826), ('incomplete', 1), ('installed', 4747968826)]:
+            with self.subTest(state=state, size=size):
+                catalog = {folder.resolve(): {'state': state, 'source': {'bytes': size}}}
+                found = inspect_model_dir(str(folder), catalog=catalog)
+                self.assertFalse(found['ready'])
+                with self.assertRaisesRegex(ValueError, 'model.safetensors'):
+                    manager.build_command({}, {'model': 'irodori-v5-zh-rf'}, found, 17865)
+        catalog = {folder.resolve(): {'state': 'installed', 'source': {'bytes': 1}}}
+        found = inspect_model_dir(str(folder), catalog=catalog)
+        self.assertTrue(found['ready'])
+        self.assertEqual(found['zhRf'], checkpoint)
+        self.assertFalse(found['jaMf'] or found['jaRf'])
+
+    def test_incomplete_managed_versions_and_flat_files(self):
+        paths = self._managed_files(self.dir)
+        paths['ja'].unlink()
+        old = paths['zh']
+        newer = old.parents[2] / '0.10.0' / 'all' / old.name
+        newer.parent.mkdir(parents=True)
+        newer.touch()
+        found = inspect_model_dir(str(self.dir))
+        self.assertEqual(found['zhRf'], str(old))
+        self.assertTrue(found['ready'])
+        self.assertFalse(found['discoveryWarning'])
+        catalog = {old.parent: {'state': 'installed', 'source': {'bytes': 100}}}
+        self.assertFalse(inspect_model_dir(str(self.dir), catalog=catalog)['ready'])
+        catalog[old.parent] = {'state': 'incomplete'}
+        self.assertFalse(inspect_model_dir(str(self.dir), catalog=catalog)['ready'])
+        old.unlink()
+        found = inspect_model_dir(str(self.dir))
+        self.assertFalse(found['ready'])
+        self.assertIn('model.safetensors', found['discoveryWarning'])
+        newer.write_bytes(b'x')
+        metadata = {'id': 'irodori-zh', 'version': '0.10.0', 'files': {old.name: {'bytes': 2}}}
+        (newer.parent / 'asset.json').write_text(json.dumps(metadata), encoding='utf8')
+        self.assertFalse(inspect_model_dir(str(self.dir))['ready'])
+        newer.write_bytes(b'xx')
+        self.assertTrue(inspect_model_dir(str(self.dir))['ready'])
+        (newer.parent / 'asset.invalid').touch()
+        self.assertFalse(inspect_model_dir(str(self.dir))['ready'])
+        for key in ('codec', 'tokenizer'):
+            paths[key].write_bytes(b'')
+            (self.dir / paths[key].name).touch()
+            self.assertFalse(inspect_model_dir(str(self.dir))[key])
+
+    def test_external_synthesis_protects_only_selected_managed_assets(self):
+        with self._legacy_controller() as c:
+            manager = c.localCapabilities
+            service = c.irodoriTts
+            paths = self._managed_files(Path(manager.root))
+            for key, path in paths.items():
+                asset = 'irodori-' + key
+                manager._rows[asset] = dict(id=asset, capability='speech-irodori', state='installed',
+                                            removable=True, directory=str(path.parent), version='0.2.0')
+            service.account()['irodori'] = {'deployMode': 'managed'}
+            for lang in ('zh', 'ja'):
+                c.store.data['multimodal']['speech'].update(language=lang, model=f'irodori-v5-{lang}-mf')
+                service.server.begin_call()
+                try:
+                    for key in paths:
+                        blocker = manager.operation_blocker('remove', 'irodori-' + key)
+                        active = key in (lang, 'codec', 'tokenizer')
+                        self.assertEqual(blocker['blocked'], active, blocker)
+                        if active:
+                            self.assertEqual(blocker['reason'], 'speech_running')
+                finally:
+                    service.server.end_call()
+                for key in paths:
+                    self.assertFalse(manager.operation_blocker('remove', 'irodori-' + key)['blocked'])
+
+            # A request can override the selected Japanese profile with a Chinese model.
+            def synthesize(*args, **kwargs):
+                self.assertTrue(manager.operation_blocker('remove', 'irodori-zh')['blocked'])
+                self.assertFalse(manager.operation_blocker('remove', 'irodori-ja')['blocked'])
+                return {'data': b'RIFF'}
+
+            with patch.object(service.server, 'ensure_started', return_value='http://127.0.0.1:8765'), \
+                    patch.object(service.client, 'synthesize', side_effect=synthesize):
+                service.synthesize_for_generation(service.account(), 'irodori-v5-zh-mf', '你好', {'lang': 'zh'})
+            self.assertFalse(manager.operation_blocker('remove', 'irodori-zh')['blocked'])
+
+    def test_discovery_messages_have_english_translations(self):
+        english = (ROOT / 'app/qml/english.js').read_text(encoding='utf8')
+        found = inspect_model_dir(str(self.dir / 'missing'), str(self.dir / 'missing-bin'))
+        self.assertEqual(len(found['diagnostics']), 3)
+        for item in found['diagnostics']:
+            self.assertIn(json.dumps(item['template'], ensure_ascii=False) + ':', english)
+
+    def test_unready_narrator_hidden(self):
+        from app.irodori_tts import make_irodori_provider_record
+        record = make_irodori_provider_record(irodori_cfg={'deployMode': 'url'},
+                                              voices=[{'id': 'speaker'}])
+        self.assertEqual(narrators({'providers': [record]}), [])
+
+    def test_library_versions_fallback_and_explicit_override(self):
+        active = self.dir / '新 目录'
+        fallback = self.dir / 'local-capabilities'
+        def add(root, relative):
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'x')
+            return str(path.resolve())
+        add(active, 'weights/irodori-zh/0.2.0/all/model.safetensors')
+        zh = add(active, 'weights/irodori-zh/0.10.0/all/model.safetensors')
+        ja = add(active, 'weights/irodori-ja/0.1.0/all/model.safetensors')
+        other = add(fallback, 'Irodori-TTS-v5-Small-ZH-RF/model.safetensors')
+        add(fallback, 'weights/irodori-codec/0.1.0/all/weights.pth')
+        add(fallback, 'weights/irodori-tokenizer/0.1.0/all/tokenizer.json')
+        binary = add(active, 'iro.exe' if os.name == 'nt' else 'iro')
+        found = inspect_model_dir(profile=self.dir, root=active, binary_path=binary)
+        self.assertTrue(found['ready'], found)
+        self.assertEqual((found['zhRf'], found['jaMf']), (zh, ja))
+        self.assertEqual(inspect_model_dir(str(fallback), root=active)['zhRf'], other)
+        for suffix, field in [('JA', 'jaRf'), ('JA-MF', 'jaMf'), ('JA-RF', 'jaRf')]:
+            path = add(active / suffix, f'Irodori-TTS-v5-Small-{suffix}/model.safetensors')
+            self.assertEqual(inspect_model_dir(str(active / suffix))[field], path)
+
+    def test_redirected_parent_and_escape_diagnostics(self):
+        root = self.dir / '模型 目录'
+        target = self.dir / 'outside'
+        target.mkdir()
+        (target / 'model.safetensors').write_bytes(b'x')
+        root.mkdir()
+        link = root / 'zh-rf'
+        if os.name == 'nt':
+            subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(link), str(target)],
+                           check=True, creationflags=CREATE_NO_WINDOW, stdout=subprocess.DEVNULL)
+        else:
+            link.symlink_to(target, target_is_directory=True)
+        found = inspect_model_dir(str(root))
+        self.assertFalse(found['zhRf'])
+        self.assertIn('Unsafe link', found['discoveryWarning'])
+        self.assertIn('missing-dir', inspect_model_dir(str(root / 'missing-dir'))['discoveryWarning'])
+        self.assertIn('missing-bin', inspect_model_dir(str(root), str(root / 'missing-bin'))['discoveryWarning'])
+        nested = target / 'nested'
+        nested.mkdir()
+        (nested / 'model.safetensors').write_bytes(b'x')
+        self.assertEqual(inspect_model_dir(str(link / 'nested'))['jaRf'], str(nested.resolve() / 'model.safetensors'))
+
+    def test_synthesis_blocks_service_operations(self):
+        with self._legacy_controller('http://127.0.0.1:8765') as c:
+            c.irodoriTts.server.begin_call()
+            try:
+                blocker = c.localCapabilities.operation_blocker('uninstallProvider', IRODORI_CAPABILITY)
+                self.assertEqual(blocker['reason'], 'speech_running')
+            finally:
+                c.irodoriTts.server.end_call()
+
+    def test_default_library_activation_and_generation_selection(self):
+        with self._legacy_controller() as c:
+            service = c.irodoriTts
+            self.assertTrue(service.show_external())
+            root = c.store.directory / 'local-capabilities'
+            self._populate_fake_model_dir().rename(root)
+            status = service.configure_dict({'deployMode': 'managed', 'activate': True})
+            self.assertEqual(status['modelDir'], '')
+            self.assertTrue(status['active'])
+            self.assertEqual(selection(c.store.data, 'speech')[0]['id'], status['providerId'])
+            self.assertTrue(service.show_external())
+            c.store.data['multimodal']['speech']['providerId'] = ''
+            self.assertFalse(service.show_external())
+            service.configure_dict({'serverUrl': 'http://127.0.0.1:7865'})
+            self.assertTrue(service.show_external())
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='umeko-irodori-')
         self.addCleanup(self.temp.cleanup)

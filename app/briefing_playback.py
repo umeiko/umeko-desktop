@@ -9,6 +9,7 @@ from umeko_provider_sdk import request_scope
 
 from .briefing_video import MAX_CAPTION, narrators
 from .document_preview import LocalDocument
+from .multimodal_settings import IRODORI_CAPABILITY
 from .voice_cloning import QWEN_LANGUAGES
 
 
@@ -96,7 +97,7 @@ class BriefingPlayback(QObject):
             return self._session
         self.stop()
         self._session += 1
-        voices = narrators(self._backend.store.data)
+        voices = narrators(self._backend.store.data, backend=self._backend)
         if not voices:
             self._set_state('unavailable')
         else:
@@ -124,15 +125,21 @@ class BriefingPlayback(QObject):
             # Revalidate the local plugin and voice before every segment. Never
             # fall back to the general speech route, which may select a cloud API.
             if not any(row['key'] == voice['key'] and row['capability'] == voice['capability']
-                       for row in narrators(backend.store.data)):
+                       for row in narrators(backend.store.data, backend=backend)):
                 raise ValueError('Local voice unavailable')
             options = {'voice': voice['id'], 'format': 'wav'}
             if voice['capability'] == 'speech-qwen3':
                 options['language'] = QWEN_LANGUAGES.get(language, 'auto')
             with request_scope(cancelled):
-                items = backend.providerPlugins.generate(voice['providerId'], 'speech', voice['model'], text,
-                                                         options, local_speech=voice['capability'])
-            audio = items[0]['data']
+                if voice['capability'] == IRODORI_CAPABILITY:
+                    provider = next(p for p in backend.store.data['providers'] if p['id'] == voice['providerId'])
+                    options['lang'] = 'ja' if language == 'ja' else 'zh'
+                    audio = backend.irodoriTts.synthesize_for_generation(
+                        provider, voice['model'], text, options, cancelled=cancelled)['data']
+                else:
+                    items = backend.providerPlugins.generate(voice['providerId'], 'speech', voice['model'], text,
+                                                             options, local_speech=voice['capability'])
+                    audio = items[0]['data']
             if not audio or not audio.startswith(b'RIFF'):
                 raise ValueError('Missing WAV audio')
             return audio

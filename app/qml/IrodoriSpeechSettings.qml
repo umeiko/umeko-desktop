@@ -364,10 +364,23 @@ ColumnLayout {
                     parts.push((root.discovered.jaMf ? "✓ " : "○ ") + "JA-MF")
                     parts.push((root.discovered.jaRf ? "✓ " : "○ ") + "JA-RF")
                     parts.push((root.discovered.codec ? "✓ " : "○ ") + "DACVAE")
-                    parts.push((root.discovered.tokenizer ? "✓ " : "○ ") + "Tokenizer")
+                    parts.push((root.discovered.tokenizer ? "✓ " : "○ ") + I18n.t("分词器"))
                     parts.push((root.discovered.fastDecoder ? "✓ " : "○ ") + "Fast-Decoder 24k")
                     parts.push((root.discovered.distilledDecoder ? "✓ " : "○ ") + "Distilled 48k")
+                    const labels = {
+                        binary: I18n.t("引擎程序"),
+                        codec: I18n.t("音频编解码器"),
+                        tokenizer: I18n.t("分词器"),
+                        "model.safetensors": I18n.t("模型权重").toLowerCase()
+                    }
+                    const messages = (root.discovered.diagnostics || []).map(item => {
+                        const args = item.args.slice()
+                        if (item.missingItems)
+                            args[1] = item.missingItems.map(key => labels[key]).join(I18n.language === "zh" ? "、" : ", ")
+                        return I18n.t(item.template).replace(/%([12])/g, (_, index) => args[Number(index) - 1])
+                    })
                     return I18n.t("本地资产检测：") + parts.join("  ·  ")
+                        + (messages.length ? "\n" + messages.join("\n") : "")
                 }
             }
         }
