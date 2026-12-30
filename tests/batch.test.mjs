@@ -8,10 +8,10 @@ const slices = Array.from({length:6}, (_,i) => ({
   name:"slice-" + i, paths:["part-" + i], goal:"Inspect or change", check:i ? ["test"] : [], readOnly:i === 0,
 }));
 
-function harness({approval=true, conflict, pause, cancelled, rejectStart=false, free=10} = {}) {
+function harness({approval=true, conflict, pause, cancelled, rejectStart=false, free=10, navigation=[]} = {}) {
   const events = [], snapshots = [], hooks = {}, dialogs = [], admitted = [], waiting = [];
   const control = new AbortController();
-  let tool, live = 0, peak = 0, tools = ["read","ls","subagent","write","bash"];
+  let tool, live = 0, peak = 0, tools = ["read","ls","subagent","write","bash",...navigation];
   const admission = createSubagentAdmission(({action,ticket}) => {
     if (action === "acquire") {
       if (admitted.length === free) waiting.push(ticket);
@@ -60,7 +60,9 @@ function harness({approval=true, conflict, pause, cancelled, rejectStart=false, 
     async prompt(text, options) {
       if (!text.startsWith("/batch ")) return text;
       assert.equal(options.expandPromptTemplates,false);
-      assert.deepEqual(tools,["read","ls","batch_plan"]);
+      assert.deepEqual(tools,["read","ls",...navigation,"batch_plan"]);
+      for (const toolName of navigation) assert.equal(hooks.tool_call({toolName}), undefined);
+      for (const toolName of ["edit","write","bash"]) assert.equal(hooks.tool_call({toolName}).block, true);
       assert.match(hooks.before_agent_start({systemPrompt:""}).systemPrompt,/independent slices/);
       assert.equal(hooks.tool_call({toolName:"subagent"}).block,true);
       assert.equal(hooks.tool_call({toolName:"read"}),undefined);
@@ -70,6 +72,10 @@ function harness({approval=true, conflict, pause, cancelled, rejectStart=false, 
   return {run:(text="/batch update")=>batch.prompt(session,text,{expandPromptTemplates:true}),
     peak:()=>peak, tools:()=>tools, snapshots, events, dialogs, invoke};
 }
+
+test("planning allows active code navigation tools and blocks mutation", async () => {
+  await harness({approval:false, navigation:["symbol_outline","find_references"]}).run();
+});
 
 test("only a slash request enables the skill, ordinary consent cannot start slices", async () => {
   const h = harness({approval:false});

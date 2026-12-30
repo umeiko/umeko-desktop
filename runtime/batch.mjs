@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Type } from "typebox";
 
-const readers = ["read", "grep", "find", "ls"];
+const readers = ["read", "grep", "find", "ls", "symbol_outline", "find_references"];
 const toolName = "batch_plan";
 const line = Type.String({minLength: 1, maxLength: 2048, pattern: "^[^\\x00-\\x1f]+$"});
 const parameters = Type.Object({

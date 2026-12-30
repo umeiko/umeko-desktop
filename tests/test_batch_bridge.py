@@ -123,6 +123,8 @@ class BatchBridgeTest(unittest.TestCase):
             self.assertEqual(len({e["id"] for e in events if e.get("subagent") and e["type"] == "tool"}), 3)
             self.assertNotIn("write", server.requests[0][1])
             research = next(tools for prompt, tools in server.requests if "Prepare notes" in prompt)
-            self.assertTrue(set(research) <= {"ls", "find", "read", "grep"}, research)
+            self.assertCountEqual(research, ["ls", "find", "read", "grep", "symbol_outline", "find_references"])
+            for tool in ("symbol_outline", "find_references"):
+                self.assertIn(tool, server.requests[0][1])
             for name in ("one.txt", "two.txt"):
                 self.assertEqual((repo / name).read_text(), "ready")

@@ -333,7 +333,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
   function observe(session, options = {}, explicitId) {
     const invocation = calls.getStore();
     if (invocation?.batch && invocation.args.subagent_type === "Explore") {
-      session.setActiveToolsByName(session.getActiveToolNames().filter(name => ["read", "grep", "find", "ls"].includes(name)));
+      session.setActiveToolsByName(session.getActiveToolNames().filter(name => ["read", "grep", "find", "ls", "symbol_outline", "find_references"].includes(name)));
     }
     let id = explicitId || calls.getStore()?.agentId;
     if(id && sessions.get(id)?.session === session)return;
@@ -873,6 +873,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       const cache = join(process.env.PI_CODING_AGENT_DIR || join(homedir(),".pi","agent"),"cache",cowork ? "umeko-cowork-subagents" : "umeko-subagents");
       const jiti = createJiti(import.meta.url, { moduleCache: false, tryNative: false, fsCache:cache,
         alias: { "#src/settings": fileURLToPath(new URL("./subagent-settings.mjs", import.meta.url)),
+          "#src/config/default-agents": fileURLToPath(new URL("./subagent-defaults.mjs", import.meta.url)),
           ...(cowork ? { "#src/config/custom-agents": fileURLToPath(new URL("./cowork-subagents.mjs", import.meta.url)) } : {}),
           "@earendil-works/pi-coding-agent": fileURLToPath(new URL("./subagent-sdk.mjs", import.meta.url)) } });
       const root = new URL("../", import.meta.resolve("@gotgenes/pi-subagents"));

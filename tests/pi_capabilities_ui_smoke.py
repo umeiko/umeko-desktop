@@ -138,7 +138,7 @@ try:
     click('piPreset_full');wait(lambda:ready() and backend._view.pi_capabilities['preset']=='full','Full preset did not reset overrides')
     click('piExtension_builtin:pi-tools');wait(lambda:find('piToolSwitch_read') is not None and ready(),'Native tools did not expand')
     minimal = {'read', 'bash', 'edit', 'write'}
-    standard = minimal | {'powershell', 'grep', 'find', 'ls', 'session_archive_grep', 'session_archive_expand', 'update_plan'}
+    standard = minimal | {'powershell', 'grep', 'find', 'ls', 'session_archive_grep', 'session_archive_expand', 'update_plan', 'symbol_outline', 'find_references'}
     for preset,expected in [('minimal',minimal),('standard',standard)]:
         click('piPreset_'+preset);wait(lambda:ready() and backend._view.pi_capabilities.get('preset')==preset,'Preset did not apply')
         tools = backend._view.resources['tools']

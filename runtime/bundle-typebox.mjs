@@ -46,6 +46,7 @@ async function bundleRelease(release) {
     footer: { js: 'export const subagentCompat = ' + JSON.stringify(process.argv[4]) + ';' },
     alias: {
       "#src/settings": fileURLToPath(new URL("./subagent-settings.mjs", import.meta.url)),
+      "#src/config/default-agents": fileURLToPath(new URL("./subagent-defaults.mjs", import.meta.url)),
       "#src": src,
     },
     external: ["typebox", "@earendil-works/pi-ai", "@earendil-works/pi-tui"],

@@ -31,12 +31,14 @@ runtime_files = (
     'session-archive.mjs',
     'session-fork.mjs',
     'update-engine.mjs',
+    'package-install.mjs',
     'pet-catalog.mjs',
     'update-cleanup.mjs',
     'widget-market.mjs',
     'async-compaction.mjs',
     'compaction-policy.mjs', 'context-recovery.mjs',
     'bridge.mjs',
+    'code-intel.mjs',
     'computer-use.mjs',
     'browser-use.mjs',
     'desktop-output.mjs',
@@ -58,6 +60,7 @@ runtime_files = (
     'side-chat.mjs',
     'mcp-connection-pool.mjs',
     'windows-sandbox-mcp.mjs',
+    'windows-sandbox.mjs',
     'process-guard.mjs',
     'tool-permissions.mjs',
     'apply-patch.mjs',
@@ -70,6 +73,7 @@ runtime_files = (
     'subagent-admission.mjs',
     'subagent-sdk.mjs',
     'subagent-settings.mjs',
+    'subagent-defaults.mjs',
     'rpc-ui.mjs',
     'provider-policy.mjs',
     'resources.mjs',
@@ -87,6 +91,8 @@ runtime_files = (
     'external-pi-extension.mjs',
 )
 data_files = (
+    ('runtime/remote-*.mjs', 'runtime'),
+    ('runtime/remote-exec-assets.json', 'runtime'),
     ('runtime/skills', 'runtime/skills'),
     ('bundled-skills', 'bundled-skills'),
     ('cowork-skills', 'cowork-skills'),
@@ -113,6 +119,7 @@ if cua_bundle.is_file():
     datas.append((str(cua_bundle), "local-capabilities"))
 binaries = [
     (str(root / "build/notification-runtime/umeko_notifications.dll"), "notification-runtime"),
+    (str(root / "build/code-intel/umeko-code-intel.exe"), "code-intel"),
     (str(root / "build/command-host/umeko-command-host.exe"), "command-host"),
     (str(root / "build/system-snapshot/umeko-system-snapshot.exe"), "system-snapshot"),
     (str(root / "build/local-capabilities/umeko-data-launcher.exe"), "local-capabilities"),
