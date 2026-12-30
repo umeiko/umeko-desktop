@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,50 @@ class DraftRuntimeControllerTests(unittest.TestCase):
         self.addCleanup(lambda: None if c._closing else c.close())
         self.assertTrue(c.openWorkspaceConversation(self.directory, "builtin", False))
         return c
+
+    def test_locked_draft_is_not_an_empty_editor(self):
+        c = self._workspace()
+        record = c._view
+        record.id = "locked"
+        scope = ScopeKey.session(record)
+        cache = c._draft_cache
+        self.assertTrue(cache.update(scope, text="original", immediate=True))
+        cache.repository.flush()
+        cache.repository._drop_draft(scope.encode())
+        record.draft_loaded = False
+        failures = []
+        cache.failed.connect(failures.append)
+        with sqlite3.connect(cache.repository.path) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            c._load_draft(record)
+            loaded = record.draft_loaded
+        db.close()
+        c.setDraft("new")
+        cache.flush()
+        cache.repository.flush()
+        self.assertEqual(cache.repository.get_draft(scope)["text"], "original")
+        self.assertFalse(loaded)
+        self.assertIn("read", failures)
+        c._load_draft(record)
+        self.assertTrue(record.draft_loaded)
+        self.assertEqual(record.draft, "original")
+
+    def test_archive_purges_only_owned_drafts(self):
+        c = self._workspace()
+        c._sessions.append(dict(id="archived", workspace=self.directory))
+        cache = c._draft_cache
+        for owner in ("archived", "other"):
+            for kind, child in (("session", ""), ("side", ""), ("subagent", "agent")):
+                self.assertTrue(cache.update(ScopeKey(kind, owner, child), text="draft", immediate=True))
+        cache.repository.flush()
+        c.archiveSession("archived", True)
+        c.close()
+        with sqlite3.connect(cache.repository.path) as db:
+            counts = dict(db.execute("SELECT json_extract(scope_key, '$[1]'), count(*) "
+                                     "FROM drafts GROUP BY 1"))
+        db.close()
+        self.assertEqual(counts.get("archived", 0), 0)
+        self.assertEqual(counts["other"], 3)
 
     def _file(self, number):
         path = Path(self.directory) / f"{number}.txt"

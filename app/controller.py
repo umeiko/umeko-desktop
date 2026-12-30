@@ -1572,6 +1572,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return True
 
     def _draft_save_failed(self, reason):
+        if reason == 'read':
+            self.toast.emit('草稿读取失败，请重新打开会话重试')
+            return
         self.toast.emit('草稿保存失败，请检查存储空间或清理旧草稿')
 
     def _finish_drafts(self):
@@ -1628,8 +1631,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def _load_draft(self, record):
         if record.draft_loaded or record.cowork or record.draft_deleted:
             return
-        record.draft_loaded = True
-        if record.draft or record.attachments:
+        if not record.draft_read_failed and (record.draft or record.attachments):
+            record.draft_loaded = True
             return
         scope = self._draft_scope(record)
         if scope.kind == 'workspace_draft':
@@ -1641,6 +1644,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                         id=child.child, type=child.child, task=child.child,
                         status='stopped', recoveredDraft=True))
         state = self._draft_cache.get(scope)
+        record.draft_read_failed = bool(state.get('loadFailed'))
+        if record.draft_read_failed:
+            return
+        record.draft_loaded = True
         if state:
             from .draft_attachments import report_removed, restore_attachments
             record.draft = state['text']
@@ -1690,10 +1697,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def composerSnapshot(self):
         record = self._view
         scope = self._draft_scope(record)
-        state = self._draft_cache.get(scope)
+        state = {} if record.draft_read_failed else self._draft_cache.get(scope)
         end = len(record.draft.encode('utf-16-le')) // 2
         return dict(scopeKey=scope.encode(), promotedFrom=self._promoted_binding or '',
-                    generation=self._composer_generation,
+                    generation=self._composer_generation, loadFailed=record.draft_read_failed,
                     text=record.draft, cursor=state.get('cursor', end),
                     anchor=state.get('anchor', end), scrollY=state.get('scrollY', 0.0))
 
@@ -1715,6 +1722,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._save_draft(self._view)
 
     def _edit_draft(self, text):
+        if self._view.draft_read_failed:
+            return
         self._view.draft = text
         target = getattr(self._view, 'staged_starter', None)
         if target:
@@ -2828,7 +2837,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if archived and self._view.id == session_id:
             self._clear_current()
         record = self._pool.find(session_id)
+        if archived:
+            self._draft_cache.delete_owner(session_id, drafts_only=True)
         if archived and record:
+            record.draft, record.attachments = '', []
+            record.draft_loaded = record.draft_read_failed = False
             self._discard_inactive_conversation(record)
             if not self._pool.protected(record):
                 self._pool._clear_body(record)

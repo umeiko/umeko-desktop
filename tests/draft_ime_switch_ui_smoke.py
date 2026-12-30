@@ -133,6 +133,31 @@ def exercise_navigation(editor, controller):
         controller._draft_cache.repository.flush()
         assert controller._draft_cache.repository.get_draft(target.draft_scope)["text"] == "B你好"
 
+    # The platform can deliver a dismissed composition long after rebinding.
+    editor.forceActiveFocus()
+    editor.setProperty("text", "original")
+    source = controller._view
+    QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
+    controller.newSession()
+    QTest.qWait(650)
+    target = controller._view
+    assert target is not source
+    commit_text(editor, raw)
+    QTest.qWait(60)
+    cache = controller._draft_cache
+    cache.flush()
+    cache.repository.flush()
+    assert source.draft == cache.repository.get_draft(source.draft_scope)["text"] == "original"
+    assert editor.property("text") == target.draft == "", repr(target.draft)
+    assert (cache.repository.get_draft(target.draft_scope) or {}).get("text", "") == ""
+    editor.forceActiveFocus()
+    QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
+    commit_text(editor, "你好")
+    assert editor.property("text") == target.draft == "你好"
+    controller.newSession()
+    cache.repository.flush()
+    assert cache.repository.get_draft(target.draft_scope)["text"] == "你好"
+
     # Reset must also unblock navigation if the platform sends nothing.
     editor.forceActiveFocus()
     editor.setProperty("text", "原文")
@@ -220,7 +245,9 @@ def exercise(window, controller):
     QTest.qWait(100)
     assert editor.property("selectionEnd") == 30
     assert abs(controller.composerSnapshot()["scrollY"] - expected["scrollY"]) < 1
+    window.startChat()  # The workspace picker is loaded on demand.
     picker = window.findChild(QObject, "workspacePicker")
+    assert picker and picker.property("newConversation")
     controller.store.data["desktop"]["externalPiEnabled"] = True
     controller._external_pi_status.update(healthy=True)
     controller.externalPiChanged.emit()

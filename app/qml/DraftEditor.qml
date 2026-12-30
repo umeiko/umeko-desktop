@@ -10,6 +10,8 @@ TextArea {
     property string boundScopeKey: ""
     property int bindingGeneration: 0
     property int selectionAnchor: 0
+    property bool draftReadFailed: false
+    readOnly: draftReadFailed
     property bool restoringDraft: false
     property bool navigationPending: false
     property bool canClaimFocus: false
@@ -79,6 +81,7 @@ TextArea {
         if (!value) return
         pendingSnapshot = null
         restoringDraft = true
+        draftReadFailed = value.loadFailed === true
         const nextText = value.text === undefined || value.text === null ? "" : String(value.text)
         boundScopeKey = value.scopeKey === undefined || value.scopeKey === null ? "" : String(value.scopeKey)
         bindingGeneration = Number(value.generation || 0)

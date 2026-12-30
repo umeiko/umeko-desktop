@@ -70,6 +70,7 @@ class DraftCoordinator(QObject):
             repository.failed.connect(self._write_failed)
         self._memory = {}
         self._dirty = {}
+        self._unread = set()
         self._closed = False
         self._idle = QTimer(self)
         self._idle.setSingleShot(True)
@@ -100,6 +101,10 @@ class DraftCoordinator(QObject):
         key = self._key(scope)
         if key not in self._memory:
             value = self.repository.get_draft(scope)
+            if value == {}:
+                self._unread.add(key)
+                return dict(self._empty(), loadFailed=True)
+            self._unread.discard(key)
             value = copy.deepcopy(value) if value else self._empty()
         else:
             value = copy.deepcopy(self._memory[key])
@@ -122,7 +127,12 @@ class DraftCoordinator(QObject):
     def update(self, scope, *, immediate=False, recovery_save=False, **fields):
         if not scope or self._closed:
             return 0
+        # Only an explicit read may re-enable writes after a failed restore.
+        if self._key(scope) in self._unread:
+            return 0
         state = self.get(scope)
+        if state.get('loadFailed'):
+            return 0
         state.pop('cursor', None)
         state.pop('anchor', None)
         state.pop('scrollY', None)
@@ -228,7 +238,7 @@ class DraftCoordinator(QObject):
         self._dirty.pop(key, None)
         self.repository.delete_draft(scope)
 
-    def delete_owner(self, owner: str):
+    def delete_owner(self, owner: str, *, drafts_only=False):
         if self._closed:
             return
         self._memory = {
@@ -239,7 +249,8 @@ class DraftCoordinator(QObject):
             key: value for key, value in self._dirty.items()
             if not self._owned_by(key, owner)
         }
-        self.repository.delete_owner(owner)
+        self._unread = {key for key in self._unread if not self._owned_by(key, owner)}
+        self.repository.delete_owner(owner, drafts_only=drafts_only)
 
     @staticmethod
     def _owned_by(key, owner):

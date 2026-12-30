@@ -1,5 +1,5 @@
 """Publish the current editor's caret when keyboard focus changes."""
-from PySide6.QtCore import QEvent, QObject, QTimer, Qt
+from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QTimer, Qt
 from PySide6.QtGui import QGuiApplication, QInputMethodEvent
 from PySide6.QtQuick import QQuickItem, QQuickWindow
 from shiboken6 import isValid
@@ -15,10 +15,8 @@ class DraftComposition(QObject):
         # This filter belongs to one editor, which can rebind to another
         # draft before the platform delivers the dismissed composition.
         self.dismissed_preedit = ""
-        self.expiry = QTimer(self)
-        self.expiry.setSingleShot(True)
-        self.expiry.setTimerType(Qt.PreciseTimer)
-        self.expiry.timeout.connect(self._forget)
+        self.dismissed_binding = None
+        self.dismissed_at = QElapsedTimer()
         self.outside = self.cancelling = False
         self.finish = QTimer(self)
         self.finish.setSingleShot(True)
@@ -43,14 +41,18 @@ class DraftComposition(QObject):
             self.window.removeEventFilter(self)
         self.window = None
 
+    def _binding(self):
+        return self.editor.property("boundScopeKey"), self.editor.property("bindingGeneration")
+
     def _dismiss(self):
         raw = self.editor.property("preeditText")
         if raw and raw != self.dismissed_preedit:
             self.dismissed_preedit = raw
-            self.expiry.start(500)
+            self.dismissed_binding = self._binding()
+            self.dismissed_at.start()
 
     def _forget(self):
-        self.expiry.stop()
+        self.dismissed_binding = None
         self.dismissed_preedit = ""
 
     def cancel(self):
@@ -96,7 +98,9 @@ class DraftComposition(QObject):
                 self.outside = self.cancelling = False
             elif event.commitString():
                 echo = (event.commitString() == self.dismissed_preedit
-                        and self.expiry.remainingTime() > 0
+                        # Only same-binding literal input has a grace period.
+                        # A rebind keeps the guard until fresh input or one echo.
+                        and (self.dismissed_binding != self._binding() or self.dismissed_at.elapsed() < 500)
                         and not event.replacementLength() and not event.replacementStart())
                 self._forget()
                 if echo:

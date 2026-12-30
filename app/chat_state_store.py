@@ -225,7 +225,7 @@ class ChatStateRepository(QObject):
             return state
 
     def get_draft(self, scope):
-        """Return a validated draft mapping or ``None`` for a cache miss."""
+        """Return a validated draft mapping or None for a miss. An empty mapping signals a failed read."""
         if not scope or self.closed:
             return None
         key = scope.encode()
@@ -245,13 +245,15 @@ class ChatStateRepository(QObject):
         state = None
         try:
             if self.path.exists() and self.path.stat().st_size:
-                with closing(sqlite3.connect(self.path, timeout=0.01)) as db:
+                with closing(sqlite3.connect(self.path, timeout=0.05)) as db:
                     if db.execute('PRAGMA user_version').fetchone()[0] == 1:
                         row = db.execute('SELECT payload_json FROM drafts WHERE scope_key=?', (key,)).fetchone()
                         if row:
                             state = _decode_draft(row[0])
         except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError, RecursionError):
             logging.warning('Draft state unavailable')
+            self.failed.emit('read')
+            return {}
         with self._lock:
             if generation != self._generation:
                 pending = self.draft_pending.get(key, _DRAFT_MISS)
@@ -388,7 +390,7 @@ class ChatStateRepository(QObject):
         except (OSError, sqlite3.Error):
             return False
         snapshots = {scope: self.get_draft(scope) for scope in moves}
-        if any(value is None for value in snapshots.values()):
+        if not all(snapshots.values()):
             return False
         with self._lock:
             for old, new in moves.items():
@@ -435,17 +437,18 @@ class ChatStateRepository(QObject):
                 self._queue(key, scope.owner, None)
             self.submit()
 
-    def delete_owner(self, owner):
+    def delete_owner(self, owner, *, drafts_only=False):
         if self.closed:
             return
         with self._lock:
-            for key in self.cache.keys() | self.pending.keys():
+            for key in (() if drafts_only else self.cache.keys() | self.pending.keys()):
                 if isinstance(key, str):
                     kind, identifier, *_ = json.loads(key)
                     if identifier == owner and kind in ('session', 'side', 'subagent'):
                         self._drop(key)
                         self.pending.pop(key, None)
-            self._queue((owner,), owner, None)
+            if not drafts_only:
+                self._queue((owner,), owner, None)
             if self._index is not None:
                 for scope in list(self._index):
                     if scope.owner == owner and scope.kind in ('session', 'side', 'subagent'):

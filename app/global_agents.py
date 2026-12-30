@@ -1,6 +1,6 @@
 """Persistent Super Agents and direct, correlated conversations with native Pi sessions."""
 from __future__ import annotations
-import copy, hashlib, json, secrets, time, uuid, re
+import copy, hashlib, json, logging, secrets, time, uuid, re
 from contextlib import nullcontext
 from itertools import islice
 from pathlib import Path
@@ -599,7 +599,7 @@ class GlobalAgents(QObject):
             try:
                 cache.delete_scope(scope)
             except (OSError, TypeError, ValueError):
-                pass
+                logging.exception("Failed to delete global agent draft")
 
     def _compact(self, record):
         if not record.busy and record.file and record.model:

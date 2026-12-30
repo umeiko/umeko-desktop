@@ -129,6 +129,7 @@ class SessionState:
     draft: str = ""
     draft_scope: object = None
     draft_loaded: bool = False
+    draft_read_failed: bool = False
     draft_deleted: bool = False
     greeting: str = ""
     phase: str = "idle"
