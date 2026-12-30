@@ -998,7 +998,7 @@ class LocalServer:
                 elif owner.private and getattr(error, "gateway_timeout", False):
                     result.update(code="umeko_gateway_timeout", message="[Umeko:gateway_timeout] " + result["message"])
                 elif owner.private and getattr(error, "stream_disconnect", False) and error.retryable:
-                    result.update(code="umeko_stream_disconnect", message="[Umeko:stream_disconnect] " + result["message"])
+                    result.update(code="umeko_stream_interrupted", message="[Umeko:stream_disconnect] " + result["message"])
                 return result
             protocol_version = "HTTP/1.1"
 

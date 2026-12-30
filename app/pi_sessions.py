@@ -809,9 +809,14 @@ class PiSessionPool(QObject):
                 start.job.terminate()
             except OSError:
                 start.job.close()
-        elif os.name != "nt" and start.pid:
+        elif os.name != "nt":
+            # CreateNewSession makes the worker PID its PGID. Descendants can
+            # outlive the leader, so use the saved ID even after finished.
+            pgid = start.pid
+            if pgid <= 0 or pgid == os.getpgrp():
+                return
             try:
-                os.killpg(start.pid, signal.SIGKILL)
+                os.killpg(pgid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             start.pid = 0

@@ -5,6 +5,7 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -56,11 +57,23 @@ def alive(pid):
             return kernel.WaitForSingleObject(ctypes.c_void_p(handle), 2000) != 0
         finally:
             kernel.CloseHandle(ctypes.c_void_p(handle))
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+    deadline = time.monotonic() + 2
+    stat = Path(f"/proc/{pid}/stat")
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        # kill(pid, 0) also succeeds for a dead child awaiting reaping.
+        # The parenthesized command name can itself contain ')' or spaces.
+        try:
+            if stat.read_bytes().rpartition(b") ")[2].startswith(b"Z "):
+                return False
+        except (FileNotFoundError, PermissionError):
+            pass  # No readable procfs, or the child just disappeared.
+        if time.monotonic() >= deadline:
+            return True
+        time.sleep(0.02)
 
 
 class WatchdogTests(unittest.TestCase):
