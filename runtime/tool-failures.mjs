@@ -12,7 +12,7 @@ function normalizeError(error) {
   // Anchor volatile fields to log delimiters, never arbitrary path components,
   // array indexes, exit codes, source locations or other numeric data.
   return error.trim().replace(/\s+/g, " ")
-    .replace(/(^|[\s,;([{])(p?pid)\s*[:=]\s*\d+(?=$|[\s,;:)\]}])/gi,
+    .replace(/(^|[\s,;([{])(p?pid)\s*[:=]\s*\d+(?=$|[\s)\]}]|[,;:](?=\s|$))/gi,
       (_, prefix, label) => prefix + label.toLowerCase() + "=<pid>")
     .replace(/(^|\s)(process|worker|daemon|child)\[\d+\](?=[:\s]|$)/gi, "$1$2[<pid>]")
     .replace(/(^|[\s=,;([{])\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?(?=$|[\s,;:)\]}])/g, "$1<ts>")
@@ -34,8 +34,9 @@ function signature({ toolName, input, content, details, structuredContent }) {
   // JSON array boundaries distinguish separate blocks from embedded newlines.
   const blocks = content.filter(part => part.type === "text" && part.text !== reminder)
     .map(part => normalizeError(part.text));
-  const fields = Object.fromEntries(errorFields.filter(key => details?.[key] !== undefined)
-    .map(key => [key, stableError(details[key])]));
+  const fields = [details, structuredContent].map(source => Object.fromEntries(
+    errorFields.filter(key => source?.[key] !== undefined)
+      .map(key => [key, stableError(source[key])])));
   const fallback = blocks.length ? null : stableError(structuredContent ?? details);
   return createHash("sha256").update(JSON.stringify([toolName, canonical(input ?? {}), blocks, fields, fallback])).digest("hex");
 }

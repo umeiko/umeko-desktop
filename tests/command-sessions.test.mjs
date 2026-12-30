@@ -175,8 +175,8 @@ test("repeated failures preserve JSON and reset on success, user input and sessi
 function failureHandler() {
   const handlers = {};
   toolFailureExtension({ on(name, handler) { handlers[name] = handler; } });
-  return (texts, details, toolName = "bash", input = { command: "run" }) =>
-    handlers.tool_result({ toolName, input, isError: true, details,
+  return (texts, details, toolName = "bash", input = { command: "run" }, structuredContent) =>
+    handlers.tool_result({ toolName, input, isError: true, details, structuredContent,
       content: texts.map(text => ({ type: "text", text })) });
 }
 
@@ -193,6 +193,15 @@ test("failure signatures distinguish structured errors even with generic text", 
   }
 });
 
+test("failure signatures distinguish structuredContent alongside details and text", () => {
+  for (const field of ["exitCode", "exit_code", "code", "status", "error", "reason"]) {
+    const fail = failureHandler();
+    const attempt = value => fail(["failed"], { code: 1 }, "bash", undefined, { [field]: value });
+    for (const value of [1, 2, 3, 2, 2]) assert.equal(attempt(value), undefined, field);
+    assert.ok(attempt(2), field);
+  }
+});
+
 test("failure signatures retain indentation in tool inputs", () => {
   const fail = failureHandler();
   for (const spaces of [10, 20, 30]) {
@@ -202,7 +211,7 @@ test("failure signatures retain indentation in tool inputs", () => {
 
 test("failure signatures preserve PID filenames and normalize process diagnostics", () => {
   const fail = failureHandler();
-  for (const suffix of [".log", ".txt", "_out", "-out", "/out", "\\out", "out"]) {
+  for (const suffix of [".log", ".txt", "_out", "-out", "/out", "\\out", "out", ",report.log", ";report.log", ":report.log"]) {
     for (const i of [1, 2, 3, 4]) assert.equal(fail(["missing PID=" + i + suffix]), undefined);
   }
   for (const message of ["PID=# missing", "pid: #, failed", "(pid=#)"]) {
