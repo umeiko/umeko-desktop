@@ -3,7 +3,7 @@
 零外部依赖的 Umeko 第三方更新分发网关（Python 3.10+ 标准库 + 单页管理控制台），支持：
 
 - **默认账号密码认证**：通过部署环境变量配置，所有管理接口与上传页均受 HMAC-SHA256 会话 Cookie / Basic Auth 保护。
-- **手动上传 ZIP 自动解析与替换**：自动读取包内 `build-info.json`（或规范文件名）识别版本号、平台与提交哈希，自动计算 SHA-256 并原子替换同平台旧压缩包。
+- **手动上传和固定下载**。Windows x64 的 MSI 安装版和 ZIP 便携版独立发布。管理员可复制固定直链，用户也可以收藏公开下载页。
 - **ALB 根路径自动探测 & 手动设置**：兼容 ALB/Nginx 保留前缀或剥离前缀两种转发方式，一键复制发给用户的「第三方更新通道地址」。
 - **下载量统计看板**：自动合并 Umeko 3 线程 Range 分段续传请求，准确统计总下载、今日/近 7 天/近 30 天下载、独立 IP、按平台/版本分布与客户端检查更新频次。
 - **完整协议同步 (`umeko-update-v1`)**：支持 `Accept-Ranges: bytes` 分段续传与 SHA-256 校验，与 Umeko 客户端「关于 → 更新通道 → 第三方更新通道」无缝对接。
@@ -34,6 +34,8 @@ cd update-gateway
 UMEKO_GATEWAY_ADMIN_USER=admin UMEKO_GATEWAY_ADMIN_PASS='YourStrongPassword!' docker compose up -d --build
 ```
 
+升级已有网关时保留原来的 `data` 目录和管理凭据，替换服务文件后重新构建容器。Compose 未配置管理密码时，服务每次启动会生成临时密码并输出到容器日志，旧的示例密码不再生效。长期部署请显式设置管理密码。
+
 ## 环境变量说明
 
 | 变量名 | 默认值 | 说明 |
@@ -48,6 +50,27 @@ UMEKO_GATEWAY_ADMIN_USER=admin UMEKO_GATEWAY_ADMIN_PASS='YourStrongPassword!' do
 | `UMEKO_GATEWAY_PUBLIC_URL` | 空 | 可选强制对外完整根地址（如 `https://alb.example.com/umeko-update`） |
 | `UMEKO_GATEWAY_SESSION_SECRET` | 自动持久化在 `data/.session_secret` | 会话签名密钥 |
 
+## 手动发布和分享
+
+在网关首页登录，逐个上传官方发布包。便携包优先读取 `build-info.json`。Windows MSI 保留形如 `Umeko-0.10.2-windows-x64-8143166.msi` 的文件名，重命名后可在高级选项填写版本号。网关只检查 MSI 文件头和安装数据库类型，不运行安装程序，也不能从文件名确认产品身份。建议将发布源提供的 SHA-256 粘贴到「预期 SHA-256」，不一致时保留原包。
+
+上传成功后到「固定下载地址」复制需要的链接。下表中的 `<base>` 是配置的对外根地址，包括反向代理路径前缀。
+
+| 用途 | 固定地址 |
+| --- | --- |
+| 给用户的下载页 | `<base>/downloads/` |
+| Windows x64 安装版 | `<base>/downloads/windows-x64/latest.msi` |
+| Windows x64 便携版 | `<base>/downloads/windows-x64/latest.zip` |
+| macOS Apple Silicon | `<base>/downloads/macos-arm64/latest.zip` |
+| macOS Intel | `<base>/downloads/macos-x64/latest.zip` |
+| Linux x64 | `<base>/downloads/linux-x64/latest.tar.gz` |
+
+固定直链支持 GET、HEAD 和 Range，浏览器会使用原始版本文件名。直链末尾加 `.sha256` 可下载当前校验值。分段续传时保存 ETag，并用 `If-Range` 提交原值，跨版本会重新返回完整文件。反向代理请保留 `Cache-Control: no-store`。
+
+同一平台、同一格式只保留当前包。上传较低版本会被拒绝，确需回退时先删除该格式的在线包，再上传目标版本。未发布或已删除的直链返回 404。原有 ZIP 无需重新上传。Windows 两种格式建议同时维护，旧客户端可能按 ZIP 版本显示提示。
+
+在 Umeko 的「关于与更新 → 第三方更新通道」填写 `<base>`。客户端通过清单获取带版本的下载地址，校验时不会因固定链接切换而取到其他版本。清单的 `assets` 只包含便携包，`installers` 单独列出 MSI，两者都有 `latest_url`。安装版通过提示打开公开下载页，退出应用后手动运行 MSI。
+
 ## 协议规范（`umeko-update-v1`）
 
 ### 公开端点（Umeko 客户端访问）
@@ -60,6 +83,6 @@ UMEKO_GATEWAY_ADMIN_USER=admin UMEKO_GATEWAY_ADMIN_PASS='YourStrongPassword!' do
 - `POST <base>/api/admin/login` / `POST <base>/api/admin/logout` / `GET <base>/api/admin/me`
 - `GET <base>/api/admin/overview?days=14` — 配置、在线包、发布历史、统计看板聚合数据
 - `PUT <base>/api/admin/settings` — 修改 ALB 根路径模式（`auto`/`manual`）、对外 URL 或发布说明
-- `POST <base>/api/admin/upload` — 流式上传新安装包（支持 `application/octet-stream` + `X-Filename` 或 `multipart/form-data`）
-- `DELETE <base>/api/admin/packages/<platform>` — 删除指定平台在线包
+- `POST <base>/api/admin/upload` — 流式上传新安装包（支持 `application/octet-stream` + `X-Filename` 或 `multipart/form-data`，均可加 `X-Checksum-SHA256` 传入 64 位十六进制摘要）
+- `DELETE <base>/api/admin/packages/<slot>` — 使用管理接口返回的 `slot` 删除一个包。Windows ZIP 对应 `windows-x64`，MSI 对应 `windows-x64-msi`
 - `GET <base>/api/admin/stats?days=14` — 下载统计数据

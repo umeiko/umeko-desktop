@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>下载 Umeko Desktop</title>
+  <style>
+    :root { color-scheme: light dark; --bg: #f6f8fc; --paper: #fff; --ink: #16233b; --muted: #5c6b80; --border: #dfe6f1; --link: #2457bf; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #111620; --paper: #1c2432; --ink: #eff3fa; --muted: #b0bdd4; --border: #344054; --link: #99baff; }
+    }
+    body { margin: 0; color: var(--ink); background: var(--bg); font: 15px/1.65 system-ui,"Microsoft YaHei",sans-serif; }
+    main { max-width: 720px; margin: 7vh auto; padding: 0 22px 32px; }
+    header { display:flex; align-items:center; gap:10px; font-weight:700; }
+    h1 { font-size: 32px; margin: 24px 0 4px; }
+    h2 { font-size: 18px; margin: 0; }
+    p { color: var(--muted); margin: 4px 0 0; }
+    section { display: grid; gap: 12px; margin: 24px 0; }
+    article, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; }
+    article { border-radius: 14px; background: var(--paper); border: 1px solid var(--border); padding: 20px 24px; justify-content: space-between; }
+    article p, a { font-size: 14px; }
+    a { color: var(--link); text-underline-offset: 4px; }
+    a.download { min-width: 76px; text-align: center; background: #245ce0; color: white; padding: 9px 16px; border-radius: 9px; font-weight: 600; text-decoration: none; }
+    a.download:hover { background: #1746bc; }
+    footer { padding-top: 8px; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="1" y="1" width="30" height="30" rx="10" fill="#245ce0"/>
+        <path d="M10 10v7a6 6 0 0 0 12 0v-7" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round"/>
+      </svg>
+      Umeko Desktop
+    </header>
+    <h1>下载最新版本</h1>
+    <p>以下是此服务器当前提供的版本。收藏本页或复制下载链接，发布新包后地址保持不变。</p>
+    <section aria-label="可用版本"><!-- packages --></section>
+    <footer>
+      <h2>Windows 选哪个？</h2>
+      <p><strong>MSI 安装版</strong>　首次安装或升级已有的 MSI 版，请先退出 Umeko，再运行安装包。修复时请使用与已安装版本相同的原始 MSI。</p>
+      <p><strong>ZIP 便携版</strong>　解压后即可运行，支持应用内更新。MSI 不会接管已有的便携目录。</p>
+    </footer>
+  </main>
+</body>
+</html>

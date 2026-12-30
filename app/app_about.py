@@ -112,7 +112,15 @@ def fetch_custom_release(custom_url):
         if not isinstance(data, dict):
             raise ValueError("Invalid release metadata")
         target = platform_target()
-        asset = select_asset(data, PROJECT_URL, target, custom_channel_url=normalized_url)
+        # New gateways publish installers separately. A newer ZIP must not
+        # advertise an MSI update (or vice versa) during a staged upload.
+        separate = target == "windows-x64" and "installers" in data
+        msi = separate and is_msi_install()
+        asset = select_asset(data, PROJECT_URL, target, custom_channel_url=normalized_url, msi=msi)
+        if separate and not asset:
+            return {"state": "unpublished", "message": "第三方更新通道暂未发布可用版本。",
+                    "url": resolve_custom_download_url(data.get("html_url"), normalized_url) or normalized_url,
+                    "source": "custom"}
         tag = str((asset.get("version") if asset else "") or data.get("tag_name") or data.get("version") or "").strip()
         if tag and not tag.startswith(("v", "V")):
             tag = "v" + tag
@@ -133,7 +141,7 @@ def fetch_custom_release(custom_url):
             state, message = "ahead", "当前构建版本高于第三方通道最新版本（" + tag + "）。"
         return {
             "state": state, "message": message, "version": tag, "url": page_url,
-            "notes": str(data.get("body") or ""), "asset": asset, "source": "custom",
+            "notes": str(data.get("body") or ""), "asset": {} if msi else asset, "source": "custom",
         }
     except urllib.error.HTTPError as error:
         if error.code == 404:

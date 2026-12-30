@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+from html import escape
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -241,6 +242,18 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_json(200, manifest)
             return
 
+        if sub == "/downloads" or (sub.endswith("/downloads") and not sub.startswith(("/api/", "/downloads/"))):
+            self.send_response(302)
+            self.send_header("Location", "downloads/")
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+
+        if sub == "/downloads/":
+            self._download_page()
+            return
+
         if sub.startswith("/downloads/"):
             self._handle_download(sub)
             return
@@ -441,6 +454,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
                         remaining -= len(chunk)
                 sha256 = hasher.hexdigest()
 
+            expected = self.headers.get("X-Checksum-SHA256", "").strip().lower()
+            if expected and expected != sha256:
+                raise ValueError("SHA-256 与预期值不一致，未替换当前安装包。")
             published = self.server.store.publish_package(
                 staged,
                 filename,
@@ -571,6 +587,28 @@ class GatewayHandler(BaseHTTPRequestHandler):
             raise ValueError("未在上传请求中找到 file 字段。")
         return filename, notes, platform_override, version_override, sha256
 
+    def _download_page(self):
+        packages = sorted(self.server.store.list_packages(),
+                          key=lambda p: (p["platform"] != "windows-x64", p["format"] != "msi", p["platform"]))
+        platforms = {"windows-x64": "Windows x64", "macos-arm64": "macOS · Apple Silicon",
+                     "macos-x64": "macOS · Intel", "linux-x64": "Linux x64"}
+        cards = []
+        for pkg in packages:
+            title = platforms[pkg["platform"]]
+            if pkg["platform"] == "windows-x64":
+                title += " 安装版" if pkg["format"] == "msi" else " 便携版"
+            # Relative links preserve a reverse proxy's external path prefix.
+            url = escape(pkg["latest_path"].removeprefix("/downloads/"))
+            cards.append(
+                f'<article><div><h2>{escape(title)}</h2>'
+                f'<p>{escape(pkg["tag_name"])} · {pkg["size"] / 1048576:.1f} MiB</p></div>'
+                f'<div class="actions"><a class="download" href="{url}">下载 {pkg["format"].upper()}</a>'
+                f'<a href="{url}.sha256">SHA-256</a></div></article>'
+            )
+        body = (STATIC_DIR / "downloads.html").read_text(encoding="utf-8")
+        self._send_text(200, body.replace("<!-- packages -->", "".join(cards) or "<p>暂未发布安装包。</p>"),
+                        "text/html; charset=utf-8")
+
     def _handle_download(self, sub: str):
         parts = [urllib.parse.unquote(p) for p in sub[len("/downloads/"):].split("/") if p]
         if len(parts) != 2:
@@ -587,14 +625,18 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_text(200, f"{pkg['sha256']}  {pkg['filename']}\n")
             return
 
-        found = self.server.store.get_package(platform, req_name)
-        if not found:
-            self._send_json(404, {"ok": False, "error": "安装包不存在"})
-            return
-        pkg, file_path = found
-        total_size = file_path.stat().st_size
+        with self.server.store.open_package(platform, req_name) as found:
+            if not found:
+                self._send_json(404, {"ok": False, "error": "安装包不存在"})
+                return
+            self._stream_package(*found)
 
+    def _stream_package(self, pkg: dict, src):
+        total_size = os.fstat(src.fileno()).st_size
+        etag = f'"{pkg["sha256"]}"'
         range_header = self.headers.get("Range", "").strip()
+        if self.headers.get("If-Range", etag) != etag:
+            range_header = ""
         start = 0
         end = total_size - 1
         partial = False
@@ -635,7 +677,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Disposition", f'attachment; filename="{pkg["filename"]}"')
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Encoding", "identity")
-        self.send_header("ETag", f'"{pkg["sha256"]}"')
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(content_len))
         if partial:
             self.send_header("Content-Range", f"bytes {start}-{end}/{total_size}")
@@ -644,15 +687,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            with file_path.open("rb") as src:
-                src.seek(start)
-                left = content_len
-                while left > 0:
-                    chunk = src.read(min(CHUNK_SIZE, left))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    left -= len(chunk)
+            src.seek(start)
+            left = content_len
+            while left > 0:
+                chunk = src.read(min(CHUNK_SIZE, left))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
         except (BrokenPipeError, ConnectionResetError):
             pass
 

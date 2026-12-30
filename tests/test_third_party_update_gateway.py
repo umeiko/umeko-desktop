@@ -7,6 +7,8 @@ import io
 import json
 import os
 from pathlib import Path
+import struct
+import tarfile
 import sys
 import tempfile
 import threading
@@ -45,6 +47,17 @@ def make_umeko_zip(version: str, commit: str, *, system: str = "Windows", arch: 
         )
         zf.writestr("Umeko/payload.bin", b"U" * pad_bytes)
     return buf.getvalue()
+
+
+def msi_fixture(payload=b"test"):
+    """The compound header and root directory that the gateway inspects, not an installer."""
+    blob = bytearray(1536)
+    blob[:8] = bytes.fromhex("D0CF11E0A1B11AE1")
+    struct.pack_into("<HHH", blob, 26, 3, 0xFFFE, 9)
+    struct.pack_into("<I", blob, 48, 1)
+    blob[1024 + 66] = 5
+    blob[1024 + 80:1024 + 96] = bytes.fromhex("84100C0000000000C000000000000046")
+    return bytes(blob) + payload
 
 
 class ThirdPartyUpdateProtocolTests(unittest.TestCase):
@@ -106,6 +119,135 @@ class UpdateGatewayEndToEndTests(unittest.TestCase):
     def _basic_header(self) -> dict[str, str]:
         token = base64.b64encode(b"tester:S3cret!Pass").decode("ascii")
         return {"Authorization": f"Basic {token}"}
+
+    def _upload(self, filename, body, **headers):
+        with self._req("/api/admin/upload", method="POST", body=body, headers={
+            **self._basic_header(), "Content-Type": "application/octet-stream",
+            "X-Filename": filename, **headers,
+        }) as res:
+            return json.load(res)["package"]
+
+    def _missing(self, path):
+        with self.assertRaises(urllib.error.HTTPError) as err:
+            self._req(path)
+        self.assertEqual(err.exception.code, 404)
+        err.exception.close()
+
+    def test_stable_msi_and_zip_replace_independently(self):
+        base = "/downloads/windows-x64/"
+        url = base + "latest.msi"
+        self._missing(url)
+        first = self._upload("Umeko-10.0.0-windows-x64-acbd123.msi", msi_fixture())
+        self.assertEqual(first["latest_path"], url)
+        self.assertEqual(first["platform"], "windows-x64")
+        self.assertEqual(first["commit"], "acbd123")
+        with self._req(url, method="HEAD") as res:
+            self.assertEqual(res.headers.get_filename(), first["filename"])
+            self.assertEqual(res.headers["Cache-Control"], "no-store")
+            self.assertEqual(int(res.headers["Content-Length"]), len(msi_fixture()))
+            etag = res.headers["ETag"]
+        portable = make_umeko_zip("10.0.1", "abcd123")
+        self._upload("portable.zip", portable)
+        with self._req("/downloads") as res:
+            self.assertEqual(res.geturl(), self.base_url + "/downloads/")
+            page = res.read().decode()
+            for suffix in ("latest.zip", "latest.msi"):
+                self.assertIn('href="windows-x64/' + suffix + '"', page)
+            self.assertNotIn("api/admin", page)
+        with self._req(url, headers={"Range": "bytes=22-39", "If-Range": etag}) as res:
+            self.assertEqual(res.status, 206)
+            self.assertEqual(res.read(), msi_fixture()[22:40])
+        new = msi_fixture(b"replacement")
+        with self.srv.store.open_package("windows-x64", "latest.msi") as (_, stream):
+            second = self._upload("Umeko-10.0.2-windows-x64.msi", new)
+            self.assertEqual(stream.read(), msi_fixture())
+        self.assertEqual(second["replaced_filename"], first["filename"])
+        self.assertEqual(second["latest_path"], url)
+        self._missing(base + first["filename"])
+        with self._req(url, headers={"Range": "bytes=22-39", "If-Range": etag}) as res:
+            self.assertEqual(res.status, 200)
+            self.assertEqual(res.read(), new)
+            self.assertNotEqual(etag, res.headers["ETag"])
+        with self._req(url + ".sha256") as res:
+            self.assertEqual(res.read().decode(), hashlib.sha256(new).hexdigest() + "  " + second["filename"] + "\n")
+        with self._req(base + second["filename"]) as res:
+            self.assertEqual(res.read(), new)
+        with self._req("/api/v1/latest.json", headers={"X-Forwarded-Proto": "https",
+                                                       "X-Forwarded-Host": "updates.example"}) as res:
+            manifest = json.load(res)
+        public = "https://updates.example/umeko-update"
+        self.assertEqual(manifest["html_url"], public + "/downloads/")
+        self.assertEqual(manifest["installers"][0]["latest_url"], public + url)
+        self.assertEqual(manifest["assets"][0]["latest_url"], public + base + "latest.zip")
+        self.assertEqual(len(manifest["assets"]), 1)
+        self.assertTrue(manifest["assets"][0]["browser_download_url"].endswith(".zip"))
+        with self._req("/api/admin/packages/" + second["slot"], method="DELETE", headers=self._basic_header()):
+            pass
+        self._missing(url)
+        self._missing(url + ".sha256")
+        with self._req(base + "latest.zip") as res:
+            self.assertEqual(res.read(), portable)
+
+    def test_portable_aliases_follow_updates_and_respect_platform(self):
+        for version in ("1.0.0", "1.1.0"):
+            archive = make_umeko_zip(version, "abcdef0", system="Darwin", arch="arm64")
+            self._upload("mac.zip", archive)
+            with self._req("/downloads/macos-arm64/latest.zip") as res:
+                self.assertEqual(res.read(), archive)
+        self._missing("/downloads/macos-arm64/latest.msi")
+        self._missing("/downloads/macos-x64/latest.zip")
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            tf.addfile(tarfile.TarInfo("Umeko/Umeko"))
+        self._upload("Umeko-1.0.0-linux-x64.tar.gz", buf.getvalue())
+        with self._req("/downloads/linux-x64/latest.tar.gz") as res:
+            self.assertEqual(res.read(), buf.getvalue())
+        self._missing("/downloads/linux-x64/latest.zip")
+
+    def test_msi_validation_and_manual_multipart(self):
+        good = msi_fixture()
+        name = "Umeko-1.2.3-windows-x64.msi"
+        body = (b'--test\r\nContent-Disposition: form-data; name="version"\r\n\r\n1.2.3\r\n'
+                b'--test\r\nContent-Disposition: form-data; name="file"; filename="upload.msi"\r\n'
+                b'Content-Type: application/octet-stream\r\n\r\n' + good + b'\r\n--test--\r\n')
+        with self._req("/api/admin/upload", method="POST", body=body, headers={
+            **self._basic_header(), "Content-Type": "multipart/form-data; boundary=test",
+            "X-Checksum-SHA256": hashlib.sha256(good).hexdigest(),
+        }) as res:
+            self.assertEqual(json.load(res)["package"]["filename"], name)
+        for filename, data, extra in (
+            (name, b"not an MSI", {}), (name, good[:1024], {}),
+            (name, good[:1104] + b"\0"*16 + good[1120:], {}),
+            ("Umeko-1.2.4-linux-x64.msi", good, {}), (name, good, {"X-Platform": "macos-arm64"}),
+            (name, good, {"X-Version": "2.0.0"}), ("unknown.msi", good, {}),
+            (name, good, {"X-Checksum-SHA256": "0"*64}),
+            ("Umeko-1.2.2-windows-x64.msi", good, {}),
+        ):
+            with self.subTest(filename=filename, headers=extra):
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    self._upload(filename, data, **extra)
+                self.assertEqual(err.exception.code, 400)
+                err.exception.close()
+        self.assertEqual(len(self.srv.store.list_history()), 1)
+        with self._req("/downloads/windows-x64/latest.msi") as res:
+            self.assertEqual(res.read(), good)
+
+    @patch("app.app_about.system_proxy", return_value="")
+    @patch("app.app_about.platform_target", return_value="windows-x64")
+    def test_windows_check_tracks_installed_format(self, _target, _proxy):
+        self._upload("Umeko-98.0.0-windows-x64.msi", msi_fixture())
+        with patch("app.app_about.is_msi_install", return_value=False):
+            self.assertEqual(fetch_custom_release(self.base_url)["state"], "unpublished")
+        self._upload("portable.zip", make_umeko_zip("99.0.0", "abcdef1"))
+        with patch("app.app_about.is_msi_install", return_value=True):
+            release = fetch_custom_release(self.base_url)
+            self.assertEqual(release["version"], "v98.0.0", release)
+            self.assertEqual(release["url"], self.base_url + "/downloads/")
+            self.assertFalse(release["asset"])
+        with patch("app.app_about.is_msi_install", return_value=False):
+            release = fetch_custom_release(self.base_url)
+            self.assertEqual(release["version"], "v99.0.0", release)
+            self.assertTrue(release["asset"]["name"].endswith(".zip"))
 
     def test_auth_upload_replace_alb_and_e2e_umeko_download_with_stats(self):
         # 1. Healthz is public; admin endpoints require authentication
