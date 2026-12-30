@@ -1130,11 +1130,11 @@ function safePosixRoot(root) {
     && !/^\/(?:System|Library|etc|dev|proc|sys|bin|sbin|usr\/(?:local\/)?(?:bin|sbin|lib))(\/|$)/.test(root);
 }
 
-const workerImage = /^(?:node(?:js)?|python[\d.]*|pwsh|powershell|cmd|bash|sh|dash|zsh|git|rg|fd|uvx?|mcp|npx|deno|bun|cargo|go|ruby|perl|java|dotnet)$/i;
+const scriptHost = /^(?:node(?:js)?|python[\d.]*|bash|sh)$/;
 const umekoImage = /^umeko(?:-command-host|-transcript-worker|-local-capabilities|-cua)?$/i;
 const externalImage = /^(?:(?:google )?chrome|chromium|msedge|microsoft edge|firefox|brave(?: browser)?|opera|safari|explorer|finder|code|visual studio code|notepad|winword|excel|powerpnt|wps|open|xdg-open|gio)(?:\.exe)?$/i;
 
-function linuxProcess(pid, includeScript = false) {
+function linuxProcess(pid, inaccessible) {
   const base = '/proc/'+pid;
   const stat = fs.readFileSync(base+'/stat','utf8');
   const fields = stat.slice(stat.lastIndexOf(')')+2).split(' ');
@@ -1143,8 +1143,13 @@ function linuxProcess(pid, includeScript = false) {
   const image = canonicalPosix(fs.readlinkSync(base+'/exe'));
   const row = {pid, ppid:Number(fields[1]), start:fields[19], image};
   // Only a direct script argument can establish ownership, never arbitrary arguments.
-  if (includeScript && /\/(node|python[\d.]*|bash|sh)$/.test(image)) {
-    try {row.script = fs.readFileSync(base+'/cmdline','utf8').split('\0')[1];} catch {}
+  if (inaccessible && scriptHost.test(path.posix.basename(image))) {
+    try {
+      row.script = fs.readFileSync(base+'/cmdline','utf8').split('\0')[1];
+    } catch (error) {
+      if (!['EACCES','EPERM'].includes(error.code)) throw error;
+      inaccessible.add(pid);
+    }
   }
   return row;
 }
@@ -1172,7 +1177,7 @@ export function psProcesses(pid, run = spawnSync) {
       for (const line of commands.stdout.split('\n')) {
         const match = line.match(/^\s*(\d+)\s+(.{24})\s+(\S+)\s+(\/.+)$/);
         const row = match && byPid.get(Number(match[1]));
-        if (row && row.start === match[2] && workerImage.test(path.posix.basename(row.image))
+        if (row && row.start === match[2] && scriptHost.test(path.posix.basename(row.image))
             && path.posix.basename(match[3]) === path.posix.basename(row.image)) {
           // ps flattens argv. Only accept an unambiguous, existing script path.
           if (fs.existsSync(match[4])) row.script = match[4];
@@ -1192,14 +1197,14 @@ export function linuxProcesses(inaccessible) {
   for (const entry of fs.readdirSync('/proc')) {
     if (!/^\d+$/.test(entry)) continue;
     try {
-      const row = linuxProcess(Number(entry), true);
+      const row = linuxProcess(Number(entry), inaccessible);
       if (row) rows.push(row);
     } catch (error) {
       if (['EACCES','EPERM'].includes(error.code)) inaccessible.add(Number(entry));
       if (!['ENOENT','ESRCH','EACCES','EPERM'].includes(error.code)) throw error;
     }
   }
-  if (!rows.length) throw Error('No readable procfs records');
+  if (!rows.length && !inaccessible.size) throw Error('No readable procfs records');
   return rows;
 }
 
@@ -1239,8 +1244,7 @@ export function posixCleanupTargets(job, rows, parent) {
     const ancestor = parents.get(pid);
     if (validPid(ancestor)) excluded.add(ancestor);
   }
-  const children = new Map(), selected = new Set(), workers = new Set();
-  const services = new Set();
+  const children = new Map(), selected = new Set();
   const registered = new Map((job.managedProcesses || []).map(row => [row.pid,row]));
   const normalized = rows.map(row => ({...row, image:canonicalPosix(row.image) || row.image}));
   for (const row of normalized) {
@@ -1249,7 +1253,7 @@ export function posixCleanupTargets(job, rows, parent) {
     if (!children.has(ppid)) children.set(ppid,[]);
     children.get(ppid).push(pid);
     const name = path.posix.basename(image || '');
-    const script = workerImage.test(name) ? canonicalPosix(row.script) : '';
+    const script = scriptHost.test(name) ? canonicalPosix(row.script) : '';
     const matches = dir => under(dir,image) || under(dir,script);
     if (sameProcess(row,job.protectedProcesses?.get(pid)) || externalImage.test(name) || protectedDirs.some(matches)) {
       runtime.add(pid);
@@ -1264,21 +1268,9 @@ export function posixCleanupTargets(job, rows, parent) {
       const bundled = roots.some(matches);
       const dedicated = job.matchUmekoNames !== false && umekoImage.test(name);
       if (managed || bundled || dedicated) selected.add(pid);
-      if (managed || (dedicated && /^umeko-/i.test(name)) || (bundled && workerImage.test(name)))
-        services.add(pid);
-      if (workerImage.test(name)) workers.add(pid);
     }
   }
-  // Set iteration also visits newly added descendants. A boundary wins over
-  // independent name/path matches further down the same branch.
-  for (const pid of services) {
-    for (const child of children.get(pid) || []) {
-      if (workers.has(child)) {
-        selected.add(child);
-        services.add(child);
-      }
-    }
-  }
+  // Only propagate protection down the tree, never ownership.
   for (const pid of selected) {
     for (const child of children.get(pid) || []) {
       if (!selected.has(child)) runtime.add(child);
@@ -1297,7 +1289,14 @@ function alive(pid) {
   try {process.kill(pid,0); return true;} catch (error) {return error.code === 'EPERM';}
 }
 
-export async function stopPosix(job, parent, {
+export async function stopPosix(job, parent, options) {
+  const outcome = await cleanupPosix(job,parent,options);
+  if (outcome.discoveryFailed || outcome.discoveryIncomplete || outcome.remaining.length)
+    console.error('Incomplete background process cleanup:', JSON.stringify(outcome));
+  return outcome;
+}
+
+async function cleanupPosix(job, parent, {
   discover = posixProcesses, identity = readIdentity, signal = process.kill, isAlive = alive,
 } = {}) {
   const outcome = {discoveryFailed:false, discoveryError:null, stopped:[], denied:[], failed:[], remaining:[]};
@@ -1307,12 +1306,12 @@ export async function stopPosix(job, parent, {
     targets = posixCleanupTargets(job,discover(inaccessible),parent);
     if (inaccessible.size) {
       outcome.inaccessibleCount = inaccessible.size;
+      outcome.discoveryIncomplete = true;
+      outcome.denied.push(...inaccessible);
       const known = new Set([job.parentPid,...(job.managedProcesses || []).map(row => row.pid)]);
+      const readable = new Set(targets.map(row => row.pid));
       for (const pid of inaccessible) {
-        if (!known.has(pid)) continue;
-        outcome.discoveryIncomplete = true;
-        outcome.denied.push(pid);
-        outcome.remaining.push(pid);
+        if (known.has(pid) && !readable.has(pid)) outcome.remaining.push(pid);
       }
     }
   } catch (error) {
@@ -1336,7 +1335,7 @@ export async function stopPosix(job, parent, {
       if (error.code === 'ESRCH') return finish(row);
       pending.delete(row);
       const denied = ['EPERM','EACCES'].includes(error.code);
-      outcome[denied ? 'denied' : 'failed'].push(row.pid);
+      if (!denied || !outcome.denied.includes(row.pid)) outcome[denied ? 'denied' : 'failed'].push(row.pid);
       outcome.remaining.push(row.pid);
     }
   }
@@ -1439,9 +1438,7 @@ async function installWithGuard(job, jobFile, installDir, guard, onBlocked) {
     let exited;
     if (guard) exited = await guard.stopUmekoProcesses?.(cleanupJob.managedProcesses);
     else {
-      const outcome = await stopPosix(cleanupJob,parent);
-      if (outcome.discoveryFailed || outcome.remaining.length)
-        console.error('Incomplete background process cleanup:', JSON.stringify(outcome));
+      await stopPosix(cleanupJob,parent);
       exited = !alive(job.parentPid);
     }
     if (exited === false) {

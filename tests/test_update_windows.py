@@ -251,7 +251,7 @@ class NativeProcessTests(unittest.TestCase):
         script = """
             const next = Number(process.argv[2] || 0);
             console.log(process.pid);
-            if(next < 2) require('node:child_process').spawn(process.argv[1],
+            if(next < 2) require('node:child_process').spawn(process.execPath,
                 ['-e',process._eval,process.argv[1],String(next+1)],{stdio:'inherit',windowsHide:true});
             setTimeout(()=>process.exit(2),15000);
         """
@@ -273,15 +273,17 @@ class NativeProcessTests(unittest.TestCase):
             shutil.copyfile(node, exe)
         # Use a launcher without a kill-on-close job so a surviving browser
         # remains independent when the updater terminates the launcher.
+        service_script = install / "service worker.py"
+        service_script.write_text("import time; time.sleep(15)", encoding="utf8")
         launcher = """
 import subprocess, sys, time
-for exe in sys.argv[1:]:
+for exe in sys.argv[2:]:
     subprocess.Popen([exe, '-e', "const child=require('node:child_process').spawn(process.argv[1],"+
-        "['-c','import time;time.sleep(15)'],{windowsHide:true});console.log(process.pid,child.pid)",
-        sys.executable], stdout=sys.stdout, creationflags=subprocess.CREATE_NO_WINDOW)
+        "[process.argv[2]],{windowsHide:true});console.log(process.pid,child.pid)",
+        sys.executable, sys.argv[1]], stdout=sys.stdout, creationflags=subprocess.CREATE_NO_WINDOW)
 time.sleep(20)
 """
-        branches = subprocess.Popen([sys._base_executable, "-c", launcher, browser, host, bundled, editor],
+        branches = subprocess.Popen([sys._base_executable, "-c", launcher, service_script, browser, host, bundled, editor],
                                     stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
         launcher_handle = self.api.open_parent(branches.pid)
         self.addCleanup(self.api.close, launcher_handle)
@@ -343,6 +345,72 @@ time.sleep(20)
             self.assertIsNone(survivor.poll())
         self.assertTrue({os.getpid(), os.getppid()} <= self.api._excluded_pids())
 
+    def test_registered_service_does_not_own_external_interpreters(self):
+        base = Path(self.workspace.name)
+        install = base / "app"
+        install.mkdir()
+        # Exercise real image paths and command lines without starting any GUI.
+        for name in ("python3.exe", "java.exe"):
+            shutil.copyfile(sys._base_executable, base / name)
+        server = """
+import os, subprocess, time
+for args in (['python3.exe', '-m', 'idlelib'], ['java.exe', '-jar', 'Editor.jar']):
+    args[0] = os.path.abspath(args[0])
+    child = subprocess.Popen(args, creationflags=subprocess.CREATE_NO_WINDOW | 0x4)  # CREATE_SUSPENDED
+    print(child.pid, flush=True)
+time.sleep(30)
+"""
+        service = subprocess.Popen([sys._base_executable, "-c", server], cwd=base,
+                                   stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+        self.addCleanup(service.stdout.close)
+        self.addCleanup(self._stop_child, service)
+        children = []
+        for _ in range(2):
+            handle = self.api.open_parent(int(service.stdout.readline()))
+            self.addCleanup(self.api.close, handle)
+            self.addCleanup(self.api.wait, handle, 2000)
+            self.addCleanup(self.api.kernel32.TerminateProcess, handle, 1)
+            children.append(handle)
+        handle = self.api.open_parent(service.pid)
+        self.addCleanup(self.api.close, handle)
+        registered = dict(pid=service.pid, start=str(self.api._created(handle)), image=self.api._image_path(handle))
+        self.api.stop_umeko_processes(str(install), match_names=False, managed_processes=[registered])
+        self.assertEqual(self.api.wait(handle, 0), "exited")
+        self.assertEqual([self.api.wait(h, 0) for h in children], ["timeout", "timeout"])
+
+    def test_external_lockers_remain_available_for_manual_stop(self):
+        base = Path(self.workspace.name)
+        install = base / "app"
+        install.mkdir()
+        lockers = []
+        for name in ("code.exe", "explorer.exe"):
+            exe = base / name
+            shutil.copyfile(shutil.which("node"), exe)
+            child = subprocess.Popen([exe, "-e", "console.log('ready');setInterval(()=>{},1000)"],
+                                     cwd=install, stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+            self.addCleanup(child.stdout.close)
+            self.addCleanup(self._stop_child, child)
+            self.assertEqual(child.stdout.readline().strip(), b"ready")
+            lockers.append((child, name))
+        commands = [{"command": "stop-umeko", "matchNames": False}, {"command": "blockers"},
+                    {"command": "stop_blockers", "elevate": False}]
+        def requests():
+            yield json.dumps(commands[0])
+            for child, _ in lockers:
+                self.assertIsNone(child.poll())
+            self.assertCountEqual(self.api.blocker_processes(str(install)), [(c.pid, n) for c, n in lockers])
+            yield from map(json.dumps, commands[1:])
+
+        output = io.StringIO()
+        with patch.object(sys, "stdin", requests()), patch.object(sys, "stdout", output):
+            self.assertEqual(update_windows.main(["2147483647", str(install)]), 0)
+        results = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertCountEqual(results[2]["names"], ["code.exe", "explorer.exe"])
+        self.assertCountEqual(results[3]["stopped"], ["code.exe", "explorer.exe"])
+        self.assertEqual(results[3]["remaining"], [])
+        for child, _ in lockers:
+            self.assertIsNotNone(child.wait(timeout=2))
+
     def test_junction_matches_real_image(self):
         base = Path(self.workspace.name)
         real, alias = base / "real", base / "alias"
@@ -395,7 +463,9 @@ sys.stdin.readline()
         for change in (dict(start="1"), dict(image="other.exe")):
             self.api.stop_umeko_processes(str(root), managed_processes=[{**registered, **change}], **args)
             self.assertEqual([self.api.wait(h, 0) for h in handles], ["timeout", "timeout"])
-        self.api.stop_umeko_processes(str(root), managed_processes=[registered], **args)
+        registered_tool = dict(pid=tool, start=str(self.api._created(handles[1])),
+                               image=self.api._image_path(handles[1]))
+        self.api.stop_umeko_processes(str(root), managed_processes=[registered, registered_tool], **args)
         self.assertEqual([self.api.wait(h, 0) for h in handles], ["exited", "exited"])
 
     def test_launcher_installer_and_helper_chain(self):

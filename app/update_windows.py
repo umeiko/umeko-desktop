@@ -124,11 +124,7 @@ _OWNED_IMAGES = {
 }
 
 
-_WORKERS = {name + ".exe" for name in (
-    "node", "python", "python3", "pwsh", "powershell", "cmd", "bash", "sh", "conhost",
-    "git", "rg", "fd", "uv", "uvx", "mcp", "npx", "deno", "bun", "cargo", "go",
-    "ruby", "perl", "java", "dotnet",
-)}
+_SCRIPT_HOSTS = {"node.exe", "python.exe", "python3.exe", "pythonw.exe"}
 _EXTERNAL_APPS = {name + ".exe" for name in (
     "chrome", "msedge", "firefox", "brave", "opera", "safari", "explorer", "code",
     "notepad", "winword", "excel", "powerpnt", "wps", "open", "rundll32",
@@ -351,6 +347,34 @@ class WindowsAPI:
             return ""
         return _read_current_directory(lambda address, size: self._read_memory(handle, address, size), peb, pointer_size)
 
+    def _direct_script(self, handle):
+        # ProcessCommandLineInformation returns a local UNICODE_STRING.
+        size = wintypes.ULONG()
+        query = self.ntdll.NtQueryInformationProcess
+        query(handle, 60, None, 0, ctypes.byref(size))
+        if not 0 < size.value <= 131072:
+            return ""
+        data = ctypes.create_string_buffer(size.value)
+        if query(handle, 60, data, len(data), ctypes.byref(size)) < 0:
+            return ""
+        offset = 2 * self.pointer_size
+        length = ctypes.c_ushort.from_buffer(data).value
+        if not length or length % 2 or offset + length > len(data):
+            return ""
+        command = ctypes.wstring_at(ctypes.addressof(data) + offset, length // 2)
+        parse = self.shell32.CommandLineToArgvW
+        parse.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+        parse.restype = ctypes.POINTER(wintypes.LPWSTR)
+        count = ctypes.c_int()
+        argv = parse(command, ctypes.byref(count))
+        if not argv:
+            return ""
+        try:
+            script = argv[1] if count.value > 1 else ""
+            return _normalized_path(script) if ntpath.isabs(script) and ntpath.splitdrive(script)[0] else ""
+        finally:
+            self.kernel32.LocalFree(ctypes.cast(argv, ctypes.c_void_p))
+
     def _created(self, handle):
         times = [wintypes.FILETIME() for _ in range(4)]
         if not self.kernel32.GetProcessTimes(handle, *map(ctypes.byref, times)):
@@ -377,7 +401,7 @@ class WindowsAPI:
             exclude_pids, parents=parents, installer_pid=installer_pid,
             parent_pid=parent_pid, parent_handle=parent_handle, install_directory=install_directory)
         live = parent_handle and self.wait(parent_handle, 0) == "timeout"
-        created, targets, workers, services = {}, set(), set(), set()
+        created, targets = {}, set()
         registered = {row["pid"]: row for row in managed_processes
                       if isinstance(row, dict) and type(row.get("pid")) is int}
         excluded.update(pid for pid in parents if pid <= 4)
@@ -406,34 +430,33 @@ class WindowsAPI:
                     if started > snapshot_time:
                         continue  # PID was recycled since the topology snapshot.
                     created[pid] = started
+                    name = ntpath.basename(image).casefold()
+                    script = self._direct_script(handle) if name in _SCRIPT_HOSTS else ""
                 except OSError:
                     continue
                 finally:
                     self.close(handle)
-                name = ntpath.basename(image).casefold()
-                if name in _EXTERNAL_APPS or any(_under_root(image, d) for d in exclude_dirs):
+
+                def matches(directory):
+                    return _under_root(image, directory) or _under_root(script, directory)
+
+                if name in _EXTERNAL_APPS or any(map(matches, exclude_dirs)):
                     excluded.add(pid)
                     continue
-                if name in _WORKERS:
-                    workers.add(pid)
                 record = registered.get(pid)
                 managed = (record and record.get("start") == str(started)
                            and isinstance(record.get("image"), str)
                            and _normalized_path(record["image"]) == image)
-                bundled = any(_under_root(image, root) for root in roots)
+                bundled = any(map(matches, roots))
                 dedicated = match_names and name in _OWNED_IMAGES
                 if managed or bundled or dedicated:
                     targets.add(pid)
-                    if managed or (dedicated and name != "umeko.exe") or (bundled and name in _WORKERS):
-                        services.add(pid)
-            # A browser or other external opener owns its entire subtree, even
-            # when a child independently resembles a bundled tool.
-            boundary = targets | _descendants(services, parents, created, excluded, workers)
-            external = {pid for pid, ppid in parents.items() if ppid in boundary
-                        and pid not in boundary and pid in created and created[pid] >= created[ppid]}
+            # Ancestry can protect a branch, never establish ownership.
+            external = {pid for pid, ppid in parents.items() if ppid in targets
+                        and pid not in targets and pid in created and created[pid] >= created[ppid]}
             excluded.update(_descendants(external | (excluded & created.keys()), parents, created, set(), created))
             handles = []
-            for pid in boundary - excluded:
+            for pid in targets - excluded:
                 if pid == parent_pid:
                     if not live:
                         continue
@@ -474,8 +497,6 @@ class WindowsAPI:
                     process_name = ntpath.basename(image) or process_name
                 except OSError:
                     pass
-                if process_name.casefold() in _EXTERNAL_APPS:
-                    continue
                 if not occupied:
                     try:
                         occupied = _within_directory(self._current_directory(handle), install_directory)
@@ -765,7 +786,11 @@ def main(argv=None) -> int:
                 _emit({"state": api.wait(parent_handle, timeout)}, output)
             elif command.get("command") == "stop-umeko":
                 launcher = dict(installer_pid=command.get("installerPid"), parent_pid=pid, parent_handle=parent_handle)
-                protected = api.stop_umeko_processes(
+                # Manual lock handling excludes the installer, not external apps
+                # protected only during automatic cleanup.
+                protected = api._installer_excluded_pids(
+                    command.get("excludePids", ()), install_directory=install_directory, **launcher)
+                api.stop_umeko_processes(
                     install_directory, **launcher, profile_dir=command.get("profileDir"),
                     exclude_pids=command.get("excludePids", ()), exclude_dirs=command.get("excludeDirs", ()),
                     match_names=command.get("matchNames", True),

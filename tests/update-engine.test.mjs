@@ -491,6 +491,8 @@ test('POSIX cleanup follows workers across installations but cuts off browsers a
     [113,1,'/other/umeko-command-host'],[114,113,'/usr/bin/python3.12'],
     [115,104,'/usr/bin/editor'],[116,115,'/apps/Umeko/tool'],
   ].map(([pid,ppid,image])=>({pid,ppid,image,start:'100'}));
+  rows[4].script = '/apps/Umeko/runtime/worker.mjs';
+  rows[13].script = '/apps/Umeko/runtime/service.py';
   job.managedProcesses = [rows[3],rows[11]];
   assert.deepEqual(posixCleanupTargets(job,rows,rows[0]).map(row=>row.pid),[101,104,105,111,112,113,114]);
 });
@@ -498,7 +500,7 @@ test('POSIX cleanup follows workers across installations but cuts off browsers a
 test('external interpreter branches survive while registered workers survive reparenting as targets',async()=>{
   const parent={pid:201,ppid:1,start:'1',image:'/apps/Umeko/Umeko'};
   const server={pid:202,ppid:201,start:'2',image:'/usr/bin/python3'};
-  const tool={pid:203,ppid:202,start:'3',image:'/usr/bin/node'};
+  const tool={pid:203,ppid:202,start:'3',image:'/usr/bin/node',script:'/apps/Umeko/runtime/tool.js'};
   const job={installDir:'/apps/Umeko',parentPid:201,managedProcesses:[server],protectedProcesses:new Map()};
   const rows=[parent,server,tool,
     {pid:204,ppid:201,start:'4',image:'/usr/bin/python3',script:'-m'},
@@ -509,12 +511,27 @@ test('external interpreter branches survive while registered workers survive rep
   assert.deepEqual(posixCleanupTargets(job,[{...rows[4],ppid:1}],parent),[]);
   const orphan={...server,ppid:1};
   for (const change of [{start:'7'},{image:'/usr/bin/java'}])
-    assert.deepEqual(posixCleanupTargets(job,[{...orphan,...change},tool],parent),[]);
+    assert.deepEqual(posixCleanupTargets(job,[{...orphan,...change},{...tool,script:undefined}],parent),[]);
   const signals=[];
   const outcome=await stopPosix(job,parent,{discover:()=>[orphan,tool],
     identity:pid=>pid===202?orphan:tool,signal:(...args)=>signals.push(args),isAlive:()=>false});
   assert.deepEqual(signals,[[202,'SIGTERM'],[203,'SIGTERM']]);
   assert.deepEqual(outcome.stopped,[202,203]);
+});
+
+test('a registered service cannot authorize external Python, Java or Node children',async()=>{
+  const service={pid:220,ppid:1,image:'/usr/bin/node',start:'1'};
+  const rows=[service,
+    {pid:221,ppid:220,image:'/usr/bin/python3',start:'2',script:'-m',args:['-m','idlelib']},
+    {pid:222,ppid:220,image:'/usr/bin/java',start:'3',script:'-jar',args:['-jar','Editor.jar']},
+    {pid:223,ppid:220,image:'/usr/bin/node',start:'4',script:'/outside/editor.js'},
+    {pid:224,ppid:221,image:'/usr/bin/python3',start:'5'}];
+  const signals=[];
+  const outcome=await stopPosix({installDir:'/apps/Umeko',managedProcesses:[service]},null,{
+    discover:()=>rows,identity:pid=>rows.find(row=>row.pid===pid),
+    signal:(...args)=>signals.push(args),isAlive:()=>false});
+  assert.deepEqual(signals,[[220,'SIGTERM']]);
+  assert.deepEqual(outcome.stopped,[220]);
 });
 
 test('partial procfs denial counts unrelated processes and identifies inaccessible workers',async t=>{
@@ -528,8 +545,28 @@ test('partial procfs denial counts unrelated processes and identifies inaccessib
   const outcome=await stopPosix(job,null,{discover:linuxProcesses,signal:()=>assert.fail()});
   assert.equal(outcome.discoveryIncomplete,true);
   assert.equal(outcome.inaccessibleCount,2);
-  assert.deepEqual(outcome.denied,[302]);
+  assert.deepEqual(outcome.denied,[302,303]);
   assert.deepEqual(outcome.remaining,[302]);
+});
+
+test('unknown procfs denials reach installer diagnostics even without targets',async t=>{
+  const log=t.mock.method(console,'error',()=>{});
+  const codes=['EPERM','EACCES','ENOENT','ESRCH'];
+  const entries=['310','311','312','313','314','315','316','317','310'];
+  t.mock.method(nativeFs,'readdirSync',()=>entries);
+  function deny(file) {
+    throw Object.assign(Error('unreadable'),{code:codes[(Number(file.split('/')[2])-310)%4]});
+  }
+  t.mock.method(nativeFs,'readlinkSync',file=>Number(file.split('/')[2])<314?deny(file):'/usr/bin/node');
+  t.mock.method(nativeFs,'readFileSync',file=>file.endsWith('/stat')?'(proc) S 1 '+'0 '.repeat(17)+'100':deny(file));
+  const outcome=await stopPosix({installDir:'/apps/Umeko'},null,{discover:linuxProcesses,signal:()=>assert.fail()});
+  assert.equal(outcome.discoveryFailed,false);
+  assert.equal(outcome.discoveryIncomplete,true);
+  assert.equal(outcome.inaccessibleCount,4);
+  assert.deepEqual(outcome.denied,[310,311,314,315]);
+  assert.deepEqual(outcome.remaining,[]);
+  assert.equal(log.mock.callCount(),1);
+  assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[1]),outcome);
 });
 
 test('POSIX cleanup resolves directory aliases for installs, plugins, images and exclusions',async t=>{
