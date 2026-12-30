@@ -45,9 +45,21 @@ function contained(root, path) {
     lstatSync(path).isDirectory();
 }
 
-function remove(root, path) {
+function readOwner(root, path) {
+  if (!contained(root, path)) return;
+  const file = join(path, ownerFile);
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.size > 1024) return;
+  return JSON.parse(readFileSync(file, "utf8"));
+}
+
+function remove(root, path, expected) {
   try {
-    if (contained(root, path)) rmSync(path, { recursive: true });
+    const owner = readOwner(root, path);
+    if (owner?.marker !== marker || owner.pid !== expected.pid ||
+        owner.instanceId !== expected.instanceId || owner.createdAt !== expected.createdAt ||
+        owner.leaseId !== expected.leaseId) return;
+    rmSync(path, { recursive: true });
   } catch { /* Busy files can be reclaimed on a later startup. */ }
 }
 
@@ -57,17 +69,13 @@ function sweep(root) {
     if (!match) continue;
     const path = join(root, name);
     try {
-      if (!contained(root, path)) continue;
-      const file = join(path, ownerFile);
-      const stat = lstatSync(file);
-      if (!stat.isFile() || stat.size > 1024) continue;
-      const owner = JSON.parse(readFileSync(file, "utf8"));
-      if (owner.marker !== marker || owner.pid !== Number(match[1]) || owner.pid > 0x7fffffff ||
+      const owner = readOwner(root, path);
+      if (owner?.marker !== marker || owner.pid !== Number(match[1]) || owner.pid > 0x7fffffff ||
           !Number.isSafeInteger(owner.createdAt) || owner.createdAt <= 0 ||
           typeof owner.instanceId !== "string" || !owner.instanceId.trim()) continue;
       try { process.kill(owner.pid, 0); }
       catch (error) {
-        if (error.code === "ESRCH") remove(root, path);
+        if (error.code === "ESRCH") remove(root, path, owner);
       }
     } catch { /* Unmarked, incomplete or inaccessible directories are not ours to sweep. */ }
   }
@@ -87,22 +95,23 @@ export function createScratch(input, cwd, id, sandbox) {
       sweep(root);
       const label = String(id).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "session";
       const path = mkdtempSync(join(root, `pi-${process.pid}-${label}-`));
-      try {
-        writeFileSync(join(path, ownerFile), JSON.stringify({
-          marker, pid: process.pid, createdAt: Date.now(), instanceId,
-        }), { flag: "wx", mode: 0o600 });
-      } catch {
-        remove(root, path);
-        continue;
-      }
+      const owner = { marker, pid: process.pid, createdAt: Date.now(), instanceId, leaseId: randomUUID() };
+      writeFileSync(join(path, ownerFile), JSON.stringify(owner), { flag: "wx", mode: 0o600 });
+      const sandboxed = Boolean(sandbox?.enabled);
+      const compatible = policy => {
+        if (!policy?.enabled) return !sandboxed;
+        try {
+          return sandboxed && root === join(canonical(policy.temp), "session-scratch");
+        } catch { return false; }
+      };
       const writable = () => {
         try {
           accessSync(path, constants.W_OK);
           return canonical(path) === path && lstatSync(path).isDirectory();
         } catch { return false; }
       };
-      if (writable()) return { path, writable, dispose: () => remove(root, path) };
-      remove(root, path);
+      if (writable()) return { path, writable, compatible, dispose: () => remove(root, path, owner) };
+      remove(root, path, owner);
     } catch { /* An unwritable profile may still have a usable OS temp area. */ }
   }
 }
@@ -119,8 +128,7 @@ export function createScratchManager() {
 
   function releaseAllScratch() {
     releaseMainScratch();
-    for (const child of children.values()) child.dispose();
-    children.clear();
+    for (const id of children.keys()) childSessionFinished(id);
     controller = undefined;
   }
 
@@ -146,16 +154,22 @@ export function createScratchManager() {
       return main?.path;
     }
     const child = children.get(id);
-    if (child?.writable()) return child.path;
-    childSessionFinished(id);
+    if (child?.current.compatible(sandbox) && child.current.writable()) return child.current.path;
     if (!main) return;
     const lease = createScratch(input, cwd, id, sandbox);
-    if (lease) children.set(id, lease);
-    return lease?.path;
+    if (!lease) return;
+    // Commands already running may still be writing to the previous directory.
+    const retained = child?.retained ?? [];
+    if (child) retained.push(child.current);
+    children.set(id, { current: lease, retained });
+    return lease.path;
   }
 
   function childSessionFinished(id) {
-    children.get(id)?.dispose();
+    const child = children.get(id);
+    if (!child) return;
+    child.current.dispose();
+    for (const lease of child.retained) lease.dispose();
     children.delete(id);
   }
 

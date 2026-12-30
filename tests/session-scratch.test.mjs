@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
@@ -123,6 +123,31 @@ test("sweep preserves a live sibling's files and unmarked directories while recl
     }
   });
 
+test("releaseAllScratch preserves an unmarked replacement at the original path", t => {
+  const input = setup(t);
+  const manager = createScratchManager();
+  t.after(manager.releaseAllScratch);
+  manager.selectScratch(input, input.cwd, "main");
+  const path = process.env.UMEKO_SCRATCH_DIR;
+  renameSync(path, path + "-moved");
+  mkdirSync(path);
+  writeFileSync(join(path, "keep"), "keep");
+  manager.releaseAllScratch();
+  assert.ok(existsSync(path));
+  assert.equal(readFileSync(join(path, "keep"), "utf8"), "keep");
+});
+
+test("dispose refuses another allocation's marker even for the same session", t => {
+  const input = setup(t);
+  const first = createScratch(input, input.cwd, "same");
+  const second = createScratch(input, input.cwd, "same");
+  const file = ".umeko-scratch-owner.json";
+  writeFileSync(join(first.path, file), readFileSync(join(second.path, file)));
+  first.dispose();
+  assert.ok(existsSync(first.path));
+  second.dispose();
+});
+
 test("main reallocation preserves child scratch until childSessionFinished", t => {
   const input = setup(t);
   const manager = createScratchManager();
@@ -130,15 +155,37 @@ test("main reallocation preserves child scratch until childSessionFinished", t =
   manager.selectScratch(input, input.cwd, "main");
   const old = process.env.UMEKO_SCRATCH_DIR;
   const child = manager.commandScratch(input, input.cwd, "child");
+  assert.equal(manager.commandScratch(input, input.cwd, "child"), child);
   writeFileSync(join(child, "work"), "busy");
   const sandbox = { enabled: true, temp: join(input.dataDir, "sandbox") };
   manager.selectScratch(input, input.cwd, "main", sandbox, true);
   assert.ok(!existsSync(old));
-  assert.equal(manager.commandScratch(input, input.cwd, "child", sandbox), child);
+  const next = manager.commandScratch(input, input.cwd, "child", sandbox);
+  assert.notEqual(next, child);
+  assert.equal(dirname(next), join(sandbox.temp, "session-scratch"));
+  assert.equal(manager.commandScratch(input, input.cwd, "child", sandbox), next);
   assert.equal(readFileSync(join(child, "work"), "utf8"), "busy");
   manager.childSessionFinished("child");
   assert.ok(!existsSync(child));
+  assert.ok(!existsSync(next));
   assert.ok(existsSync(process.env.UMEKO_SCRATCH_DIR));
+});
+
+test("bridge exit releases retained child directories across sandbox root changes", t => {
+  const input = setup(t);
+  const manager = createScratchManager();
+  t.after(manager.releaseAllScratch);
+  const paths = [];
+  for (const name of ["one", "two", "three"]) {
+    const sandbox = { enabled: true, temp: join(input.dataDir, name) };
+    manager.selectScratch(input, input.cwd, "main", sandbox, true);
+    const path = manager.commandScratch(input, input.cwd, "child", sandbox);
+    assert.equal(dirname(path), join(sandbox.temp, "session-scratch"));
+    paths.push(path);
+  }
+  assert.ok(paths.every(path => existsSync(path)));
+  manager.releaseAllScratch();
+  assert.ok(paths.every(path => !existsSync(path)));
 });
 
 test("hygiene distinguishes temporary basenames and known scratch subdirectories from source files", async t => {
