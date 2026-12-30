@@ -117,6 +117,19 @@ test("provider streamMaxRetries caps retries and staged-continue preserves parti
   assert.ok(finalState.messages.some(m => m.role === "assistant" && !m.error && m.text.includes("Stage 2 completed cleanly.")));
 });
 
+test("stream recovery keeps completed tools and stops on an invalid continuation", { timeout: 60000 }, async t => {
+  const f = await fixture(t, { streamMaxRetries: 1 });
+  const reset = { error: "[Umeko:stream_disconnect] Network error: stream interrupted", partialText: "draft" };
+  const events = await f.command({ type: "prompt", text: "finish in stages" }, [
+    { tool: "completed-read" }, reset, reset, { status: 400, error: "invalid_request_error" },
+  ]);
+  assert.deepEqual(attempts(events), [1]);
+  assert.deepEqual(continuationWaits(events), [5000]);
+  assert.equal(events.filter(e => e.type === "pi_event" && e.event === "tool_execution_end").length, 1);
+  assert.match(JSON.stringify(f.calls.at(-1).body.messages), /DO NOT re-execute.*read\(/);
+  assert.equal(assistantErrors(events).length, 1);
+});
+
 test("gateway timeout sends continue at 5s, 10s and 30s without replaying completed tools", { timeout: 60000 }, async t => {
   const f = await fixture(t);
   const events = await f.command({ type: "prompt", text: "finish this task" }, [
