@@ -12,7 +12,7 @@ function normalizeError(error) {
   // Anchor volatile fields to log delimiters, never arbitrary path components,
   // array indexes, exit codes, source locations or other numeric data.
   return error.trim().replace(/\s+/g, " ")
-    .replace(/(^|[\s,;([{])(p?pid)\s*[:=]\s*\d+(?=$|[\s)\]}]|[,;:](?=\s|$))/gi,
+    .replace(/(^|[\s,;([{])(p?pid)\s*[:=]\s*\d+(?=$|\s|[,;:)\]}]+(?=\s|$))/gi,
       (_, prefix, label) => prefix + label.toLowerCase() + "=<pid>")
     .replace(/(^|\s)(process|worker|daemon|child)\[\d+\](?=[:\s]|$)/gi, "$1$2[<pid>]")
     .replace(/(^|[\s=,;([{])\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?(?=$|[\s,;:)\]}])/g, "$1<ts>")

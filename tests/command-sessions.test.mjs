@@ -212,16 +212,23 @@ test("failure signatures retain indentation in tool inputs", () => {
 test("failure signatures preserve PID filenames and normalize process diagnostics", () => {
   const fail = failureHandler();
   for (const suffix of [".log", ".txt", "_out", "-out", "/out", "\\out", "out", ",report.log", ";report.log", ":report.log"]) {
-    for (const i of [1, 2, 3, 4]) assert.equal(fail(["missing PID=" + i + suffix]), undefined);
+    for (const i of [1001, 987, 42, 4]) assert.equal(fail(["missing PID=" + i + suffix]), undefined);
   }
-  for (const message of ["PID=# missing", "pid: #, failed", "(pid=#)"]) {
-    for (const pid of [1001, 1002, 1003]) {
+  for (const message of ["PID=# missing", "pid: #, failed", "(pid=#)", "[PID=#]: failed", "worker (PID=#), exit 2"]) {
+    for (const pid of [12345, 987, 42]) {
       assert.equal(Boolean(fail([message.replace("#", pid), "failed"], {
         pid, jobId: String(pid), durationMs: pid, error: { code: 1, timestamp: pid },
-      })), pid === 1003);
+      })), pid === 42, message);
     }
   }
 });
+
+for (const path of ["(PID=#).log", "PPID=#]report.log", "PID=#}report.log", "foo/PID=#", "bar.PID=#"]) {
+  test(`failure signatures preserve PID digits in ${path}`, () => {
+    const fail = failureHandler();
+    for (const pid of [1001, 987, 42]) assert.equal(fail(["missing " + path.replace("#", pid)]), undefined);
+  });
+}
 
 function bashFailures() {
   const handlers = {};
