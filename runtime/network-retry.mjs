@@ -4,7 +4,7 @@ export const NETWORK_RETRY = Object.freeze({ enabled: true, maxRetries: 5, baseD
 export const GATEWAY_CONTINUATION_DELAYS = Object.freeze([5000, 10000, 30000]);
 export const GATEWAY_TIMEOUT_MARKER = '[Umeko:gateway_timeout]';
 export const LARGE_WRITE_STREAM_BYTES = 8 * 1024;
-export const MAX_LARGE_WRITE_RECOVERIES = 3;
+export const MAX_LARGE_WRITE_RECOVERIES = GATEWAY_CONTINUATION_DELAYS.length;
 export const WRITE_TOOL_NAMES = Object.freeze(new Set(['write', 'edit', 'apply_patch', 'remote_files']));
 export const MAX_STREAM_MAX_RETRIES = 100;
 // Disable Pi's own loopback HTTP idle timeout so the local gateway's per-provider
@@ -83,9 +83,13 @@ export function retryOmissions(branch) {
 export const STREAM_DISCONNECT_MARKER = '[Umeko:stream_disconnect]';
 
 export function redactRecoveryText(text) {
-  return text.replace(/\bBearer\s+[^\s"',;]+/gi, '[redacted]')
-    .replace(/(?:api[-_]?key|access[-_]?token)["']?\s*(?:[:=]\s*|\s+)["']?[^\s"',;&]+/gi, '[redacted]')
-    .replace(/\bsk-[\w-]+/g, '[redacted]');
+  return text
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s?#@]+@/gi, '$1[redacted]@')
+    .replace(/([?&](?:api[_-]?key|key|token|access_token|refresh_token|secret)=)[^&\s"'<>]+/gi, '$1[redacted]')
+    .replace(/\bBearer\s+[^\s"',;]+/gi, '[redacted]')
+    .replace(/--(?:api[_-]?key|token|access[-_]?token|refresh[-_]?token|secret)(?:=|\s+)(?:"[^"]*"|'[^']*'|["']?[^\s"';&]+)/gi, '[redacted]')
+    .replace(/\b(?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret)["']?\s*(?:=|:(?!\s*(?:\d{3}|expired|missing|invalid|required|unauthorized|forbidden)(?:[\s,;:)]|\.(?=\s|$)|$)))\s*(?:"[^"]*"|'[^']*'|["']?[^\s"',;&]+)/gi, '[redacted]')
+    .replace(/\bsk-[A-Za-z0-9._-]{8,}/gi, '[redacted]');
 }
 
 function summarizeToolTarget(args) {
@@ -133,7 +137,8 @@ export function buildStagedContinuation(branch = []) {
     for (const block of content) {
       if (block?.type !== 'toolCall' || !block.id) continue;
       const target = summarizeToolTarget(block.arguments);
-      const label = target ? `${block.name}(${target})` : String(block.name || 'tool');
+      const name = redactRecoveryText(String(block.name || 'tool'));
+      const label = target ? `${name}(${target})` : name;
       const result = results.get(block.id);
       if (result) {
         if (result.isError) failedTools.push(label);
@@ -179,7 +184,7 @@ export function buildStagedContinuation(branch = []) {
   };
 }
 
-const NON_RECOVERABLE_WRITE_ERROR = /\[Umeko:model_quota\]|umeko_tls_certificate|insufficient_quota|quota exceeded|out of budget|billing|usage limit reached|invalid.?api.?key|unauthorized|authentication|\b401\b|\b403\b|额度不足|余额不足|ERR_TLS_CERT_|UMEKO_CA_|CERTIFICATE_VERIFY_FAILED|SELF_SIGNED_CERT|CERT_UNTRUSTED/i;
+const TERMINAL_RECOVERY_ERROR = /\[Umeko:model_quota\]|umeko_tls_certificate|insufficient_quota|quota exceeded|out of budget|billing|usage limit reached|invalid.?api.?key|unauthorized|authentication|\b(?:400|401|403|404|422|abort(?:ed|error)?|cancel(?:led|ed|error)?)\b|invalid.?request|invalid.?token|auth.?error|permission.?denied|forbidden|umeko_request_failed|额度不足|余额不足|ERR_TLS_CERT_|UMEKO_CA_|CERTIFICATE_VERIFY_FAILED|SELF_SIGNED_CERT|CERT_UNTRUSTED/i;
 const PAYLOAD_SIZE_WRITE_ERROR = /\b413\b|payload.?too.?large|entity.?too.?large|request.?too.?large|content.?too.?large|body.?too.?large|too.?large|too.?long|max_tokens|output.?token.?limit|length.?limit|truncat|内容过长|请求体过大|超出.*(?:长度|大小|限制)|单次.*(?:过长|过大)/i;
 
 export function isWriteToolCall(name, args = null, rawPrefix = '') {
@@ -226,8 +231,8 @@ export function extractWritePath(name, args = null, rawPrefix = '') {
   return '';
 }
 
-export function isNonRecoverableWriteError(errorMessage = '') {
-  return NON_RECOVERABLE_WRITE_ERROR.test(String(errorMessage || ''));
+export function isTerminalRecoveryError(errorMessage = '') {
+  return TERMINAL_RECOVERY_ERROR.test(String(errorMessage || ''));
 }
 
 export function isPayloadSizeWriteError(errorMessage = '') {

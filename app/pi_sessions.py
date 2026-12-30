@@ -848,6 +848,19 @@ class PiSessionPool(QObject):
             if (self.closing or record.process is not process or self._starting.get(process) is not start
                     or process.state() == QProcess.NotRunning):
                 return
+            # The wake notification and timer may be queued in either order.
+            # Only drain this worker, including ready behind a full dispatch batch.
+            output = self._spools.get(process)
+            while output is not None:
+                # A pending batch skips the file read, so check disk once it drains.
+                had_pending = bool(output.pending)
+                self._read_spool(output, process)
+                if (record.ready or self.closing or record.process is not process
+                        or self._starting.get(process) is not start or process.state() == QProcess.NotRunning
+                        or output.read_failed or self._spools.get(process) is not output):
+                    return
+                if not had_pending and not output.pending and not output.may_have_more:
+                    break
             start.timed_out = True
             self._kill_start_group(start)
             process.kill()  # Restart only from finished, after the old worker exits.

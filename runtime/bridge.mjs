@@ -603,6 +603,10 @@ const coordinatorResources = new WeakMap();
 const loopReview=createLoopReview({emit});
 const widgetMessages=createWidgetMessages({getSession:()=>runtime?.session,emit,prepareGroupChat: enableGroupChatTool});
 const QUOTA_MARKER = "[Umeko:model_quota]";
+function displayError(error) {
+  return redactRecoveryText(error.replaceAll(QUOTA_MARKER, "").replaceAll(GATEWAY_TIMEOUT_MARKER, "")
+    .replaceAll(STREAM_DISCONNECT_MARKER, "").trim());
+}
 let checkpointLocked = false;
 const backgroundResultType = "umeko-background-job-result";
 const activeBackgroundJobs = new Map();
@@ -1092,7 +1096,7 @@ async function bindSession(session) {
     emit({ type: "message", role: message.role, text: textOf(message.content),
       thinking: thinkingOf(message.content), ...summaryFields(message.content), stopReason: message.stopReason || "",
       quotaExhausted: error.includes(QUOTA_MARKER),
-      error: redactRecoveryText(error.replace(QUOTA_MARKER, "").replace(GATEWAY_TIMEOUT_MARKER, "").replace(STREAM_DISCONNECT_MARKER, "").trim()),
+      error: displayError(error),
       model: message.model, timestamp: message.timestamp });
   };
   const continuation = gatewayRecovery.bind(session, {emit, retry, publishMessage, blocked: () => blockedSessions.has(session)});
@@ -2497,9 +2501,12 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
         result: toolPreview(message.output),
       }] };
     }
-    const row = {role: message.role, text: textOf(message.content) || (message.stopReason === "aborted" ? "" : message.errorMessage || ""), error: message.stopReason !== "aborted" && !!message.errorMessage, entryId:e.id, timestamp:message.timestamp || e.timestamp};
+    const error = message.stopReason === "aborted" ? "" : message.errorMessage || "";
+    const errorMessage = displayError(error);
+    const text = textOf(message.content);
+    const row = {role: message.role, text: error && text ? displayError(text) : text || errorMessage, error: !!error, entryId:e.id, timestamp:message.timestamp || e.timestamp};
     if (message.role === "user" && typeof message.fromPet === "boolean") row.fromPet = message.fromPet;
-    if (row.error) row.errorMessage = message.errorMessage;
+    if (row.error) row.errorMessage = errorMessage;
     if (message.role === "assistant") row.stopReason = message.stopReason || "";
     const thinking = thinkingOf(message.content);
     if (thinking) Object.assign(row, {thinking}, summaryFields(message.content));

@@ -579,6 +579,7 @@ class Gateway:
             with self.reasoning_activity.chat((p.get('id', ''), model)), network_scope(p.get('proxy'), records, pool=self._pool):
                 def open_events(projected, **extra):
                     nonlocal streamed
+                    streamed = False
                     if group:
                         extra["group"] = True
                     if first_packet_timeout is not None:
@@ -632,10 +633,13 @@ class Gateway:
             failure = self.diagnostics.failure(p, request, records[-1]['response'] if records else {}, error, records,
                                                update_notice=not auxiliary)
             # Preserve transport identity across the sanitized diagnostics boundary.
-            failure.stream_disconnect = failure.retryable and (
-                (streamed and isinstance(error, (http.client.IncompleteRead, ConnectionError)))
-                or (isinstance(error, ConnectionError) and str(error) in (STREAM_INTERRUPTED_ERROR, STREAM_INCOMPLETE_ERROR))
-            )
+            # A reset can arrive inside the first SSE frame, before normalization.
+            # The transport counts even partial reads, but never response headers.
+            timing = records[-1].get("timing", {}) if records else {}
+            if timing.get("headersReceivedAt"):
+                streamed = streamed or timing.get("bytesReceived", 0) > 0
+            failure.stream_disconnect = failure.retryable and streamed and isinstance(
+                error, (http.client.IncompleteRead, ConnectionError))
             if group:
                 failure.failover_eligible = bool(failure.tls_code) or _member_unavailable(error, records)
             elif _quota_exhausted(error, records[-1].get('response', {}) if records else {}):

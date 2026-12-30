@@ -33,13 +33,20 @@ class StreamRecoveryTests(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 calls.append(body)
                 messages = json.dumps(body["messages"])
+                if "before-headers" in messages:
+                    self.close_connection = True
+                    return
                 if "reject-task" in messages:
-                    self.send_error(400, "Invalid request")
+                    self.send_error(400, "Invalid request token=history-secret")
                     return
                 success = "resume-task" in messages and len(calls) == 3
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
+                if "before-body" in messages:
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
                 choice = {"index": 0, "delta": {"role": "assistant",
                           "content": "finished stage" if success else "unfinished draft"},
                           "finish_reason": "stop" if success else None}
@@ -63,7 +70,7 @@ class StreamRecoveryTests(unittest.TestCase):
         store = Store(root / "data")
         store.data["providers"] = [{"id": "fixture", "name": "fixture", "api": "openai",
             "baseUrl": f"http://127.0.0.1:{upstream.server_port}/v1", "key": "fixture-key",
-            "streamMaxRetries": 1, "models": [{"upstream": "test-model", "alias": "test-model"}]}]
+            "requestMaxRetries": 0, "streamMaxRetries": 1, "models": [{"upstream": "test-model", "alias": "test-model"}]}]
         gateway = LocalServer(Gateway(store, UnconfiguredAdapter()), 0, "fixture", private=True)
         self.addCleanup(gateway.close)
         bridge = Path(__file__).resolve().parents[1] / "runtime/releases" / RELEASE_NAME / "bridge.mjs"
@@ -110,7 +117,18 @@ class StreamRecoveryTests(unittest.TestCase):
         for error in errors:
             self.assertNotIn("fixture-key", error)
             self.assertNotIn("[Umeko:stream_disconnect]", error)
-        return next(e for e in reversed(events) if e["type"] == "state")["messages"][-1]
+        final = next(e for e in reversed(events) if e["type"] == "state")["messages"][-1]
+        for value in [*errors, json.dumps(final)]:
+            self.assertNotRegex(value, r"fixture-key|history-secret|\[Umeko:(?:stream_disconnect|gateway_timeout|model_quota)\]")
+        if errors:
+            self.assertEqual(final["errorMessage"], errors[-1])
+        return final
+
+    def test_disconnect_before_headers(self):
+        self.assertTrue(self.prompt("before-headers", 2, 0)["error"])
+
+    def test_disconnect_after_headers_before_first_byte(self):
+        self.assertTrue(self.prompt("before-body", 2, 0)["error"])
 
     def test_resume(self):
         message = self.prompt("resume-task", 3, 1)

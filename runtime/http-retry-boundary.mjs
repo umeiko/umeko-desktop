@@ -44,15 +44,18 @@ import {
   buildStagedContinuation,
   extractWritePath,
   formatWriteInterruptedToolResult,
-  isNonRecoverableWriteError,
+  isTerminalRecoveryError,
+  redactRecoveryText,
   isPayloadSizeWriteError,
   isWriteToolCall,
   transientFailure,
 } from "./network-retry.mjs";
 
 export function canContinueStream(error = "", inFlight = false) {
-  if (isNonRecoverableWriteError(error) ||
-      /\b(?:400|404|422|abort(?:ed|error)?|cancel(?:led|ed)?)\b|invalid.?request|permission.?denied|forbidden|umeko_request_failed/i.test(error)) return false;
+  return !isTerminalRecoveryError(error) && isStreamFailure(error, inFlight);
+}
+
+function isStreamFailure(error = "", inFlight) {
   // The gateway also uses the localized disconnect summary for failures
   // before streaming. Only the transport knows when the stream was cut.
   return error.includes(GATEWAY_TIMEOUT_MARKER) || error.includes(STREAM_DISCONNECT_MARKER) ||
@@ -68,7 +71,6 @@ function compactWriteArgs(name, path) {
 }
 
 function detectInterruptedWrite(streamedTools, message, errorMessage) {
-  if (isNonRecoverableWriteError(errorMessage)) return null;
   const sizeError = isPayloadSizeWriteError(errorMessage);
   const candidates = [];
   for (const entry of streamedTools.values()) {
@@ -99,7 +101,7 @@ function detectInterruptedWrite(streamedTools, message, errorMessage) {
   candidates.sort((a, b) => (b.rawBytes || 0) - (a.rawBytes || 0));
   const best = candidates[0];
   if (!sizeError && (best.rawBytes || 0) < LARGE_WRITE_STREAM_BYTES) return null;
-  const path = best.path || extractWritePath(best.name, best.args, best.rawPrefix);
+  const path = redactRecoveryText(best.path || extractWritePath(best.name, best.args, best.rawPrefix));
   const id = best.id || `write-interrupted-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   return {
     id,
@@ -117,7 +119,6 @@ export function createGatewayRecovery(isClosed) {
     const boundary = bindHttpRetryBoundary(session);
     const state = {
       attempts: 0,
-      writeAttempts: 0,
       inFlight: false,
       pending: null,
       pendingWrite: null,
@@ -134,14 +135,13 @@ export function createGatewayRecovery(isClosed) {
         const message = event.message;
         if (event.type === "agent_settled") {
           state.attempts = 0;
-          state.writeAttempts = 0;
           state.inFlight = false;
           state.pending = state.pendingWrite = state.drafts = null;
           state.streamedTools.clear();
         }
         if (event.type === "message_start") {
           if (message?.role === "user") {
-            state.writeAttempts = 0;
+            state.attempts = 0;
             state.streamedTools.clear();
           } else if (message?.role === "assistant") {
             state.streamedTools.clear();
@@ -184,8 +184,10 @@ export function createGatewayRecovery(isClosed) {
           }
         }
         const ended = event.type === "message_end" && message?.role === "assistant";
-        const interruptedWrite = ended && message.stopReason === "error" &&
-          state.writeAttempts < MAX_LARGE_WRITE_RECOVERIES && !isClosed() && !blocked()
+        const eligible = ended && message.stopReason === "error" &&
+          !isTerminalRecoveryError(message.errorMessage);
+        const available = eligible && state.attempts < GATEWAY_CONTINUATION_DELAYS.length && !isClosed() && !blocked();
+        const interruptedWrite = available
           ? detectInterruptedWrite(state.streamedTools, message, message.errorMessage || "")
           : null;
         if (interruptedWrite) {
@@ -209,12 +211,12 @@ export function createGatewayRecovery(isClosed) {
           return true;
         }
         if (ended) state.streamedTools.clear();
-        const recoverable = ended && message.stopReason === "error" &&
-          canContinueStream(message.errorMessage, state.inFlight) &&
+        const recoverable = eligible &&
+          isStreamFailure(message.errorMessage, state.inFlight) &&
           (state.inFlight || message.errorMessage?.includes(GATEWAY_TIMEOUT_MARKER) || !willRetry);
         if (ended) state.inFlight = false;
         boundary.observe(event, recoverable);
-        if (recoverable && state.attempts < GATEWAY_CONTINUATION_DELAYS.length && !isClosed() && !blocked()) {
+        if (recoverable && available) {
           state.pending = message;
           return true;
         }
@@ -235,7 +237,7 @@ export function createGatewayRecovery(isClosed) {
         const signal = ctx.signal;
         if (signal?.aborted || isClosed()) return;
         if (ctx.hasPendingMessages()) return;
-        const nextAttempt = state.writeAttempts + 1;
+        const nextAttempt = state.attempts + 1;
         const recoveryPrompt = buildLargeWriteRecoveryMessage({
           name: call.name,
           path: call.path,
@@ -321,11 +323,8 @@ export function createGatewayRecovery(isClosed) {
       const { kind, targetId, timestamp, entries } = state.drafts;
       state.drafts = null;
       if (isClosed() || ctx.signal?.aborted) return;
-      if (kind === "write-too-large") {
-        state.writeAttempts++;
-        return { continue: true, entries };
-      }
       state.attempts++;
+      if (kind === "write-too-large") return { continue: true, entries };
       state.inFlight = true;
       state.emit({type: "gateway_continuation", targetId, timestamp});
       return {continue: true, entries};
