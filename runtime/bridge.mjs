@@ -1552,18 +1552,23 @@ function exposeNativeTools(session) {
 
 function outputContinuationExtension(pi) {
   let attempts = 0;
+  let runId;
   let sawToolResult = false;
   let continuedEmptyStop = false;
   const streamedWrites = new Map();
   pi.on("message_start", event => {
-    // Native steering and follow-ups also start user messages. Hidden
-    // continuations and retries must keep the current submission's budget.
-    if (event.message.role === "user") {
-      attempts = 0;
+    // Pi may restart the agent within one run. An independent background
+    // delivery gets a new run even when the generation ID is absent or reused.
+    const { role, customType } = event.message;
+    const resumesTask = role === "custom" &&
+      (customType === "umeko-model-resume" || customType === "umeko-staged-continue");
+    if (role === "user" || (runId !== currentRun?.id && !resumesTask)) {
       sawToolResult = false;
       continuedEmptyStop = false;
     }
-    if (event.message.role === "user" || event.message.role === "assistant") streamedWrites.clear();
+    runId = currentRun?.id;
+    if (role === "user") attempts = 0;
+    if (role === "user" || role === "assistant") streamedWrites.clear();
   });
   pi.on("message_update", event => {
     const update = event.assistantMessageEvent ?? {};
@@ -1591,12 +1596,15 @@ function outputContinuationExtension(pi) {
     streamedWrites.set(contentIndex, entry);
   });
   pi.on("turn_end", (event, ctx) => {
-    if (event.toolResults?.some(result => result.role === "toolResult")) sawToolResult = true;
     const { role, stopReason, content = [] } = event.message;
+    // Pi synthesizes error results for truncated calls without executing them.
+    if (stopReason !== "length" && event.toolResults?.some(result => result.role === "toolResult")) {
+      sawToolResult = true;
+    }
     if (role !== "assistant" || closing || ctx.signal?.aborted || ctx.hasPendingMessages()) return;
     if (stopReason === "stop") {
       if (!sawToolResult || continuedEmptyStop || currentRun?.cancelled || currentRun?.turnAbort?.signal.aborted ||
-          inputQueue.hasInterrupts || inputQueue.items.length || textOf(content).trim() ||
+          inputQueue.hasPending() || textOf(content).trim() ||
           (Array.isArray(content) && content.some(block => block.type === "toolCall"))) return;
       continuedEmptyStop = true;
       return { continue: true, entries: [{ type: "custom_message",
