@@ -10,6 +10,19 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const feedback = value => typeof value === 'string' ? value.trim().slice(0, 2000) : '';
 const blocking = new Set(['UserPromptSubmit', 'PreToolUse', 'PreCompact']);
 
+// Match the terminal credential rules before feedback enters any result or notice.
+// Consume each value once, including an existing marker and any Bearer prefix.
+const credential = new RegExp([
+  /(https?:\/\/)[^\s/@]+(?=@)/.source,
+  /([?&](?:api[_-]?key|key|token|access_token|refresh_token|secret)=)[^&\s"'<>]+/.source,
+  String.raw`(\bbearer\s+|\b(?:x-api-key|api[_-]?key|(?:access[_-]?|refresh[_-]?)?token)["']?\s*` +
+    /(?:=|:(?!\s*(?:\d{3}|expired|missing|invalid|required|unauthorized|forbidden)(?:[\s,;:)]|\.(?=\s|$)|$)))/.source +
+    String.raw`\s*["']?(?:bearer\s+)?)(?:\[redacted\]|[^\s"'&,;}\]]+)`,
+  /\bsk-[\w.-]+/.source,
+].join('|'), 'gi');
+const redactFeedback = text => text.replace(credential,
+  (_, url, query, field) => (url || query || field || '') + '[redacted]');
+
 export function hookHost(executable, request, signal) {
   // During shutdown reserve time inside the shared deadline for process
   // startup and Job Object cleanup, even for a handler that never reads stdin.
@@ -55,7 +68,7 @@ function decision(result) {
 }
 
 export function eligibleForHooks(config, sideWorker) {
-  return Boolean(config?.userHooks && !sideWorker && !config.externalPi && !config.terminalOwned &&
+  return Boolean(config?.userHooks && !sideWorker && !config.externalPi && (!config.terminalOwned || config.userHooks.terminal === true) &&
     !config.pluginSessionPolicy && !config.imChannel && !config.globalCoordinator &&
     !config.sessionGroup && !config.remoteWorkspace && !config.agent?.safeMode && !process.env.UMEKO_HOOK_DEPTH);
 }
@@ -76,6 +89,7 @@ export function createUserHooks({getConfig, getPolicy, getRun, shellPath, emit, 
       async function fire(name, ctx, fields = {}, signal = ctx.signal) {
         const config = getConfig();
         const output = {feedback:''};
+        if (config?.terminal && (subagent || !['PostToolUse', 'Stop'].includes(name))) return output;
         if (!config?.sources.length || (!active() && name !== 'SessionEnd' && name !== 'PreCompact')) return output;
         const {workspace, executable, sources} = config;
         if (resolve(ctx.cwd) !== resolve(workspace)) return output;
@@ -87,6 +101,7 @@ export function createUserHooks({getConfig, getPolicy, getRun, shellPath, emit, 
         const rows = [];
         function report(source, id, status, message) {
           message = feedback(message);
+          if (name === 'PostToolUse') message = redactFeedback(message);
           rows.push({source, id, status, message});
           if (message) output.feedback = feedback([output.feedback, '[' + id + '] ' + message].filter(Boolean).join('\n'));
         }
@@ -153,7 +168,7 @@ export function createUserHooks({getConfig, getPolicy, getRun, shellPath, emit, 
           if (output.block || signal?.aborted) break;
         }
         if (rows.length) emit({type:'hook_runs', rows});
-        if (output.feedback && !end) emit({type:'notice', message:output.feedback});
+        if (output.feedback && !end) emit({type:'notice', source:'user_hook', message:output.feedback});
         return output;
       }
       async function start(ctx) {
@@ -188,7 +203,7 @@ export function createUserHooks({getConfig, getPolicy, getRun, shellPath, emit, 
         if (!active() || !getConfig()?.sources.length) return;
         const result = await fire('PostToolUse', ctx, {toolName:event.toolName, input:event.input,
           isError:event.isError, content:event.content.filter(part => part.type === 'text'), structuredContent:event.structuredContent});
-        if (result.feedback) return {content:[...event.content,{type:'text',text:result.feedback}],
+        if (result.feedback) return {content:[...event.content,{type:'text',text:result.feedback,umekoHookFeedback:true}],
           structuredContent:event.structuredContent};
       });
       pi.on('agent_before_settle', async (event, ctx) => {

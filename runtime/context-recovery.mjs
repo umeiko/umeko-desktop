@@ -1,3 +1,5 @@
+import { isVisibleText } from "./visible-text.mjs";
+
 // Rebuild the active projection without replaying a failed prompt or executing tools.
 // All preparation and validation happen in the target Pi process, before the
 // append-only checkpoint. The original branch stays available to the archive.
@@ -20,7 +22,7 @@ function visibleText(message) {
   if (message.role==="assistant" && ["error","aborted"].includes(message.stopReason)) return "";
   if (typeof message.content==="string") return message.content;
   return (message.content || []).map(part=>{
-    if (part.type==="text") return part.text;
+    if (isVisibleText(part)) return part.text;
     if (part.type==="toolCall") return "[tool: "+part.name+"]";
     if (part.type==="image") return "[image retained in original session]";
     return "";

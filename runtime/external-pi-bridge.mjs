@@ -10,6 +10,7 @@ import http from "node:http";
 import { delimiter, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { visibleText as extractText } from "./visible-text.mjs";
 import { desktopEventWriter } from "./desktop-output.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -133,15 +134,6 @@ function finishActiveRun(targetRun, actionFallback = "prompt", { emitStopDone = 
   }
   if (!activeRun) return;
   finishActiveRun(activeRun, actionFallback, { emitStopDone });
-}
-
-function extractText(content) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter(item => item && item.type === "text" && typeof item.text === "string")
-    .map(item => item.text)
-    .join("\n");
 }
 
 function extractThinking(content) {

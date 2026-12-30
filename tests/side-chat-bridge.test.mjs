@@ -15,7 +15,7 @@ const isChild = body => body.messages
 const snapshot = body => JSON.parse(body.messages.filter(message => message.role === 'tool').at(-1).content);
 const toolNames = body => body.tools.map(tool => tool.function.name);
 
-async function fixture(t,models=[{id:'fixture',contextWindow:128000}]){
+async function fixture(t,models=[{id:'fixture',contextWindow:128000}],sessionFile){
   const root=mkdtempSync(join(tmpdir(),'umeko-side-chat-')),cwd=join(root,'work'),agentDir=join(root,'agent'),sessions=join(root,'sessions');
   for(const path of [cwd,agentDir,join(agentDir,'extensions'),sessions])mkdirSync(path,{recursive:true});
   const gate=join(root,'release-tool'),executed=join(root,'tool-runs');
@@ -64,7 +64,7 @@ async function fixture(t,models=[{id:'fixture',contextWindow:128000}]){
   };
   const done=()=>events.filter(e=>e.type==='done').length;
   t.after(async()=>{writeFileSync(gate,'go');if(process.exitCode===null){send({type:'shutdown'});await new Promise(r=>process.once('exit',r));}server.closeAllConnections();await new Promise(r=>server.close(r));rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:30});});
-  send({type:'inspect',workspace:cwd,defaultCwd:cwd,agentDir,sessionDir:sessions,model:'fixture',models,gateway:`http://127.0.0.1:${server.address().port}/`,token:'fixture',agent:{}});
+  send({type:'inspect',workspace:cwd,defaultCwd:cwd,agentDir,sessionDir:sessions,sessionFile,model:'fixture',models,gateway:`http://127.0.0.1:${server.address().port}/`,token:'fixture',agent:{}});
   await wait(()=>done()>0,'init');
   const sideDone=id=>wait(()=>events.find(e=>e.type==='side_done'&&e.id===id),id);
   const ask=(id,question,history=[],model)=>{
@@ -72,6 +72,7 @@ async function fixture(t,models=[{id:'fixture',contextWindow:128000}]){
     send({type:'side_question',id,question,history,model,modelInfo});return sideDone(id);
   };
   return {root,cwd,gate,executed,requests,closed,sideScripts,mainScripts,childScripts,events,send,wait,done,ask,sideDone,
+    shutdown:()=>new Promise(resolve=>{process.once('exit',resolve);send({type:'shutdown'});}),
     mainRequests:()=>requests.filter(body=>!isSide(body)),sideRequests:()=>requests.filter(isSide),
     sessionFile:()=>events.filter(e=>e.type==='state').at(-1)?.session?.file||events.filter(e=>e.type==='session').at(-1)?.session?.file};
 }
@@ -146,6 +147,35 @@ test('side chat cancellation closes its running request',{timeout:120000},async 
   const cancelled=await f.sideDone('q-hold');
   assert.equal(cancelled.state,'cancelled');
   await f.wait(()=>f.closed.some(isSide),'server saw the disconnect');
+});
+
+test('side chat and child tools update only their own session plans',{timeout:120000},async t=>{
+  const f=await fixture(t);
+  const plan=step=>({tool:'update_plan',args:JSON.stringify({plan:[{step,status:'pending'}]})});
+  f.mainScripts.push(plan('parent-only'),{tool:'subagent',args:JSON.stringify({
+    prompt:'Prepare your own plan',description:'Plan test',subagent_type:'general-purpose',run_in_background:true,
+  })},{text:'Delegated'});
+  f.childScripts.push(plan('child-only'),{text:'Child done'});
+  f.send({type:'prompt',text:'Plan and delegate'});
+  const child=await f.wait(()=>f.events.find(e=>e.type==='tool' && e.subagent?.status==='completed')?.subagent,'child done');
+  f.sideScripts.push(plan('side-only'),{text:'Side done'});
+  assert.equal((await f.ask('plan','Make your own plan')).state,'done');
+  for(const [requests,step] of [[f.requests.filter(isChild),'child-only'],[f.sideRequests(),'side-only']]){
+    assert.ok(toolNames(requests[0]).includes('update_plan'));
+    assert.deepEqual(snapshot(requests.at(-1)),JSON.parse(plan(step).args));
+  }
+  const file=f.sessionFile();
+  await f.shutdown();
+  const reopened=await fixture(t,undefined,file);
+  reopened.childScripts.push(plan('resumed-only'),{text:'Resumed child done'});
+  reopened.send({type:'subagent-open',command:{action:'send',id:child.id,text:'Revise plan',requestId:'resume-plan'}});
+  await reopened.wait(()=>reopened.requests.filter(isChild).length>=2,'resumed child plan');
+  const resumed=reopened.requests.filter(isChild);
+  assert.ok(toolNames(resumed[0]).includes('update_plan'));
+  assert.deepEqual(snapshot(resumed.at(-1)),JSON.parse(plan('resumed-only').args));
+  const entries=readFileSync(file,'utf8').trim().split('\n').map(JSON.parse);
+  const plans=entries.filter(e=>e.message?.role==='toolResult' && e.message.toolName==='update_plan');
+  assert.deepEqual(plans.map(e=>e.message.details.plan),[JSON.parse(plan('parent-only').args).plan]);
 });
 
 test('side chat uses its own model setting for apply_patch',{timeout:120000},async t=>{

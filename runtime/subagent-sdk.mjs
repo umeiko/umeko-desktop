@@ -33,9 +33,10 @@ export class DefaultResourceLoader extends NativeResourceLoader {
     // Archive handles are scoped to the parent SessionManager. A child must
     // never inherit the parent's extension or gain a path to its spills.
     const factories = (scoped.extensionFactories || options.extensionFactories || [])
-      .filter(item => item?.name !== "umeko-session-archive");
+      .filter(item => item?.name !== "umeko-session-archive" && item?.name !== "umeko-plan");
     super({ ...options, ...scoped, extensionFactories: [
       ...factories,
+      ...(globalThis[Symbol.for("umeko:tool-visibility-host")]?.childPlanExtensions?.(profile) || []),
       ...((profile || !remoteWorkspaceFactory()) &&
           !factories.some(item => item.name === "remote-workspace" || item.name === "umeko-edit") ?
         [{ name: "umeko-edit", hidden: true, replaceable: false,

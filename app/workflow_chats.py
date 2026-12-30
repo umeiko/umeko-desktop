@@ -138,7 +138,7 @@ class WorkflowChats(QObject):
             row = current if reusable else None
             if row:
                 record = live or b._saved_pi_record(row, read_transcript=False)
-                if str(Path(record.workspace)) != folder or record.terminal_owned or record.global_agent:
+                if str(Path(record.workspace)) != folder or getattr(record, "terminal_owned", False) or record.global_agent:
                     raise ValueError("会话工作目录或归属已变化")
             else:
                 record = b._new_view(folder)

@@ -309,7 +309,9 @@ fn content_text(content: &Value) -> String {
             let mut out = String::new();
             let mut first = true;
             for block in arr {
-                if block.get("type").and_then(Value::as_str) == Some("text") {
+                if block.get("type").and_then(Value::as_str) == Some("text")
+                    && block.get("umekoHookFeedback") != Some(&Value::Bool(true))
+                {
                     if !first {
                         out.push('\n');
                     }
@@ -1359,6 +1361,17 @@ fn main() {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn compact_history_excludes_hook_feedback() {
+        let row = compact_entry(serde_json::json!({
+            "type": "message", "message": {"role": "toolResult", "content": [
+                {"type": "text", "text": "original"},
+                {"type": "text", "text": "private", "umekoHookFeedback": true}
+            ]}
+        }));
+        assert_eq!(row["message"]["content"][0]["text"], "original");
+    }
 
     #[test]
     fn compact_history_and_titles_keep_whole_graphemes() {

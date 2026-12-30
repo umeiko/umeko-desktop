@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createInputQueue } from "./input-queue.mjs";
+import { visibleText as textOf } from "./visible-text.mjs";
 import { clipText, toolPreview } from "./tool-spill.mjs";
 import { chatboxItems } from "./chatbox.mjs";
 import { isMcpTool, restoredMcpToolsKey } from "./mcp-connection-pool.mjs";
@@ -15,7 +16,6 @@ import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi
 const channels = ["created", "started", "resuming", "completed", "failed", "resumed", "update", "steered", "compacted"];
 const active = new Set(["queued", "running"]);
 const terminal = new Set(["completed", "stopped", "aborted", "error"]);
-const textOf = content => (content || []).filter(item => item.type === "text").map(item => item.text).join("\n");
 const notificationText = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const sessionHook = Symbol.for("umeko:subagent-session");
 const boundedArgs = args => {

@@ -1,3 +1,4 @@
+import { isVisibleText } from './visible-text.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
@@ -36,7 +37,7 @@ export function shouldExemptTool(event) {
 const object = value => value !== null && typeof value === 'object';
 // Project only explicit text fields. Never serialize media, links or an MCP
 // envelope (including private server and block metadata) as the spill source.
-const joined = blocks => blocks.map(b => b?.type === 'text' ? b.text :
+const joined = blocks => blocks.map(b => isVisibleText(b) ? b.text :
   b?.type === 'resource' ? b.resource?.text : undefined).filter(text => typeof text === 'string').join('\n');
 const size = text => Buffer.byteLength(text, 'utf8');
 
@@ -71,7 +72,7 @@ export function toolPreview(content) {
   if (!Array.isArray(blocks)) return '';
   let preview = '', separator = '';
   for (const block of blocks) {
-    if (block?.type !== 'text' || typeof block.text !== 'string') continue;
+    if (!isVisibleText(block)) continue;
     if (preview.length === 8192) {
       // The next separator would form a single CRLF with a trailing CR.
       if (preview.endsWith('\r')) preview = preview.slice(0, -1);

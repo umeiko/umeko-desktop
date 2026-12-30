@@ -40,6 +40,7 @@ class RuntimeResourcesTest(unittest.TestCase):
             'side-chat.mjs', 'system-prompt.mjs', 'windows-sandbox-mcp.mjs',
             'read-text.mjs', 'subagent-sdk.mjs', 'batch.mjs', 'skills', 'shell-snapshot.mjs', 'session-scratch.mjs', 'command-process.mjs',
             'umeko-docs', 'umeko-operations.json', 'user-hooks.mjs', 'webview-component.json',
+            'visible-text.mjs',
             'remote-exec-assets.json', 'package.json',
             *(f'releases/{RELEASE_NAME}/node_modules/{name}/package.json' for name in ('parse5', 'entities')),
             *(path.name for path in (ROOT / 'runtime').glob('remote-*.mjs')),

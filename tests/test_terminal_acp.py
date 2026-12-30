@@ -129,7 +129,7 @@ class TerminalACPTests(unittest.TestCase):
         record = SessionState(id="s", model="demo", terminal_owned=True, terminal_clients=2,
                               phase="running", action="prompt", process=Mock(), terminal_acp_owner=a,
                               approval={"method": "select", "id": "choice", "options": ["one", "two"]})
-        host = Mock(peers={a: record, b: record}, protocol_peers={a, b}, tui_peers=set(),
+        host = Mock(peers={a: record, b: record}, protocol_peers={a, b}, tui_peers=set(), hook_peers=set(),
                     transcripts={}, pending={}, waiting={}, history_error={}, loading=set(), stop_pending=set())
         host._abandon_turn = lambda *args: TerminalHost._abandon_turn(host, *args)
         host._input = lambda *args, **kw: TerminalHost._input(host, *args, **kw)
@@ -157,7 +157,7 @@ class TerminalACPTests(unittest.TestCase):
         from app.terminal_host import TerminalHost
 
         record = SessionState(id="s", model="demo", terminal_owned=True, terminal_clients=2)
-        host = Mock(peers={"a": record, "b": record}, protocol_peers={"a", "b"}, tui_peers=set(),
+        host = Mock(peers={"a": record, "b": record}, protocol_peers={"a", "b"}, tui_peers=set(), hook_peers={"a"},
                     pending={}, waiting={}, history_error={}, loading=set(), stop_pending=set())
         host.controller._session_files.pending = host.controller._session_files.deleted = set()
         host._input = lambda *args, **kw: TerminalHost._input(host, *args, **kw)
@@ -180,6 +180,7 @@ class TerminalACPTests(unittest.TestCase):
         submit("a")
         with self.assertRaisesRegex(ValueError, "already active") as rejected:
             submit("b")
+        self.assertTrue(record.terminal_hooks)
         record.phase = "running"
         with self.assertRaisesRegex(ValueError, "already active"):
             TerminalHost._handle(host, "b", {"op": "abort"})
@@ -205,6 +206,7 @@ class TerminalACPTests(unittest.TestCase):
         b.write.assert_called_once_with(id="b", error={"code": -32602, "message": str(rejected.exception)})
         submit("b")
         self.assertEqual(host.controller._send.call_count, 2)
+        self.assertFalse(record.terminal_hooks)
 
     def test_cancel_removes_all_prompts_waiting_for_stop(self):
         adapter = ACP()

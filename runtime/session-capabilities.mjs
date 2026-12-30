@@ -1,5 +1,5 @@
 // A per-conversation loadout. Native Pi settings on disk remain unchanged.
-export const CORE_TOOLS = ['read', 'bash', 'powershell', 'edit', 'write', 'grep', 'find', 'ls'];
+export const CORE_TOOLS = ['read', 'bash', 'powershell', 'edit', 'write', 'grep', 'find', 'ls', 'update_plan'];
 export const MINIMAL_TOOLS = ['read', 'bash', 'edit', 'write'];
 // Native read-only recall tools. They intentionally remain outside
 // CORE_TOOLS because the archive service is unavailable in minimal sessions.
@@ -27,6 +27,7 @@ export function pluginSelection(value, source, nativeEnabled = true) {
 }
 export function sourceOf(tool) {
   const source=tool.sourceInfo?.path || tool.source;
+  if (tool.name === 'update_plan' && source === '<inline:umeko-plan>') return 'native';
   const wrappedEdit = (tool.name === 'edit' && ['<inline:umeko-edit>', '<inline:remote-workspace>'].includes(source)) ||
     (tool.name === 'write' && source === '<inline:umeko-edit>');
   if (ARCHIVE_TOOLS.includes(tool.name) && (source === '<inline:umeko-session-archive>' ||

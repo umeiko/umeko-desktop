@@ -219,6 +219,8 @@ def can_receive_during_turn(record):
 class SessionState:
     search_leaf: str = ""
     terminal_owned: bool = False
+    terminal_hooks: bool = False
+    active_hook_owner: object | None = None
     acp_session: bool = False
     terminal_clients: int = 0
     global_agent: str = ""
@@ -574,7 +576,7 @@ class PiSessionPool(QObject):
 
     def _idle_candidate(self, record):
         return (not self.closing and shiboken6.isValid(self) and record is not None and record is not self.current
-                and not (record.global_agent or record.im_channel or record.terminal_owned)
+                and not (record.global_agent or record.im_channel or getattr(record, "terminal_owned", False))
                 and not record.id.startswith('pending-')
                 and (record.transcript is not None or (record.process is not None and bool(record.file))))
 
@@ -618,7 +620,7 @@ class PiSessionPool(QObject):
         if getattr(record, 'data_grant', None) or getattr(record, 'data_lease', None):
             return False
         if (not self.closing and self.records.get(record.key) is record and record is not self.current
-                and record.process and record.ready and not record.terminal_owned and not record.im_channel
+                and record.process and record.ready and not getattr(record, "terminal_owned", False) and not record.im_channel
                 and not record.agent_task_id and not record.acp_session and not self._eviction_blocked(record)):
             self.retire(record)
             return True
