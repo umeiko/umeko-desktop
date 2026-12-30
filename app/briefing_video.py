@@ -89,7 +89,7 @@ def local_video_tools(managed=None):
     return {**tools, 'browser': browser or shutil.which('chrome') or shutil.which('msedge')}
 
 
-def narrators(data):
+def narrators(data, *, backend=None):
     """Offer registered local voices without changing app-wide TTS settings."""
     current = data.get('multimodal', {}).get('speech', {})
     choices = []
@@ -101,12 +101,25 @@ def narrators(data):
             continue
         if provider.get('api') not in ('plugin', 'speech'):
             continue
+        models = provider_models(provider, 'speech')
         if external:
-            from .irodori_tts import is_irodori_config_ready, normalize_irodori_config
-            if not is_irodori_config_ready(normalize_irodori_config(provider.get('irodori'))):
+            from .irodori_tts import (IRODORI_MODEL_MAP, inspect_model_dir, is_irodori_config_ready,
+                                      normalize_irodori_config)
+            cfg = normalize_irodori_config(provider.get('irodori'))
+            discovered = None
+            if cfg['deployMode'] != 'url':
+                server = getattr(getattr(backend, 'irodoriTts', None), 'server', None)
+                discovered = inspect_model_dir(
+                    cfg['modelDir'], cfg['binaryPath'],
+                    profile=getattr(getattr(backend, 'store', None), 'directory', None),
+                    root=getattr(getattr(backend, 'localCapabilities', None), 'root', None),
+                    catalog=getattr(server, 'asset_catalog', None))
+                models = [model for model in models if (spec := IRODORI_MODEL_MAP.get(model))
+                          and discovered.get(spec['language'] + spec['flow'].title())]
+            if not is_irodori_config_ready(cfg, discovered):
                 continue
         catalog = speech_voices(provider)
-        for model in provider_models(provider, 'speech'):
+        for model in models:
             for row in catalog.get(model, []):
                 voice = row['id']
                 key = json.dumps([provider['id'], model, voice], separators=(',', ':'))

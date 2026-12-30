@@ -238,6 +238,44 @@ class IrodoriTtsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'model.safetensors'):
             manager.build_command({}, {'model': 'irodori-v5-zh-mf'}, dict(found, zhRf=''), 17865)
 
+    def _flat_checkpoint(self, folder):
+        folder.mkdir(parents=True)
+        for name in ('iro.exe' if os.name == 'nt' else 'iro', 'weights.pth', 'tokenizer.json', 'model.safetensors'):
+            (folder / name).write_bytes(b'x')
+        return str((folder / 'model.safetensors').resolve())
+
+    def test_direct_language_checkpoint(self):
+        manager = IrodoriServerManager(self.dir, IrodoriTtsClient())
+        for suffix, flow in [('ZH', 'rf'), ('ZH-MF', 'mf'), ('ZH-RF', 'rf')]:
+            with self.subTest(suffix=suffix):
+                folder = self.dir / ('Irodori-TTS-v5-Small-' + suffix)
+                checkpoint = self._flat_checkpoint(folder)
+                found = inspect_model_dir(str(folder))
+                self.assertTrue(found['ready'])
+                self.assertEqual(found['zh' + flow.title()], checkpoint)
+                self.assertFalse(found['jaMf'] or found['jaRf'])
+                cmd = manager.build_command({}, {'model': 'irodori-v5-zh-' + flow}, found, 17865)
+                self.assertEqual(cmd[cmd.index('--' + flow + '-checkpoint') + 1], checkpoint)
+                with self.assertRaisesRegex(ValueError, 'model.safetensors'):
+                    manager.build_command({}, {'model': 'irodori-v5-ja-rf'}, found, 17865)
+
+    def test_direct_managed_checkpoint_requires_installed_matching_size(self):
+        folder = self.dir / 'weights/irodori-zh/0.1.0/all'
+        checkpoint = self._flat_checkpoint(folder)
+        manager = IrodoriServerManager(self.dir, IrodoriTtsClient())
+        for state, size in [('incomplete', 4747968826), ('incomplete', 1), ('installed', 4747968826)]:
+            with self.subTest(state=state, size=size):
+                catalog = {folder.resolve(): {'state': state, 'source': {'bytes': size}}}
+                found = inspect_model_dir(str(folder), catalog=catalog)
+                self.assertFalse(found['ready'])
+                with self.assertRaisesRegex(ValueError, 'model.safetensors'):
+                    manager.build_command({}, {'model': 'irodori-v5-zh-rf'}, found, 17865)
+        catalog = {folder.resolve(): {'state': 'installed', 'source': {'bytes': 1}}}
+        found = inspect_model_dir(str(folder), catalog=catalog)
+        self.assertTrue(found['ready'])
+        self.assertEqual(found['zhRf'], checkpoint)
+        self.assertFalse(found['jaMf'] or found['jaRf'])
+
     def test_incomplete_managed_versions_and_flat_files(self):
         paths = self._managed_files(self.dir)
         paths['ja'].unlink()

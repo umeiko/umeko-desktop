@@ -97,7 +97,7 @@ class BriefingPlayback(QObject):
             return self._session
         self.stop()
         self._session += 1
-        voices = narrators(self._backend.store.data)
+        voices = narrators(self._backend.store.data, backend=self._backend)
         if not voices:
             self._set_state('unavailable')
         else:
@@ -125,7 +125,7 @@ class BriefingPlayback(QObject):
             # Revalidate the local plugin and voice before every segment. Never
             # fall back to the general speech route, which may select a cloud API.
             if not any(row['key'] == voice['key'] and row['capability'] == voice['capability']
-                       for row in narrators(backend.store.data)):
+                       for row in narrators(backend.store.data, backend=backend)):
                 raise ValueError('Local voice unavailable')
             options = {'voice': voice['id'], 'format': 'wav'}
             if voice['capability'] == 'speech-qwen3':

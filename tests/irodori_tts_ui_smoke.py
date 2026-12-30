@@ -199,7 +199,10 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         assert find(window.contentItem(), 'speechLocalEngine') is None
 
         # External service badge visible in zh
-        assert 'Missing:' in require(window.contentItem(), 'irodoriDiscoverySummary').property('text')
+        summary = require(window.contentItem(), 'irodoriDiscoverySummary')
+        diagnostic = summary.property('text')
+        assert '请检查 Irodori 目录' in diagnostic and '以下文件缺失、为空或不可用：' in diagnostic
+        assert 'Missing:' not in diagnostic
         badge = require(window.contentItem(), 'irodoriExternalBadge')
         assert badge.isVisible()
         assert badge.childItems()[0].property('text') == '外部服务'
@@ -308,6 +311,8 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         QTest.qWait(150)
         assert badge.childItems()[0].property('text') == 'External service'
         summary = require(window.contentItem(), 'irodoriDiscoverySummary').property('text')
+        assert 'Check the Irodori directory' in summary
+        assert not any('一' <= char <= '鿿' for char in summary.replace(work.name, '')), summary
         assert 'Missing, empty or invalid files:' in summary and '请检查' not in summary, summary
         assert 'Expressive' in str(expr_switch.property('text')) or 'expressive' in str(expr_switch.property('text'))
 

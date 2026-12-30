@@ -444,7 +444,7 @@ def inspect_model_dir(model_dir: str = '', binary_path: str = '', *, profile=Non
     if missing:
         detail = ', '.join(missing)
         warn(f"Missing or invalid files in {bases[0]}: {detail}",
-             '请检查 Irodori 目录 %1，文件缺失、为空或不可用 / Missing: %2', bases[0], detail)
+             '请检查 Irodori 目录 %1，以下文件缺失、为空或不可用：%2', bases[0], detail)
     found['diagnostics'] = diagnostics
     found['ready'] = not missing
     found['discoveryWarning'] = '\n'.join(warnings)
@@ -501,13 +501,16 @@ def _inspect_base(base, warn, catalog):
             with path.open('rb') as stream:
                 if not stream.read(1):
                     return False
-            relative = path.relative_to(base).parts
-            if len(relative) != 5 or relative[0] != 'weights' or relative[3] != 'all':
+            # A selected directory may itself be the managed asset leaf.
+            relative = path.parts[-5:]
+            if len(relative) != 5 or relative[0].lower() != 'weights' or relative[3].lower() != 'all':
+                return True
+            if relative[1] in ('irodori-zh', 'irodori-ja') and path.name != 'model.safetensors':
                 return True
             row = catalog.get(path.parent)
             if row:
                 expected = (row.get('source') or {}).get('bytes')
-                if row.get('state') in ('missing', 'incomplete') or (expected and size != expected):
+                if row.get('state') != 'installed' or (expected and size != expected):
                     return False
             # Native installs record per-file sizes and mark failed verification.
             if (path.parent / 'asset.invalid').exists():
@@ -591,8 +594,14 @@ def _inspect_base(base, warn, catalog):
         'ja-rf/model.safetensors',
         'rf/model.safetensors',
         'models/rf/model.safetensors',
-        'model.safetensors',
     ))
+    if checkpoint := pick_file(base, ('model.safetensors',)):
+        tags = re.split(r'[^a-z0-9]+', base.name.lower())
+        key = ('zh' if 'zh' in tags else 'ja') + ('Mf' if 'mf' in tags else 'Rf')
+        if base.name.lower() == 'all' and base.parent.parent.parent.name.lower() == 'weights':
+            asset = base.parents[1].name.lower()
+            key = {'irodori-zh': 'zhRf', 'irodori-ja': 'jaMf'}.get(asset, key)
+        found[key] = found[key] or checkpoint
     found['codec'] = pick_file(base, (
         *managed('codec', 'weights.pth'),
         'Semantic-DACVAE-Japanese-32dim/weights.pth',

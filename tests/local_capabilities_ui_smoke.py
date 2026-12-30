@@ -85,6 +85,20 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None):
         manager._rows = {r['id']: r for r in items}
         manager.changed.emit()
         manager.assetsChanged.emit()
+        window.openLocalCapabilities('speech-input')
+        QTest.qWait(650)
+        pending = window.findChild(QObject, 'localCapabilitiesDialog')
+        assert pending.property('packageId') == 'speech-input'
+        manager._rows['input'] = asset('input', 'speech-input')
+        manager.changed.emit()
+        manager.assetsChanged.emit()
+        QTest.qWait(100)
+        assert pending.property('packageId') == 'speech-input'
+        pending.close()
+        QTest.qWait(450)
+        del manager._rows['input']
+        manager.changed.emit()
+        manager.assetsChanged.emit()
         window.openLocalCapabilities('')
         QTest.qWait(650)
         dialog = window.findChild(QObject, 'localCapabilitiesDialog')

@@ -241,7 +241,7 @@ class CoworkStudy(QObject):
     @Slot(result='QVariantMap')
     def briefingVideoOptions(self):
         tools = local_video_tools(self.b.localCapabilities.paths('ffmpeg'))
-        return {'voices': narrators(self.b.store.data), 'supported': hyperframes_supported(),
+        return {'voices': narrators(self.b.store.data, backend=self.b), 'supported': hyperframes_supported(),
                 'hasEncoder': bool(tools['ffmpeg'] and tools['ffprobe']), 'hasBrowser': bool(tools['browser']),
                 'installed': bool(self.b.localCapabilities.paths('hyperframes'))}
 
@@ -1289,7 +1289,7 @@ class CoworkStudy(QObject):
                 self._notify('HyperFrames 视频早报目前支持 Windows x64', 'HyperFrames video briefings require Windows x64')
                 return False
             voice_key = options.get('briefingVideoVoice')
-            voice = next((row for row in narrators(self.b.store.data) if row['key'] == voice_key), None)
+            voice = next((row for row in narrators(self.b.store.data, backend=self.b) if row['key'] == voice_key), None)
             if not voice:
                 self._notify('请选择已部署的 Umeko TTS 播音员', 'Choose an installed Umeko TTS narrator')
                 return False
@@ -1705,7 +1705,7 @@ class CoworkStudy(QObject):
         if action == 'create':
             if not hyperframes_supported():
                 raise ValueError('HyperFrames video briefings require Windows x64')
-            voices = narrators(self.b.store.data)
+            voices = narrators(self.b.store.data, backend=self.b)
             choice = command.get('voice')
             voice = next((v for v in voices if choice is None or choice in (v['key'], v['id'])), None)
             if not voice:
@@ -1727,7 +1727,7 @@ class CoworkStudy(QObject):
             raise ValueError('HyperFrames video briefings require Windows x64')
         if action == 'resume':
             action = 'prepare' if (task.result.get('operation') == 'preparing' or not task.script.exists()) else 'render'
-        voice = next((v for v in narrators(self.b.store.data) if v['key'] == task.voice), None)
+        voice = next((v for v in narrators(self.b.store.data, backend=self.b) if v['key'] == task.voice), None)
         if not voice:
             raise ValueError('The selected local narrator is no longer available')
         task.result = {'status': 'preparing' if action == 'prepare' else 'rendering'}
@@ -1768,7 +1768,7 @@ class CoworkStudy(QObject):
             parameters['language'] = QWEN_LANGUAGES[task.language]
 
         def synthesize(text, *, seed=None):
-            if not any(row['key'] == voice['key'] for row in narrators(self.b.store.data)):
+            if not any(row['key'] == voice['key'] for row in narrators(self.b.store.data, backend=self.b)):
                 raise ValueError(self._text('所选播音员已不可用', 'The selected narrator is no longer available'))
             if voice.get('capability') == 'speech-irodori-service':
                 provider = self.b.gateway.provider(voice['providerId'])

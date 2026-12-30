@@ -3883,7 +3883,7 @@ var strings = {
   "空闲自动卸载秒数": "Idle auto-unload seconds",
   "无法访问 Irodori 模型目录：%1": "Cannot access the Irodori model directory: %1",
   "找不到有效的 iro 可执行文件：%1": "No valid iro executable found at %1",
-  "请检查 Irodori 目录 %1，文件缺失、为空或不可用 / Missing: %2": "Check the Irodori directory %1. Missing, empty or invalid files: %2",
+  "请检查 Irodori 目录 %1，以下文件缺失、为空或不可用：%2": "Check the Irodori directory %1. Missing, empty or invalid files: %2",
   "请移除目录内的链接：%1": "Remove the unsafe link in the directory: %1",
   "路径超出模型目录：%1": "Path outside the model directory: %1",
   "无法访问路径：%1": "Cannot access path: %1",
