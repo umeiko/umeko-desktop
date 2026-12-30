@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import {constants} from 'node:fs';
+import {constants, realpathSync} from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {createHash, randomUUID} from 'node:crypto';
@@ -11,7 +11,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {selectAsset, download, install, prepare, platformKey, safeName, windowsProcessGuard, renameRetry, verifyMacAppSignature, posixCleanupTargets} from '../runtime/update-engine.mjs';
+import {selectAsset, download, install, prepare, platformKey, safeName, windowsProcessGuard, renameRetry, verifyMacAppSignature, posixCleanupTargets, stopPosix, psProcesses} from '../runtime/update-engine.mjs';
 import {acquireUpdateLock, cleanupStartup} from '../runtime/update-cleanup.mjs';
 
 const sha = b => createHash('sha256').update(b).digest('hex');
@@ -479,6 +479,83 @@ test('POSIX cleanup limits matches to executable paths and protects the installe
   assert.deepEqual(posixCleanupTargets(job,rows).map(row=>row.pid),[45,47,49]);
   assert.deepEqual(posixCleanupTargets(job,[]),[]);
   for(const installDir of ['','/','relative']) assert.deepEqual(posixCleanupTargets({...job,installDir},rows),[]);
+});
+
+test('POSIX cleanup follows workers across installations but cuts off browsers and openers',()=>{
+  const job={installDir:'/apps/Umeko',parentPid:101,installerPid:102};
+  const rows=[
+    [101,1,'/apps/Umeko/Umeko'],[102,101,'/cache/Umeko'],[103,102,'/apps/Umeko/node'],
+    [104,101,'/usr/bin/python3'],[105,104,'/usr/bin/node'],[106,101,'/usr/bin/chrome'],
+    [107,106,'/apps/Umeko/node'],[108,106,'/usr/bin/python'],[109,101,'/usr/bin/xdg-open'],
+    [110,109,'/usr/bin/node'],[111,1,'/other/Umeko'],[112,111,'/bin/sh'],
+    [113,1,'/other/umeko-command-host'],[114,113,'/usr/bin/python3.12'],
+    [115,104,'/usr/bin/editor'],[116,115,'/apps/Umeko/tool'],
+  ].map(([pid,ppid,image])=>({pid,ppid,image,start:'100'}));
+  assert.deepEqual(posixCleanupTargets(job,rows,rows[0]).map(row=>row.pid),[101,104,105,111,112,113,114]);
+});
+
+test('POSIX cleanup resolves directory aliases for installs, plugins, images and exclusions',async t=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'cleanup-alias-'));
+  t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const real=path.join(base,'real'), alias=path.join(base,'alias');
+  await fs.mkdir(real);
+  await fs.symlink(real,alias,process.platform==='win32'?'junction':'dir');
+  const files=['app/node','app/cache/node','app/runtime/node','profile/desktop-plugins/tool'];
+  for (const file of files) {
+    await fs.mkdir(path.dirname(path.join(real,file)),{recursive:true});
+    await fs.writeFile(path.join(real,file),'');
+  }
+  // Present the current drive as a POSIX volume while resolving actual junctions.
+  const posix=file=>file.slice(path.parse(file).root.length-1).split(path.sep).join('/');
+  if (process.platform==='win32') {
+    const native=realpathSync.native;
+    t.mock.method(realpathSync,'native',file=>posix(native(file)));
+  }
+  const job={installDir:posix(alias)+'/app',cache:posix(alias)+'/app/cache',
+    runtimeDir:posix(alias)+'/app/runtime',profileDir:posix(alias)+'/profile'};
+  const rows=files.map((file,i)=>({pid:101+i,ppid:1,image:posix(real)+'/'+file}));
+  rows.push({pid:105,ppid:1,image:posix(alias)+'/app/node'});
+  assert.deepEqual(posixCleanupTargets(job,rows).map(row=>row.pid),[101,104,105]);
+});
+
+test('POSIX cleanup skips reused PIDs before the first signal and records permission failures',async()=>{
+  const job={installDir:'/apps/Umeko'};
+  const row={pid:321,ppid:1,start:'100',image:'/apps/Umeko/node'};
+  const signals=[];
+  for (const change of [{start:'101'},{image:'/usr/bin/editor'}]) {
+    const outcome=await stopPosix(job,null,{discover:()=>[row],identity:()=>({...row,...change}),
+      signal:(...args)=>signals.push(args)});
+    assert.deepEqual(signals,[]);
+    assert.deepEqual(outcome.stopped,[]);
+  }
+  const outcome=await stopPosix(job,null,{discover:()=>[row],identity:()=>row,
+    signal:(...args)=>{signals.push(args);throw Object.assign(Error('denied'),{code:'EPERM'});}});
+  assert.deepEqual(signals,[[321,'SIGTERM']]);
+  assert.deepEqual(outcome,{discoveryFailed:false,discoveryError:null,stopped:[],denied:[321],failed:[],remaining:[321]});
+});
+
+test('POSIX escalation skips a PID reused after SIGTERM',async()=>{
+  const row={pid:321,ppid:1,start:'100',image:'/apps/Umeko/node'};
+  const signals=[];
+  const outcome=await stopPosix({installDir:'/apps/Umeko'},null,{
+    discover:()=>[row],identity:()=>signals.length ? {...row,start:'101'} : row,
+    signal:(...args)=>signals.push(args),isAlive:()=>true,
+  });
+  assert.deepEqual(signals,[[321,'SIGTERM']]);
+  assert.deepEqual(outcome.remaining,[]);
+});
+
+test('POSIX discovery reports ps errors, signals and timeouts even with partial output',async()=>{
+  for (const [result,reason] of [[{status:2},'ps exited with 2'],[{signal:'SIGKILL'},'ps exited with SIGKILL'],
+      [{error:Object.assign(Error('timeout'),{code:'ETIMEDOUT'})},'ETIMEDOUT']]) {
+    const outcome=await stopPosix({installDir:'/apps/Umeko'},null,{
+      discover:()=>psProcesses(undefined,()=>({...result,stdout:'321 1 Mon Jan 1 00:00:00 2024 /apps/Umeko/node'})),
+      signal:()=>assert.fail('must discard partial discovery'),
+    });
+    assert.equal(outcome.discoveryFailed,true);
+    assert.equal(outcome.discoveryError,reason);
+    assert.deepEqual(outcome.stopped,[]);
+  }
 });
 
 test('Windows installer holds the live parent handle until termination before replacing files', {skip:process.platform!=='win32'}, async t=>{
