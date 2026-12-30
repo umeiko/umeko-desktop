@@ -511,6 +511,43 @@ test('bundled interpreters require a direct entry, registration or verified Umek
   assert.deepEqual(outcome.stopped,[402,403,404,405,406]);
 });
 
+test('macOS orphan cleanup uses only the script operand of flattened ps args',async t=>{
+  const start='Mon Jan  1 00:00:00 2024';
+  const external='/Users/me/my-tool.js';
+  const stat=nativeFs.statSync;
+  const files=new Set([external]);
+  // Model the macOS file namespace even when the test host has no /Applications.
+  t.mock.method(nativeFs,'statSync',(file,options)=>
+    files.has(file) ? stat(fileURLToPath(import.meta.url)) : stat(file,options));
+  for(const app of ['Umeko.app','My Umeko.app']) {
+    const installDir='/Applications/'+app;
+    const runtime=installDir+'/Contents/Resources/runtime';
+    const script=runtime+'/session-files.mjs';
+    const worker=installDir+'/Contents/Resources/app/worker.py';
+    files.add(script);
+    files.add(worker);
+    const args=[
+      ['/usr/bin/node','node '+script+' --list-sessions '+(app.includes(' ')?'/tmp/work dir':'/some/dir')],
+      ['/usr/bin/node','node '+external+' --input '+script],
+      [runtime+'/node',runtime+'/node '+external+' --flag '+script],
+      [runtime+'/node',runtime+'/node --experimental-modules "'+script+'" --list-sessions /tmp'],
+      ['/usr/bin/python3','python3 -u '+worker+' --port 1234'],
+      ['/usr/bin/node','node -e '+script],
+    ];
+    const run=(_,columns)=>({status:0,stdout:args.map(([image,command],i)=>
+      (431+i)+(columns.at(-1).endsWith('comm=')?' 1 '+start+' '+image:' '+start+' '+command)
+    ).join('\n')});
+    const rows=psProcesses(undefined,run,{},'darwin');
+    const signals=[];
+    const outcome=await stopPosix({installDir},null,{
+      discover:()=>rows,identity:pid=>rows.find(row=>row.pid===pid),
+      signal:(...args)=>signals.push(args),isAlive:()=>false});
+    assert.deepEqual(signals,[431,434,435].map(pid=>[pid,'SIGTERM']));
+    assert.deepEqual(outcome.stopped,[431,434,435]);
+    assert.deepEqual(rows.map(row=>row.script),[script,external,external,script,worker,undefined]);
+  }
+});
+
 test('macOS args ps failures retain comm records and emit redacted partial diagnostics',async t=>{
   const log=t.mock.method(console,'error',()=>{});
   for(const [failure,reason] of [

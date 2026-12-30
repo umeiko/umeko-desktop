@@ -1154,6 +1154,42 @@ function linuxProcess(pid, inaccessible) {
   return row;
 }
 
+function macScriptOperand(image, command) {
+  const name = path.posix.basename(image);
+  if (!scriptHost.test(name)) return;
+  // comm gives us the executable boundary even when the bundle name contains spaces.
+  const first = command.match(/^\S+/)?.[0];
+  const executable = [image, '"'+image+'"', "'"+image+"'", name, '"'+name+'"', "'"+name+"'"]
+    .find(value => command.startsWith(value) && /\s/.test(command[value.length] || ''))
+    || (first && path.posix.basename(first) === name && first);
+  if (!executable) return;
+  let rest = command.slice(executable.length).trimStart();
+  // Skip only standalone switches. Eval, module and option values are not scripts.
+  while (rest.startsWith('-')) {
+    const flag = rest.match(/^\S+/)[0];
+    rest = rest.slice(flag.length).trimStart();
+    if (flag === '--') break;
+    if (/^node(?:js)?$/.test(name) &&
+        /^--(?:experimental-(?:modules|vm-modules|strip-types|transform-types|require-module|wasm-modules)|no-warnings|enable-source-maps|trace-warnings)$/.test(flag)) continue;
+    if (/^pythonw?[\d.]*$/.test(name) && /^-[uBIOEsS]+$/.test(flag)) continue;
+    return;
+  }
+  const quoted = rest.match(/^(["'])(\/.*?)\1(?:\s|$)/);
+  if (quoted) rest = quoted[2];
+  if (!rest.startsWith('/')) return;
+  // ps flattens argv. Grow only the first operand and stop even for an external file.
+  for (const boundary of rest.matchAll(/\s+|$/g)) {
+    if (quoted && boundary.index !== rest.length) continue;
+    const candidate = rest.slice(0,boundary.index);
+    try {
+      if (fs.statSync(candidate,{throwIfNoEntry:false})?.isFile()) return candidate;
+    } catch {
+      // An unreadable operand cannot establish ownership. Keep scanning other PIDs.
+      return;
+    }
+  }
+}
+
 export function psProcesses(pid, run = spawnSync, diagnostics = {}, platform = process.platform) {
   const args = pid ? ['-ww','-p',String(pid)] : ['-axww'];
   const result = run('/bin/ps', [...args,'-o','pid=,ppid=,lstart=,comm='],
@@ -1186,12 +1222,11 @@ export function psProcesses(pid, run = spawnSync, diagnostics = {}, platform = p
     } else {
       const byPid = new Map(rows.map(row => [row.pid,row]));
       for (const line of commands.stdout.split('\n')) {
-        const match = line.match(/^\s*(\d+)\s+(.{24})\s+(\S+)\s+(\/.+)$/);
+        const match = line.match(/^\s*(\d+)\s+(.{24})\s+(.+)$/);
         const row = match && byPid.get(Number(match[1]));
-        if (row && row.start === match[2] && scriptHost.test(path.posix.basename(row.image))
-            && path.posix.basename(match[3]) === path.posix.basename(row.image)) {
-          // ps flattens argv. Only accept an unambiguous, existing script path.
-          if (fs.existsSync(match[4])) row.script = match[4];
+        if (row && row.start === match[2]) {
+          const script = macScriptOperand(row.image,match[3]);
+          if (script) row.script = script;
         }
       }
     }
