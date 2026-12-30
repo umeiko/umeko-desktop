@@ -245,6 +245,58 @@ sys.stdin.read()
                     worker.requestInterruption()
                     worker.wait()
 
+    def test_posix_preflight_with_windows_target(self):
+        import signal
+        from types import SimpleNamespace
+        from app.windows_job import DedicatedJob
+
+        class Probe(QProcess):
+            if not hasattr(QProcess, 'setUnixProcessParameters'):
+                UnixProcessFlag = SimpleNamespace(CreateNewSession=object())
+
+                def setUnixProcessParameters(self, flags):
+                    self.flags = flags
+
+            def start(self, program, args):
+                self.args = args
+                super().start(sys.executable, ['-c', 'import time; time.sleep(10)' if cancel else 'pass'])
+
+        posix = SimpleNamespace(**vars(os))
+        posix.name = 'posix'
+        posix.killpg = Mock()
+        with (patch.object(sys, 'platform', 'win32'), patch('app.windows_job.os', posix),
+              patch('app.update.os', posix), patch('app.update.QProcess', Probe),
+              patch.object(signal, 'SIGKILL', 9, create=True), tempfile.TemporaryDirectory() as temp):
+            job = DedicatedJob()
+            self.assertIsNone(job._handle)
+            self.assertFalse(job.assign_pid(1))
+            self.assertFalse(job.active())
+            job.terminate()
+            job.close()
+            root = Path(temp)
+            host, updater, _ = self.setup_updater(root)
+            (root / 'installer-runtime').mkdir()
+            with patch.object(updater, '_finish_staging') as finish:
+                for cancel in (False, True):
+                    posix.killpg.side_effect = PermissionError if cancel else ProcessLookupError
+                    updater._preflight_installer()
+                    probe = updater._probe
+                    self.assertNotIn('--wait-for-job', probe.args)
+                    if hasattr(probe, 'flags'):
+                        self.assertIs(probe.flags, Probe.UnixProcessFlag.CreateNewSession)
+                    self.assertTrue(probe.waitForStarted())
+                    pid = probe.processId()
+                    if cancel:
+                        updater._cancel_probe()
+                        posix.killpg.assert_any_call(pid, signal.SIGKILL)
+                    self.wait(lambda: finish.called)
+                    posix.killpg.assert_called_with(pid, 0)
+                    finish.assert_called_once_with(not cancel, checked=True, tree_exited=not cancel)
+                    finish.reset_mock()
+                with patch.object(Probe, 'setUnixProcessParameters', None):
+                    updater._preflight_installer()
+                    finish.assert_called_once_with(False, checked=True)
+
     @unittest.skipUnless(os.name == 'nt', 'Windows preflight job')
     def test_preflight_job_errors_leave_unconfirmed_stage_intact(self):
         from app.windows_job import DedicatedJob

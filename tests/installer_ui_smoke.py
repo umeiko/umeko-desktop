@@ -249,7 +249,10 @@ def check_startup(mode):
         target = base / 'installed'
         target.mkdir()
         job = base / 'job.json'
-        job.write_text(json.dumps(dict(parentPid=os.getpid(), installDir=str(target))))
+        data = dict(parentPid=os.getpid(), installDir=str(target))
+        if mode == 'migration':
+            data.update(operation='data-migration', anchor=str(base.resolve()))
+        job.write_text(json.dumps(data))
         if mode == 'locked':
             (base / '.installed.update-lock').mkdir()
         program = '''
@@ -260,6 +263,12 @@ from app.update import UpdateInstaller
 class Engine(QQmlApplicationEngine):
     def load(self, url):
         installer = self.rootContext().contextProperty("installer")
+        if mode == "migration":
+            super().load(url)
+            window = self.rootObjects()[0]
+            assert window.isVisible() and not window.close()
+            window.visibleChanged.connect(lambda visible: closed.append(window.property("state")) if not visible else None)
+            return
         assert installer.process.state() != QProcess.NotRunning
         if mode == "early":
             assert installer.process.waitForReadyRead(5000)
@@ -272,6 +281,7 @@ class Engine(QQmlApplicationEngine):
 import PySide6.QtQml
 PySide6.QtQml.QQmlApplicationEngine = Engine
 mode = sys.argv.pop()
+closed = []
 if mode == "crash":
     begin = UpdateInstaller.begin
     def crash(self):
@@ -280,15 +290,21 @@ if mode == "crash":
         (self.root / 'runtime/update-engine.mjs').write_text('process.exit(1)')
         begin(self)
     UpdateInstaller.begin = crash
-runpy.run_path("main.py", run_name="__main__")
+try:
+    runpy.run_path("main.py", run_name="__main__")
+except SystemExit:
+    if mode == "migration":
+        assert closed == ["cancelled"], closed
+    raise
 '''
         ready = Path(str(job)+'.ready')
         failed = Path(str(job)+'.failed')
         started = time.monotonic()
         with subprocess.Popen([sys.executable, '-c', program, '--install-update', str(job), mode],
-                              cwd=ROOT, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as child:
+                              cwd=ROOT, env=dict(os.environ, UMEKO_DATA_DIR=str(base)),
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as child:
             try:
-                if mode in ('early', 'normal'):
+                if mode in ('early', 'normal', 'migration'):
                     while not ready.exists() and child.poll() is None and time.monotonic()-started < 5:
                         QTest.qWait(5)
                     assert ready.is_file() and not failed.exists()
@@ -298,7 +314,12 @@ runpy.run_path("main.py", run_name="__main__")
                     updater.timer = QTimer(updater)
                     updater._installer = child
                     lock = base / '.installed.update-lock'
-                    assert lock.is_dir()
+                    if mode == 'migration':
+                        from app.data_location import migration_lock_path
+                        lock = migration_lock_path(base.resolve())
+                        assert lock.is_file()
+                    else:
+                        assert lock.is_dir()
                     cancelled = time.monotonic()
                     updater._abort_handoff('cancel')
                     assert updater._installer is None
@@ -318,7 +339,7 @@ runpy.run_path("main.py", run_name="__main__")
                 if child.poll() is None:
                     child.kill()
 
-for mode in ('normal', 'early', 'locked', 'crash'):
+for mode in ('migration', 'normal', 'early', 'locked', 'crash'):
     check_startup(mode)
 
 run_case(False)

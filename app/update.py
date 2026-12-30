@@ -400,7 +400,13 @@ class AppUpdater(QObject):
         if os.name == 'nt':
             args.append('--wait-for-job')
         else:
-            probe.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
+            try:
+                probe.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
+            except (AttributeError, TypeError):
+                # Without a private group we cannot safely stop probe descendants.
+                probe.deleteLater()
+                self._finish_staging(False, checked=True)
+                return
         self._probe = probe
         probe.setWorkingDirectory(str(exe.parent))
         probe.setProcessEnvironment(update_environment())

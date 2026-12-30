@@ -63,7 +63,8 @@ ApplicationWindow {
         }
     }
     onClosing: function(close) {
-        close.accepted = settled && installer.prepareClose()
+        close.accepted = state === "cancelled"
+                         || (settled && installer.prepareClose())
         if (blocked) installer.finish()
     }
     component InstallerButton: Button {
