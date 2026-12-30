@@ -2225,8 +2225,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def hideForUpdate(self):
         for window in QGuiApplication.topLevelWindows():
-            if window.objectName() == "mainWindow" or window.objectName().startswith("desktopPet"):
-                window.hide()
+            try:
+                name = window.objectName()
+                if (name == "mainWindow" or name.startswith("desktopPet")) and window.isVisible():
+                    window.hide()
+            except RuntimeError:
+                # A companion window can disappear during shutdown.
+                continue
 
     @Slot()
     def activateChatWindow(self):

@@ -96,7 +96,7 @@ runpy.run_path('main.py', run_name='__main__')
                 commit = Path(str(updater.job_file) + '.commit')
                 if failure == 'commit':
                     commit.mkdir()
-                with patch('app.update._installer_alive', side_effect=[True, True, False]):
+                with patch('app.update._installer_alive', side_effect=[True, False]):
                     updater.wait_ready()
                 host.persist_shutdown_recovery.assert_called_once_with('update_restart')
                 self.assertTrue(Path(str(updater.job_file) + '.cancel').exists())
@@ -112,6 +112,8 @@ runpy.run_path('main.py', run_name='__main__')
             (root / 'runtime').mkdir()
             (root / 'runtime/update-engine.mjs').write_text('process.exit(1)')
             for missing in (True, False):
+                failed = Path(str(job) + ".failed")
+                failed.unlink(missing_ok=True)
                 installer = UpdateInstaller(root, job)
                 if missing:
                     installer.windowRendered()
@@ -121,6 +123,37 @@ runpy.run_path('main.py', run_name='__main__')
                 self.wait(lambda: installer.status['state'] == 'error')
                 installer.windowRendered()
                 self.assertFalse(Path(str(job) + '.ready').exists())
+                self.assertTrue(json.loads(failed.read_text())['message'])
+
+    def test_failure_marker_wins_even_when_installer_is_still_alive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            host, updater, _ = self.setup_updater(Path(temp))
+            host.hideForUpdate = Mock()
+            host.toast = Mock()
+            updater._installer = Mock()
+            updater._installer.poll.return_value = None
+            updater.timer = Mock()
+            updater.deadline = time.monotonic() + 30
+            message = '另一个更新正在使用安装目录。'
+            Path(str(updater.job_file)+'.failed').write_text(json.dumps(dict(message=message)))
+            with patch('app.update.detach_subprocess'), patch('app.update.QGuiApplication.instance') as app:
+                updater.wait_ready()
+                app.return_value.quit.assert_not_called()
+            host.toast.emit.assert_called_once_with(message)
+            host.hideForUpdate.assert_not_called()
+            self.assertFalse(Path(str(updater.job_file)+'.commit').exists())
+
+    def test_disappearing_pet_does_not_interrupt_window_hiding(self):
+        from app.controller import Controller
+        pet, main, gone = Mock(), Mock(), Mock()
+        gone.objectName.side_effect = RuntimeError()
+        pet.objectName.return_value = 'desktopPet'
+        pet.hide.side_effect = RuntimeError()
+        main.objectName.return_value = 'mainWindow'
+        with patch('app.controller.QGuiApplication.topLevelWindows', return_value=[gone, pet, main]):
+            Controller.hideForUpdate(Mock())
+        main.hide.assert_called_once()
+
 
     def test_child_exiting_after_ready_never_commits_shutdown(self):
         with tempfile.TemporaryDirectory() as temp:

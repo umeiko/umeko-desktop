@@ -6,6 +6,7 @@ import platform
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from unittest.mock import patch
 from pathlib import Path
@@ -38,9 +39,10 @@ def run_case(bad_hash, blocked=False, exit_action='launch', delete_archive=True,
                               '_internal/runtime/update-engine.mjs':b'// worker',
                               '_internal/runtime/node/' + ('node.exe' if os.name == 'nt' else 'bin/node'):b'node'}.items():
                 z.writestr('Umeko/' + name, body)
-        # A reaped PID makes the wait deterministic, without signalling any process.
+        # Keep the parent alive until the UI has acknowledged the handoff.
         flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-        child = subprocess.Popen([sys.executable, '-c', 'pass'], creationflags=flags); child.wait()
+        child = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'],
+                                 stdin=subprocess.PIPE, creationflags=flags)
         job = dict(installDir=str(target),executable=str(executable),archive=str(archive),
                    sha256='0'*64 if bad_hash else hashlib.sha256(archive.read_bytes()).hexdigest(),
                    version='v0.3.0',payloadRelative='Umeko',resourceRelative='_internal',parentPid=child.pid,
@@ -48,8 +50,7 @@ def run_case(bad_hash, blocked=False, exit_action='launch', delete_archive=True,
         job_file = base / 'job.json'; job_file.write_text(json.dumps(job))
         ready = Path(str(job_file)+'.ready')
         commit = Path(str(job_file)+'.commit')
-        if auto_launch:
-            commit.write_text('{}')
+        lock = base / '.installed.update-lock'
         environment = update_environment()
         held = base / 'held'
         if blocked:
@@ -119,11 +120,19 @@ def run_case(bad_hash, blocked=False, exit_action='launch', delete_archive=True,
             QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier,
                              item.mapToScene(item.boundingRect().center()).toPoint())
 
+        assert not ready.exists() and installer._window_rendered
+        installer.begin()
+        assert installer.status['state'] == 'preparing' and not ready.exists()
+        wait_for('waiting', 'error')
+        assert installer.status['state'] == 'waiting' and ready.exists(), installer.status
+        assert installer.process.state() == QProcess.Running and lock.is_dir()
+        commit.write_text('{}')
+        child.stdin.close()
+        child.wait(timeout=5)
         if auto_launch and not bad_hash:
             with patch('app.update.QProcess') as process, patch('app.update.QGuiApplication.instance') as application:
                 process.NormalExit = QProcess.NormalExit
                 process.return_value.startDetached.return_value = not launch_fails_first
-                installer.begin()
                 wait_for('complete', 'error')
                 assert installer.status['state'] == 'complete', installer.status
                 assert delete_package.property('checked') is True
@@ -144,20 +153,15 @@ def run_case(bad_hash, blocked=False, exit_action='launch', delete_archive=True,
                 else:
                     application.return_value.quit.assert_called_once()
                 assert archive.exists() == (not delete_archive)
+            assert lock.is_dir()
+            installer.cleanupOnQuit()
+            assert not lock.exists()
             assert not warnings, warnings
             assert window.close()
             import shiboken6
             shiboken6.delete(engine)
             return
 
-        installer.begin()
-        for _ in range(100):
-            if ready.exists():
-                break
-            QTest.qWait(5)
-        assert ready.exists() and installer.status['state'] == 'preparing', installer.status
-        assert installer.process.state() == QProcess.Running
-        commit.write_text('{}')
         if blocked:
             wait_for('blocked', 'error')
             assert installer.status['state'] == 'blocked', installer.status
@@ -231,10 +235,74 @@ def run_case(bad_hash, blocked=False, exit_action='launch', delete_archive=True,
                     process.return_value.startDetached.assert_called_once()
                     application.return_value.quit.assert_called_once()
             assert archive.exists() == (not delete_archive)
+        if exit_action != 'quit':
+            installer.cleanupOnQuit()
+        assert not lock.exists()
         assert not warnings, warnings
         assert window.close()
         import shiboken6
         shiboken6.delete(engine)
+
+def check_startup(mode):
+    with tempfile.TemporaryDirectory() as temp:
+        base = Path(temp)
+        target = base / 'installed'
+        target.mkdir()
+        job = base / 'job.json'
+        job.write_text(json.dumps(dict(parentPid=os.getpid(), installDir=str(target))))
+        if mode == 'locked':
+            (base / '.installed.update-lock').mkdir()
+        program = '''
+import runpy, sys
+from PySide6.QtCore import QProcess
+from PySide6.QtQml import QQmlApplicationEngine
+from app.update import UpdateInstaller
+class Engine(QQmlApplicationEngine):
+    def load(self, url):
+        installer = self.rootContext().contextProperty("installer")
+        assert installer.process.state() != QProcess.NotRunning
+        if mode == "early":
+            assert installer.process.waitForReadyRead(5000)
+            assert installer.status["state"] == "waiting"
+            assert not installer._ready_sent
+        super().load(url)
+import PySide6.QtQml
+PySide6.QtQml.QQmlApplicationEngine = Engine
+mode = sys.argv.pop()
+if mode == "crash":
+    begin = UpdateInstaller.begin
+    def crash(self):
+        self.root = self.job_file.parent
+        (self.root / 'runtime').mkdir()
+        (self.root / 'runtime/update-engine.mjs').write_text('process.exit(1)')
+        begin(self)
+    UpdateInstaller.begin = crash
+runpy.run_path("main.py", run_name="__main__")
+'''
+        ready = Path(str(job)+'.ready')
+        failed = Path(str(job)+'.failed')
+        started = time.monotonic()
+        with subprocess.Popen([sys.executable, '-c', program, '--install-update', str(job), mode],
+                              cwd=ROOT, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as child:
+            try:
+                if mode in ('early', 'normal'):
+                    while not ready.exists() and child.poll() is None and time.monotonic()-started < 5:
+                        QTest.qWait(5)
+                    assert ready.is_file() and not failed.exists()
+                    print(mode, 'launch to ready (ms)', round((time.monotonic()-started)*1000))
+                    Path(str(job)+'.cancel').write_text('{}')
+                assert child.wait(timeout=6) == 0
+                if mode in ('locked', 'crash'):
+                    message = json.loads(failed.read_text())['message']
+                    assert message and not ready.exists()
+                    if mode == 'locked':
+                        assert '正在使用安装目录' in message, message
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+for mode in ('normal', 'early', 'locked', 'crash'):
+    check_startup(mode)
 
 run_case(False)
 run_case(False, auto_launch=True)

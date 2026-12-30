@@ -976,7 +976,13 @@ export async function windowsProcessGuard(job, jobFile) {
   } catch (error) {await close(); throw error;}
   return {
     async wait(timeout) {
-      const result = await request('wait', timeout);
+      const deadline = Date.now() + timeout;
+      let result;
+      do {
+        result = await request('wait', Math.min(250, Math.max(0, deadline-Date.now())));
+        if (result.state !== 'timeout') break;
+        if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
+      } while (Date.now() < deadline);
       if (!['exited','timeout'].includes(result.state)) throw Error('Invalid Windows process wait result');
       return result.state === 'exited';
     },
@@ -1100,11 +1106,22 @@ export function verifyMacAppSignature(payload, language, run = spawnSync) {
 }
 
 export async function install(job, jobFile, options = {}) {
-  const guard = options.guard || (process.platform === 'win32' ? await windowsProcessGuard(job,jobFile) : undefined);
-  try {await installWithGuard(job,jobFile,guard,options.onBlocked,options.lockWait ?? 25000);}
-  finally {await guard?.close();}
+  const installDir = await fsp.realpath(job.installDir);
+  const {held} = await acquireUpdateLock(updateLockPath(installDir),'install',{wait:options.lockWait ?? 0});
+  if (!held) throw Error(updateLockBusyMessage(job.language));
+  let guard;
+  try {
+    guard = options.guard || (process.platform === 'win32' ? await windowsProcessGuard(job,jobFile) : undefined);
+    await installWithGuard(job,jobFile,installDir,guard,options.onBlocked);
+    // The interactive UI owns relaunch. Keep the destination reserved until
+    // it starts the new app or closes without launching it.
+    await options.onComplete?.();
+  } finally {
+    try {await guard?.close();}
+    finally {await held.release();}
+  }
 }
-async function installWithGuard(job, jobFile, guard, onBlocked, lockWait) {
+async function installWithGuard(job, jobFile, installDir, guard, onBlocked) {
   // Commit is atomically published before parent shutdown. Never clear an
   // early commit on startup, and check cancellation again after the wait.
   status('waiting','正在等待主程序与所有 agent 退出…');
@@ -1122,12 +1139,6 @@ async function installWithGuard(job, jobFile, guard, onBlocked, lockWait) {
   }
   if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
   if (!await exists(jobFile+'.commit')) throw Error('主程序未确认安装交接，未修改现有版本。');
-  const installDir = await fsp.realpath(job.installDir);
-  // One installer per destination. A startup cleanup killed with the old
-  // version can still be releasing it, and a dead holder's lock is reclaimed.
-  const {held} = await acquireUpdateLock(updateLockPath(installDir),'install',{wait:lockWait,
-    onWait:()=>status('waiting',job.language === 'en' ? 'Waiting for the previous version to finish cleaning up…' : '正在等待旧版本完成清理…')});
-  if (!held) throw Error(updateLockBusyMessage(job.language));
   let stage, backup, outcome, moved = false, activated = false;
   const renameOptions = {guard,language:job.language};
   try {
@@ -1169,7 +1180,7 @@ async function installWithGuard(job, jobFile, guard, onBlocked, lockWait) {
       try {await renameRetry(backup,installDir,renameOptions);} catch (restore) {throw Error(`${error.message}；自动恢复失败，旧版本保存在 ${backup}：${restore.message}`);}
     }
     throw error;
-  } finally {if (stage) await fsp.rm(stage,{recursive:true,force:true}).catch(()=>{}); await held.release().catch(()=>{});}
+  } finally {if (stage) await fsp.rm(stage,{recursive:true,force:true}).catch(()=>{});}
   status('complete',job.language === 'en' ? 'Installation complete.' : '安装完成。',1,outcome);
 }
 
@@ -1216,7 +1227,15 @@ if (import.meta.main) {
       finally {process.stdin.removeListener('data',input);process.stdin.pause();}
     }
     else if (mode === 'prepare') await prepare(job,jobFile);
-    else if (mode === 'install') await install(job,jobFile,{onBlocked:flag==='--interactive' ? waitForInstallRetry : undefined});
+    else if (mode === 'install') await install(job,jobFile,{
+      onBlocked:flag==='--interactive' ? waitForInstallRetry : undefined,
+      onComplete:flag==='--interactive' && process.argv.includes('--hold-for-launch') ? async () => {
+        if (!process.stdin.readableEnded) {
+          process.stdin.resume();
+          await once(process.stdin,'end');
+        }
+      } : undefined,
+    });
     else if (mode === 'cleanup') await cleanup(job,jobFile);
     else if (mode === 'cleanup-startup') {
       try {os.setPriority(os.constants.priority.PRIORITY_LOW);} catch {}

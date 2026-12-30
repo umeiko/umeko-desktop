@@ -202,6 +202,7 @@ def fetch_latest_release():
 
 
 class AppAbout(QObject):
+    confirmationRequired = Signal()
     changed = Signal()
     downloadProgress = Signal(object)
     nativeDiagnosticsChanged = Signal()
@@ -225,6 +226,7 @@ class AppAbout(QObject):
         self._download_cancel = threading.Event()
         self.updater = AppUpdater(controller)
         self.updater.changed.connect(self._install_changed)
+        self.updater.stagingCancelled.connect(self._staging_cancelled)
         self.updater.stagingFinished.connect(self._staging_finished)
         self._automatic = QTimer(self)
         self._automatic.setInterval(6*60*60*1000)
@@ -483,7 +485,7 @@ class AppAbout(QObject):
             return False
         if self._has_active_tasks():
             return False
-        self.installUpdate()
+        self.installUpdate(confirmed=False)
         return True
 
     def _release_key(self, release=None):
@@ -599,6 +601,11 @@ class AppAbout(QObject):
         self.updater.invalidate_staging()
         self._download = {}
 
+    def _staging_cancelled(self):
+        if self._download.get('state') == 'preparing':
+            self._download.update(state='ready', message='新版本已下载，重启即可更新。')
+            self.changed.emit()
+
     def _staging_finished(self, success):
         if self._download.get('state') != 'preparing':
             return
@@ -615,9 +622,10 @@ class AppAbout(QObject):
         self._installation.update(value); self.changed.emit()
 
     @Slot()
-    def installUpdate(self):
+    @Slot(bool)
+    def installUpdate(self, confirmed=True):
         if not self._busy and self._download.get('state') == 'ready':
-            self.updater.install(self._release, self._download)
+            self.updater.install(self._release, self._download, confirmed=confirmed)
 
     @Slot()
     def cancelUpdate(self):

@@ -34,6 +34,10 @@ def run_installer(job_file, *, preflight=False):
     initialize_app_style(app)
     app.setWindowIcon(QIcon(str(root / "app/icons/app.ico")))
     installer = UpdateInstaller(root, job_file)
+    if not preflight and not installer.migration:
+        installer.begin()
+        if installer.closing:
+            return 1
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty("installer", installer)
     url = QUrl.fromLocalFile(str(root / "app/qml/Installer.qml"))
@@ -60,7 +64,8 @@ def run_installer(job_file, *, preflight=False):
     window = engine.rootObjects()[0]
     window.frameSwapped.connect(installer.windowRendered, Qt.QueuedConnection)
     app.aboutToQuit.connect(installer.cleanupOnQuit)
-    QTimer.singleShot(0, installer.begin)
+    if installer.migration:
+        QTimer.singleShot(0, installer.begin)
     return app.exec()
 
 

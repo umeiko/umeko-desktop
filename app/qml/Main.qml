@@ -1012,6 +1012,12 @@ ApplicationWindow {
     WindowResizeHandles { anchors.fill: parent; z: 100; targetWindow: window }
 
     AppInstallDialog { id: installConfirmation; about: backend.appAbout }
+    Connections {
+        target: backend.appAbout
+        function onConfirmationRequired() {
+            if (window.page !== "settings" || window.settingsTab !== 6) installConfirmation.open()
+        }
+    }
 
     Item {
         id: header

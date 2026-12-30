@@ -115,7 +115,7 @@ try:
         click(button)
         wait(lambda:find('confirmAppInstallButton').isVisible())
         click(find('confirmAppInstallButton'))
-        install.assert_called_once()
+        install.assert_called_once_with(release, about.download, confirmed=True)
         assert backend.running
     backend._view.phase='idle'
     backend.chatChanged.emit()
@@ -124,7 +124,7 @@ try:
     with patch.object(about.updater, 'install') as install:
         QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,button.mapToScene(button.boundingRect().center()).toPoint())
         QTest.qWait(30)
-        install.assert_called_once()
+        install.assert_called_once_with(release, about.download, confirmed=False)
         assert find_visible('confirmAppInstallButton') is None
     updater=about.updater
     obsolete=Path(os.environ['UMEKO_DATA_DIR'])/'updates'/'old'
@@ -140,7 +140,10 @@ try:
     assert button.property('text')=='重启更新' and button.isEnabled()
     with patch.object(updater,'install') as retry:
         click(button)
-        retry.assert_called_once_with(release,about.download)
+        retry.assert_called_once_with(release,about.download,confirmed=False)
+        about.confirmationRequired.emit()
+        wait(lambda:find_visible('confirmAppInstallButton') is not None)
+        click(find_visible('cancelAppInstallButton'))
     updater.job_file=Path(os.environ['UMEKO_DATA_DIR'])/'job.json'
     updater.job_file.write_text('{"helperExe":"fixture"}')
     window.toggleSidebar()

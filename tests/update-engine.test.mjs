@@ -1209,14 +1209,24 @@ await held.release();`;
   }
 });
 
-test('the installer waits for a startup cleanup that still holds the lock, then installs',async t=>{
-  const f=await fixture(t,zip(entries())), holder=await lockHolder(t,lockOf(f.job.installDir));
-  const started=Date.now();
-  setTimeout(()=>holder.kill(),1500);
-  await install(f.job,f.jobFile);
-  assert.ok(Date.now()-started>=1400 && Date.now()-started<15000,String(Date.now()-started));
-  assert.equal(await fs.readFile(f.job.executable,'utf8'),'new app');
-  assert.equal(await present(lockOf(f.job.installDir)),false);
+test('install owns the same lock from parent wait through relaunch',async t=>{
+  const f=await fixture(t,zip(entries())), lock=lockOf(f.job.installDir);
+  let owner;
+  const guard={
+    async wait() {
+      owner=await fs.readdir(lock);
+      assert.equal(owner.length,1);
+      assert.ok((await acquireUpdateLock(lock,'cleanup')).busy);
+      return true;
+    },
+    async close() {assert.deepEqual(await fs.readdir(lock),owner);}
+  };
+  await install(f.job,f.jobFile,{guard,async onComplete(){
+    assert.equal(await fs.readFile(f.job.executable,'utf8'),'new app');
+    assert.deepEqual(await fs.readdir(lock),owner);
+    assert.ok((await acquireUpdateLock(lock,'cleanup')).busy);
+  }});
+  assert.equal(await present(lock),false);
 });
 
 test('an installer that cannot get the lock explains it and leaves the installation unchanged',async t=>{
@@ -1225,7 +1235,10 @@ test('an installer that cannot get the lock explains it and leaves the installat
     f.job.language=language;
     const message=language==='en' ? 'Another Umeko update or cleanup is using the installation folder. The current version was not changed. Try again in a minute.' :
       '另一个 Umeko 更新或清理任务正在使用安装目录，现有版本未修改。请稍等一分钟后重试。';
-    await assert.rejects(install(f.job,f.jobFile,{lockWait:500}),error=>error.message===message);
+    const started=Date.now();
+    const guard={async wait(){assert.fail('must not wait for the parent with a busy lock');}, close(){}};
+    await assert.rejects(install(f.job,f.jobFile,{guard}),error=>error.message===message);
+    assert.ok(Date.now()-started<1000);
     assert.equal(await fs.readFile(f.job.executable,'utf8'),'old app');
     assert.equal((await fs.readdir(lockOf(f.job.installDir))).length,1);
     await holder.kill();

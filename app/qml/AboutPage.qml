@@ -20,6 +20,12 @@ Column {
     }
     spacing: 18
     AppInstallDialog { id: installConfirmation; about: root.about }
+    Connections {
+        target: root.about
+        function onConfirmationRequired() {
+            if (root.visible) installConfirmation.open()
+        }
+    }
     SectionCard {
         width: parent.width
         ColumnLayout {
