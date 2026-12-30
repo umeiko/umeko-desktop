@@ -1,8 +1,8 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
-import { basename, delimiter, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { lstat, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Type } from "typebox";
 
 const windows = process.platform === "win32";
@@ -167,6 +167,39 @@ function inside(base, path) {
   return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep);
 }
 
+let lastSweep;
+async function reapQueries(parent) {
+  if (lastSweep?.parent === parent && Date.now() - lastSweep.time < 60_000) return;
+  lastSweep = { parent, time: Date.now() };
+  for (const entry of await readdir(parent, { withFileTypes: true })) {
+    const match = /^query-(?:([1-9]\d*)-)?[a-zA-Z0-9_-]+$/.exec(entry.name);
+    if (!entry.isDirectory() || !match) continue;
+    const path = join(parent, entry.name);
+    try {
+      if (match[1]) {
+        try {
+          process.kill(Number(match[1]), 0);
+          continue;
+        } catch (error) {
+          if (error.code !== "ESRCH") continue;
+        }
+      } else if (Date.now() - (await lstat(path)).mtimeMs < 3_600_000) continue;
+      await rm(path, { recursive: true, force: true });
+    } catch {
+      // A concurrent sweep or a locked file must not block the query.
+    }
+  }
+}
+
+function locationKey(uri, position) {
+  try {
+    const path = resolve(fileURLToPath(uri));
+    return JSON.stringify([windows ? path.toLowerCase() : path, position.line, position.character]);
+  } catch {
+    return undefined;
+  }
+}
+
 async function enhance(page, sources, cwd, dataDir, signal, lookup) {
   const anchor = page.results.find((r) => r.kind === "definition") || page.results[0];
   if (!anchor || !dataDir || !sources.has(anchor.path)) return;
@@ -184,7 +217,8 @@ async function enhance(page, sources, cwd, dataDir, signal, lookup) {
     if (inside(workspace, resolved)) return;
     parent = resolved;
   }
-  const dir = await mkdtemp(join(parent, "query-"));
+  await reapQueries(parent);
+  const dir = await mkdtemp(join(parent, "query-" + process.pid + "-"));
   try {
     for (const [file, text] of sources) {
       signal?.throwIfAborted();
@@ -211,11 +245,10 @@ async function enhance(page, sources, cwd, dataDir, signal, lookup) {
       server.timeout,
     );
     if (!Array.isArray(matches)) return;
-    const key = (uri, p) => JSON.stringify([uri, p.line, p.character]);
-    const ids = new Set(matches.map((m) => key(m.uri, m.range.start)));
+    const ids = new Set(matches.map((m) => locationKey(m?.uri, m?.range?.start)).filter(Boolean));
     const confirmed = page.results.filter((row) => {
       const loc = location(row);
-      return ids.has(key(loc.uri, loc.position));
+      return ids.has(locationKey(loc.uri, loc.position));
     });
     if (confirmed.length) {
       for (const row of confirmed) row.semantic = true;
@@ -234,7 +267,8 @@ export function codeIntelExtension(dataDir, lookup = localServer) {
     replaceable: false,
     factory(pi) {
       const pagination = {
-        offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 100000 })),
+        offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+        maxBytes: Type.Optional(Type.Integer({ minimum: 512, maximum: 65536 })),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200 })),
       };
       for (const outline of [true, false]) {
@@ -261,6 +295,7 @@ export function codeIntelExtension(dataDir, lookup = localServer) {
             const request = {
               path: args.path,
               limit: args.limit,
+              maxBytes: args.maxBytes,
               offset: args.offset,
               symbol: outline ? undefined : args.symbol,
               useLsp: !outline && !!args.useLsp && !!dataDir,
@@ -285,7 +320,11 @@ export function codeIntelExtension(dataDir, lookup = localServer) {
             const { sources, ...result } = page;
             if (sources) {
               try {
-                await enhance(result, new Map(sources), ctx.cwd, dataDir, signal, lookup);
+                const enhanced = structuredClone(result);
+                await enhance(enhanced, new Map(sources), ctx.cwd, dataDir, signal, lookup);
+                // Keep the complete AST page if semantic annotations would overflow it.
+                if (Buffer.byteLength(JSON.stringify(enhanced)) <= (args.maxBytes ?? 32768))
+                  Object.assign(result, enhanced);
               } catch {
                 signal?.throwIfAborted();
               }

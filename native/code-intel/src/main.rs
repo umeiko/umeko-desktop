@@ -187,7 +187,13 @@ fn usage(mut n: Node) -> &'static str {
     kind
 }
 
+const DEFAULT_MAX_BYTES: u64 = 32_768;
+// Covers the JSON envelope, including a maximal nextOffset and the array brackets.
+const ENVELOPE_BYTES: usize = 96;
+
 struct Page {
+    remaining: usize,
+    clipped: bool,
     results: Vec<Value>,
     skip: usize,
     limit: usize,
@@ -195,10 +201,39 @@ struct Page {
     partial: bool,
 }
 impl Page {
-    fn add(&mut self, row: Value) {
+    fn finish(self, offset: usize) -> Value {
+        let mut result = json!({"backend":"tree-sitter","results":self.results,"truncated":self.more||self.partial||self.clipped});
+        if self.more {
+            result["nextOffset"] = json!(offset + self.results.len())
+        }
+        result
+    }
+    fn add(&mut self, mut row: Value) {
         if self.skip > 0 {
             self.skip -= 1
         } else if self.results.len() < self.limit {
+            let mut size = row.to_string().len() + usize::from(!self.results.is_empty());
+            if size > self.remaining && !self.results.is_empty() {
+                self.more = true;
+                return;
+            }
+            // Only shorten a record when it cannot fit even on an empty page.
+            while size > self.remaining {
+                let key = ["scope", "name", "path"]
+                    .into_iter()
+                    .max_by_key(|k| row[*k].as_str().map_or(0, str::len))
+                    .unwrap();
+                let value = row[key].as_str().unwrap();
+                let mut end = value.len() / 2;
+                while !value.is_char_boundary(end) {
+                    end -= 1;
+                }
+                row[key] = json!(format!("{}…", &value[..end]));
+                row["clipped"] = json!(true);
+                self.clipped = true;
+                size = row.to_string().len();
+            }
+            self.remaining -= size;
             self.results.push(row)
         } else {
             self.more = true
@@ -330,9 +365,15 @@ fn run(input: Value) -> Result<Value, Box<dyn std::error::Error>> {
     if query.is_some_and(|q| q.trim().is_empty()) {
         return Err("Expected symbol".into());
     }
-    let offset = input["offset"].as_u64().unwrap_or(0).min(100000) as usize;
+    let offset = input["offset"].as_u64().unwrap_or(0) as usize;
     let mut page = Page {
         results: vec![],
+        remaining: input["maxBytes"]
+            .as_u64()
+            .unwrap_or(DEFAULT_MAX_BYTES)
+            .clamp(512, 65_536) as usize
+            - ENVELOPE_BYTES,
+        clipped: false,
         skip: offset,
         limit: input["limit"].as_u64().unwrap_or(80).clamp(1, 200) as usize,
         more: false,
@@ -340,6 +381,7 @@ fn run(input: Value) -> Result<Value, Box<dyn std::error::Error>> {
     };
     let mut parser = Parser::new();
     let mut sources = Vec::new();
+    let mut collect_sources = input["useLsp"] == true;
     let mut bytes = 0;
     let mut files = 0;
     let walker = WalkBuilder::new(&root)
@@ -405,23 +447,29 @@ fn run(input: Value) -> Result<Value, Box<dyn std::error::Error>> {
             .strip_prefix(&root)?
             .to_string_lossy()
             .replace('\\', "/");
-        if input["useLsp"] == true && bytes <= 4 * 1024 * 1024 && files <= 512 {
+        if collect_sources && (bytes > 4 * 1024 * 1024 || files > 512) {
+            collect_sources = false;
+            sources.clear();
+        }
+        if collect_sources {
             sources.push(json!([relative, text]));
+        }
+        if page.more {
+            if collect_sources {
+                continue;
+            }
+            break;
         }
         if query.is_some_and(|q| !text.contains(q)) {
             continue;
         }
         parser.set_language(&lang)?;
         page.scan(&mut parser, &relative, &text, query);
-        if page.more {
+        if page.more && !collect_sources {
             break;
         }
     }
-    let mut result =
-        json!({"backend":"tree-sitter","results":page.results,"truncated":page.more||page.partial});
-    if page.more && offset + page.limit <= 100000 {
-        result["nextOffset"] = json!(offset + page.limit)
-    }
+    let mut result = page.finish(offset);
     if !sources.is_empty() {
         result["sources"] = json!(sources)
     }
@@ -473,12 +521,53 @@ fn server() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_pages_recover_every_record() {
+        let records: Vec<_> = (0..39)
+            .map(|i| {
+                json!({
+                    "path": format!("{}/{}.py", "目录".repeat(17), i),
+                    "name": "symbol".repeat(20), "line":i+1
+                })
+            })
+            .collect();
+        let mut recovered = vec![];
+        let mut offset = 0;
+        loop {
+            let mut page = Page {
+                remaining: 1024 - ENVELOPE_BYTES,
+                clipped: false,
+                results: vec![],
+                skip: offset,
+                limit: 200,
+                more: false,
+                partial: false,
+            };
+            for row in &records {
+                page.add(row.clone());
+            }
+            let result = page.finish(offset);
+            assert!(result.to_string().len() <= 1024);
+            let rows = result["results"].as_array().unwrap();
+            assert!(!rows.is_empty() && rows.len() < records.len());
+            recovered.extend_from_slice(rows);
+            if result["truncated"] == false {
+                break;
+            }
+            offset = result["nextOffset"].as_u64().unwrap() as usize;
+            assert_eq!(offset, recovered.len());
+        }
+        assert_eq!(recovered, records);
+    }
     #[test]
     fn unicode_columns_and_receivers() {
         let mut parser = Parser::new();
         parser.set_language(&grammar("go").unwrap()).unwrap();
         let mut page = Page {
             results: vec![],
+            remaining: DEFAULT_MAX_BYTES as usize - ENVELOPE_BYTES,
+            clipped: false,
             skip: 0,
             limit: 10,
             partial: false,

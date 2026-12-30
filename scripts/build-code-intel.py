@@ -10,7 +10,7 @@ manifest = ROOT / "native/code-intel/Cargo.toml"
 output = ROOT / "build/code-intel"
 cargo = os.environ.get("CARGO") or shutil.which("cargo")
 if not cargo:
-    raise SystemExit("Cargo is required to build the code intelligence helper (Rust 1.88 or later).")
+    raise SystemExit("Cargo is required to build the code intelligence helper (Rust 1.90 or later).")
 executable = "umeko-code-intel.exe" if sys.platform == "win32" else "umeko-code-intel"
 subprocess.run([cargo, "build", "--release", "--locked", "--manifest-path", str(manifest),
                 "--target-dir", str(output / "target")], check=True, cwd=ROOT)

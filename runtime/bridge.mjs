@@ -1827,7 +1827,7 @@ function isolatePluginContext(input) {
 }
 
 // Bump with changes to bundled TS, desktop patches, settings or the loader contract.
-const SUBAGENT_BUNDLE_COMPAT = "25.0.5-1";
+const SUBAGENT_BUNDLE_COMPAT = "25.0.5-2";
 
 async function compatibleSubagents(url) {
   try {

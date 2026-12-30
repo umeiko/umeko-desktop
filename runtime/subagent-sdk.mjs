@@ -38,7 +38,7 @@ export class DefaultResourceLoader extends NativeResourceLoader {
     super({ ...options, ...scoped, extensionFactories: [
       ...factories,
       ...(!remote && !factories.some(item => item.name === "code-intel" || item.name === "remote-workspace")
-        ? [codeIntelExtension()] : []),
+        ? [codeIntelExtension(permissionHost()?.getPolicy?.()?.dataDir)] : []),
       ...((profile || !remoteWorkspaceFactory()) &&
           !factories.some(item => item.name === "remote-workspace" || item.name === "umeko-edit") ?
         [{ name: "umeko-edit", hidden: true, replaceable: false,
