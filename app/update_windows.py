@@ -773,6 +773,9 @@ def main(argv=None) -> int:
     try:
         if output is None:
             output = streams.enter_context(_open_inherited_stream(-11, "w"))
+        elif hasattr(output, "reconfigure"):
+            # Node speaks UTF-8 even when Windows redirected stdio uses CP936.
+            output.reconfigure(encoding="utf-8", newline="\n")
         if len(arguments) != 2:
             raise ValueError("Expected parent PID and installation directory")
         pid = int(arguments[0])
@@ -786,6 +789,8 @@ def main(argv=None) -> int:
         input_stream = sys.stdin
         if input_stream is None:
             input_stream = streams.enter_context(_open_inherited_stream(-10, "r"))
+        elif hasattr(input_stream, "reconfigure"):
+            input_stream.reconfigure(encoding="utf-8", newline="\n")
         _emit({"state": "ready"}, output)
         protected = set()
         launcher = {}

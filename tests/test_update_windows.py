@@ -207,6 +207,52 @@ class ProcessLayoutTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "Windows native process API")
 class NativeProcessTests(unittest.TestCase):
+    def test_utf8_guard_protocol_on_cp936_pipes(self):
+        image = r"C:\UmekoAccept_pr653\中文 验收 路径\Umeko\Umeko.exe"
+        profile = r"C:\用户组\Umeko 数据"
+        command = {
+            "command": "stop-umeko", "profileDir": profile, "matchNames": False,
+            "managedProcesses": [{"pid": 4294967295, "start": "1", "image": image}],
+        }
+        # Run the native guard against an empty install and an absent parent.
+        # Report exactly what reached cleanup through the guard's output stream.
+        script = """
+import codecs, sys
+from app import update_windows as guard
+assert not sys.flags.utf8_mode and codecs.lookup(sys.stdin.encoding).name == 'gbk', sys.stdin.encoding
+if sys.argv[1] == 'inherited':
+    sys.stdin = sys.stdout = None
+stop = guard.WindowsAPI.stop_umeko_processes
+def observe(self, directory, **kwargs):
+    stop(self, directory, **kwargs)
+    observed.update(profile=kwargs['profile_dir'], processes=kwargs['managed_processes'])
+observed = {}
+guard.WindowsAPI.stop_umeko_processes = observe
+emit = guard._emit
+def report(value, output):
+    if value.get('state') == 'cleaned':
+        value.update(observed, encoding=output.encoding)
+    emit(value, output)
+guard._emit = report
+sys.exit(guard.main(['4294967295', sys.argv[2]]))
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            for mode in ("stdio", "inherited"):
+                with self.subTest(mode=mode):
+                    result = subprocess.run(
+                        [sys.executable, "-c", script, mode, directory],
+                        cwd=Path(__file__).resolve().parents[1],
+                        env=dict(os.environ, PYTHONUTF8="0", PYTHONIOENCODING="cp936:replace"),
+                        input=(json.dumps(command, ensure_ascii=False) + "\n").encode("utf-8"),
+                        capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=30,
+                    )
+                    replies = [json.loads(line) for line in result.stdout.decode("utf-8").splitlines()]
+                    self.assertEqual(result.returncode, 0, (replies, result.stderr))
+                    self.assertEqual(replies, [{"state": "ready"}, {
+                        "state": "cleaned", "exited": True, "encoding": "utf-8",
+                        "profile": profile, "processes": command["managedProcesses"],
+                    }])
+
     def setUp(self):
         root = Path("C:/UmekoTests/issue171")
         root.mkdir(parents=True, exist_ok=True)

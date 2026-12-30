@@ -936,7 +936,8 @@ export async function windowsProcessGuard(job, jobFile) {
   const args = job.helperExe ? ['--update-process-helper'] :
     ['-3', fileURLToPath(new URL('../app/update_windows.py', import.meta.url))];
   const child = spawn(executable, [...args, String(job.parentPid), job.installDir],
-    {windowsHide:true, cwd:path.dirname(jobFile), stdio:['pipe','pipe','pipe']});
+    {windowsHide:true, cwd:path.dirname(jobFile), stdio:['pipe','pipe','pipe'],
+      env:{...process.env, PYTHONUTF8:'1', PYTHONIOENCODING:'utf-8'}});
   const closed = new Promise(resolve => child.once('close',resolve));
   let pending, stopped = false, timer, closing;
   const lines = createInterface({input:child.stdout});
@@ -963,7 +964,7 @@ export async function windowsProcessGuard(job, jobFile) {
   });
   const request = (command, timeout = 30000, extra = {}) => {
     const result = response(timeout + 1000);
-    child.stdin.write(JSON.stringify({command,timeout,...extra})+'\n');
+    child.stdin.write(JSON.stringify({command,timeout,...extra})+'\n', 'utf8');
     return result;
   };
   const close = () => closing ??= (async () => {
