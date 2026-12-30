@@ -71,6 +71,7 @@ export function toolPreview(content) {
   if (!Array.isArray(blocks)) return '';
   let preview = '', separator = '';
   for (const block of blocks) {
+    if (block?.umekoHookFeedback === true) continue;
     if (block?.type !== 'text' || typeof block.text !== 'string') continue;
     if (preview.length === 8192) {
       // The next separator would form a single CRLF with a trailing CR.

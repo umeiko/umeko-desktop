@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -14,12 +15,14 @@ from PySide6.QtCore import QEventLoop, QTimer
 from app.controller import Controller
 from app.pi_runtime import CREATE_NO_WINDOW
 from app.storage import Store
-from app.terminal_client import parser
+from app.terminal_client import TerminalClient, parser
 from app.terminal_host import TerminalHost
 from tests.test_preview_channel import qt_application
 
 ROOT = Path(__file__).resolve().parents[1]
 FEEDBACK = "Verify tests before finishing"
+PRIVATE = "Owner only Bearer secret_tok_123 https://example.org/?key=SECRET_999 api_key=abc123 sk-abcdefgh token: 401"
+SAFE = "Owner only Bearer [redacted] https://example.org/?key=[redacted] api_key=[redacted] [redacted] token: 401"
 
 
 class TerminalHooks(unittest.TestCase):
@@ -33,6 +36,41 @@ class TerminalHooks(unittest.TestCase):
 
     def test_acp_verification(self):
         self.run_scenario("verify")
+
+    def test_post_tool_feedback_is_private(self):
+        self.run_scenario("peers")
+
+    def peer_turn(self, workspace):
+        owner = TerminalClient(start=False)
+        peer = None
+        try:
+            session = owner.call("attach", cwd=str(workspace), protocol="acp", enableHooks=True)
+            peer = TerminalClient(start=False)
+            peer.call("attach", session=session["id"])
+            owner.call("send", text="Inspect the project")
+            notices, broadcasts = [], []
+            deadline = time.monotonic() + 40
+            while time.monotonic() < deadline:
+                for frame in owner.read():
+                    if frame.get("source") == "user_hook":
+                        notices.append(frame["message"])
+                broadcasts.extend(peer.read())
+                previews = [tool["result"] for frame in broadcasts if frame.get("event") == "state"
+                            for row in frame["state"]["messages"] for tool in row["tools"]
+                            if tool["name"] == "update_plan" and tool["state"] == "done"]
+                if previews and any(frame.get("state", {}).get("completion", 0) > session["completion"]
+                                    for frame in broadcasts):
+                    break
+                peer.socket.waitForReadyRead(100)
+            self.assertTrue(previews, broadcasts)
+            self.assertIn("Inspect", previews[-1])
+            self.assertNotIn("Owner only", json.dumps(broadcasts))
+            self.assertIn(SAFE, "\n".join(notices))
+            return notices, broadcasts
+        finally:
+            if peer:
+                peer.close()
+            owner.close()
 
     def test_cancel_initial_skips_stop(self):
         self.run_scenario("cancel_initial")
@@ -115,7 +153,8 @@ class TerminalHooks(unittest.TestCase):
                     'echo "$UMEKO_HOOK_EVENT" >> events\n'
                     'echo \'{"continue":true,"feedback":"' + FEEDBACK + '"}\'\n', encoding="utf-8", newline="\n")
                 for path, hooks in (
-                    (profile, [("PostToolUse", "echo user >> events")]),
+                    (profile, [("PostToolUse", "echo user >> events" +
+                               (" && echo '" + json.dumps({"feedback": PRIVATE}) + "'" if scenario == "peers" else ""))]),
                     (scripts, [("PostToolUse", "cat > tool.json && echo workspace >> events"), ("Stop", "bash .umeko/verify.sh"),
                                ("SessionStart", "echo unexpected >> events")]),
                 ):
@@ -131,6 +170,14 @@ class TerminalHooks(unittest.TestCase):
                     for row in approved:
                         self.assertEqual(engine.manage("enable", row["source"], row["id"], row["digest"], workspace), "")
                     events = workspace / "events"
+                    if scenario == "peers":
+                        notices, broadcasts = self.peer_turn(workspace)
+                        tool = calls[1]["messages"][-1]
+                        self.assertEqual(tool["role"], "tool")
+                        self.assertIn(SAFE, tool["content"])
+                        self.assertNotRegex(json.dumps([notices, broadcasts, calls]),
+                                            r"secret_tok_123|SECRET_999|abc123|sk-abcdefgh|\[redacted\]\]")
+                        return
                     if scenario != "verify":
                         replies = self.prompt(workspace, True, cancel=scenario.startswith("cancel_"))
                         self.assertEqual(replies[-1].get("id"), 3, replies)

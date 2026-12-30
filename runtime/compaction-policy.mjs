@@ -221,6 +221,10 @@ export async function workingState(history, {cwd, budget, local=false, jobs=[], 
       if (m.timestamp && retainedResults.has(m.timestamp)) continue;
       map.set(key,{path,op:c.name,value:c.name==="write" ? args.content : c.name==="read" ? text(m.content) : ""});
     } else if (/^(plan|update_plan|todo|todowrite|todo_write)$/i.test(c.name)) {
+      if (/^update_plan$/i.test(c.name)) {
+        try { validatePlan(args); }
+        catch { continue; } // Keep the previous valid plan from imported history.
+      }
       plans.set(c.name,{path:c.name,value:JSON.stringify(args)});
     } else if (c.name==="skill") skills.set(args.name,{path:args.name,value:text(m.content)});
   }

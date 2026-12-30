@@ -220,10 +220,24 @@ test("reports a reduced checkpoint before suspending a stalled frontier",async()
 
 test("working block uses approved skill text, current plan and live identifiers with caps",async()=>{
   const history=[{role:"user",content:'<skill name="check" location="skills/check/SKILL.md">\n'+'z'.repeat(24000)+'\n</skill>'},
-    {role:"assistant",content:[{...call("p"),name:"update_plan",arguments:{plan:"RETAIN_PLAN"}}]},result("p")];
+    {role:"assistant",content:[{...call("p"),name:"update_plan",arguments:{
+      plan:[{step:"RETAIN_PLAN",status:"pending"}]}}]}, {...result("p"),toolName:"update_plan"}];
   const state=await workingState(history,{cwd:process.cwd(),jobs:[{kind:"child",id:"childA"}],budget:50000});
   assert.match(state,/childA/);assert.match(state,/RETAIN_PLAN/);
   assert.equal(state.split('z').length-1,20000);
+});
+
+test('invalid historical update_plan calls cannot replace the last valid working plan', async () => {
+  const pair = (id,args) => [{role:"assistant",content:[{...call(id),name:"update_plan",arguments:args}]},
+    {...result(id),toolName:"update_plan"}];
+  const valid = {plan:[{step:"Keep this",status:"pending"}]};
+  const options = {cwd:process.cwd(),budget:50000};
+  const steps = (count,length) => Array.from({length:count},()=>({step:"界".repeat(length),status:"pending"}));
+  for (const bad of [{plan:"RETAIN_PLAN"},{plan:steps(33,1)},{plan:steps(10,300)}]) {
+    const state = await workingState([...pair("a",valid),...pair("b",bad)],options);
+    assert.ok(state.includes(JSON.stringify(valid)));
+    assert.doesNotMatch(state,/RETAIN_PLAN|界/);
+  }
 });
 
 test('compaction restores only a schema-valid, bounded historical plan', async () => {
