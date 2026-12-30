@@ -192,6 +192,9 @@ class ACP:
                     self._start_prompt(session, identifier, text)
             elif method == "session/cancel":
                 session = params["sessionId"]
+                self.stop_barriers.pop(session, None)
+                for pending_id, _ in self.waiting.pop(session, []):
+                    self.respond(pending_id, {"stopReason": "cancelled"})
                 if session in self.turns:
                     self.turns[session]["cancelled"] = True
                     self.sessions[session].send("abort")
@@ -304,6 +307,9 @@ class ACP:
                         if (not state.get("busy") and not state.get("stopping")
                                 and state.get("completion", -1) > self.stop_barriers[session]):
                             settled = True
+                    if (frame.get("event") == "settled"
+                            and frame["completion"] > self.stop_barriers.get(session, -1)):
+                        settled = True
                     if frame.get("event") == "runtime" and frame["value"]["type"] in ("done", "exit"):
                         settled = True
                     continue

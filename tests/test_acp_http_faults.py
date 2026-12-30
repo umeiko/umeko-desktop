@@ -1,4 +1,4 @@
-"""Run with python -m tests.acp_http_faults after preparing the Pi runtime."""
+"""Run with python -m unittest tests.test_acp_http_faults after preparing the Pi runtime."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -136,7 +136,7 @@ class ACPFaultTests(unittest.TestCase):
         server.recover = False
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
-        _, ready = self.start("-m", "tests.acp_http_faults", f"http://127.0.0.1:{server.server_port}/v1")
+        _, ready = self.start("-m", "tests.test_acp_http_faults", f"http://127.0.0.1:{server.server_port}/v1")
         self.assertEqual(ready.get(timeout=60), "ready\n")
         self.client, self.lines = self.start("main.py", "--umeko-cli", "acp", "--connect-only")
         self.assertIn("result", self.rpc(1, "initialize", protocolVersion=1))

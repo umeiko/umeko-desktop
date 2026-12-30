@@ -342,6 +342,7 @@ class TerminalHost(QObject):
 
     def _event(self, record, event):
         kind = event.get("type")
+        owner = record.terminal_acp_owner
         if kind == "done" and event.get("action") == "background-job-results":
             return
         if kind == "message" and event.get("role") == "assistant":
@@ -361,6 +362,7 @@ class TerminalHost(QObject):
                 if not waits:
                     del self.waiting[record.key]
         elif kind in ("done", "exit"):
+            record.terminal_acp_owner = None
             assistant_error = record.terminal_assistant_error
             record.terminal_assistant_error = None
             self.stop_pending.discard(record.key)
@@ -379,6 +381,12 @@ class TerminalHost(QObject):
         if event.get("type") in ("delta", "thinking_delta", "tool", "done", "exit", "error"):
             for socket in tuple(self.protocol_peers):
                 if self.peers.get(socket) is record:
+                    if owner is not None and socket is not owner:
+                        # Other clients may be waiting for a stop barrier, but
+                        # this turn's output and outcome belong to its sender.
+                        if kind in ("done", "exit"):
+                            self._write(socket, {"event": "settled", "completion": record.terminal_completion})
+                        continue
                     fields = {key: event[key] for key in ("type", "text", "message", "name", "id", "path", "state") if key in event}
                     if kind in ("done", "exit"):
                         fields["completion"] = record.terminal_completion
@@ -584,6 +592,9 @@ class TerminalHost(QObject):
             if c._view is record:
                 c.approvalChanged.emit()
         elif operation == "abort":
+            if (socket in self.protocol_peers and record.terminal_acp_owner is not None
+                    and record.terminal_acp_owner is not socket):
+                raise ValueError("This Umeko session is already active")
             if not _stopping(self, record):
                 self._return_pending(record)
             if record.phase == "loading":
@@ -606,6 +617,20 @@ class TerminalHost(QObject):
             c._pool.write(record, {"type": "reasoning_effort", "value": value})
             if record is c._view:
                 c.reasoningChanged.emit()
+        elif operation == "send" and socket in self.protocol_peers:
+            # State queries and sends are separate requests. Claim the turn
+            # here, before dispatch, even if both clients observed idle.
+            if not request.get("text", "").strip():
+                raise ValueError("The prompt is empty")
+            if (record.terminal_acp_owner is not None or record.busy or _stopping(self, record)
+                    or self.pending.get(record.key) or record.key in self.loading):
+                raise ValueError("This Umeko session is already active")
+            record.terminal_acp_owner = socket
+            try:
+                self._input(record, operation, request["text"], bool(request.get("hold")), acp=True)
+            except Exception:
+                record.terminal_acp_owner = None
+                raise
         elif operation in ("send", "steer", "compact"):
             self._input(record, operation, request.get("text", ""), bool(request.get("hold")), acp=socket in self.protocol_peers)
         else:

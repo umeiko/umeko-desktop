@@ -185,6 +185,7 @@ class SessionState:
     stop_detail: str = ""
     stop_token: str = ""
     terminal_completion: int = 0
+    terminal_acp_owner: object | None = None
     terminal_assistant_error: str | None = None
     stop_requested_at: float = 0.0
     prompt_after_stop: tuple[str, bool] | tuple[str, bool, dict] | None = None

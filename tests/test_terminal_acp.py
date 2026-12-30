@@ -10,6 +10,80 @@ from app.terminal_client import main, parser
 
 
 class TerminalACPTests(unittest.TestCase):
+    def test_shared_session_rejects_racing_prompt_and_isolates_completion(self):
+        from app.pi_sessions import SessionState
+        from app.terminal_host import TerminalHost
+
+        record = SessionState(id="s", model="demo", terminal_owned=True, terminal_clients=2)
+        host = Mock(peers={"a": record, "b": record}, protocol_peers={"a", "b"}, tui_peers=set(),
+                    pending={}, waiting={}, history_error={}, loading=set(), stop_pending=set())
+        host.controller._session_files.pending = host.controller._session_files.deleted = set()
+        host._input = lambda *args, **kw: TerminalHost._input(host, *args, **kw)
+        host.controller._send.return_value = True
+        adapters = {}
+        for peer in host.peers:
+            adapter = adapters[peer] = ACP()
+            adapter.initialized = True
+            adapter.write = Mock()
+            client = adapter.sessions["s"] = Mock()
+            client.call.return_value = TerminalHost._state(host, record, include_messages=False)
+            client.send.return_value = 1  # Request IDs are local to each connection.
+            adapter.handle({"id": peer, "method": "session/prompt", "params": {
+                "sessionId": "s", "prompt": [{"type": "text", "text": peer}]}})
+            client.send.assert_called_once_with("send", text=peer)
+
+        def submit(peer):
+            TerminalHost._handle(host, peer, {"id": 1, "op": "send", "text": peer})
+
+        submit("a")
+        with self.assertRaisesRegex(ValueError, "already active") as rejected:
+            submit("b")
+        record.phase = "running"
+        with self.assertRaisesRegex(ValueError, "already active"):
+            TerminalHost._handle(host, "b", {"op": "abort"})
+        host.controller._stop.assert_not_called()
+        self.assertFalse(host.pending)
+        host.controller._send.assert_called_once()
+        TerminalHost._event(host, record, {"type": "message", "role": "assistant",
+                                           "stopReason": "error", "error": "A failed"})
+        record.phase = "idle"
+        TerminalHost._event(host, record, {"type": "done", "action": "prompt"})
+        for peer, adapter in adapters.items():
+            client = adapter.sessions["s"]
+            client.read.return_value = [c.args[1] for c in host._write.call_args_list if c.args[0] == peer]
+            if peer == "b":
+                self.assertEqual(client.read.return_value, [{"event": "settled", "completion": 1}])
+            adapter.poll()
+        adapters["a"].write.assert_called_once_with(id="a", error={"code": -32603, "message": "A failed"})
+        b = adapters["b"]
+        b.write.assert_not_called()
+        self.assertEqual(b.turns["s"]["id"], "b")
+        b.sessions["s"].read.return_value = [{"id": 1, "error": str(rejected.exception)}]
+        b.poll()
+        b.write.assert_called_once_with(id="b", error={"code": -32602, "message": str(rejected.exception)})
+        submit("b")
+        self.assertEqual(host.controller._send.call_count, 2)
+
+    def test_cancel_removes_all_prompts_waiting_for_stop(self):
+        adapter = ACP()
+        adapter.initialized = True
+        adapter.write = Mock()
+        client = adapter.sessions["s"] = Mock()
+        client.call.return_value = {"busy": True, "stopping": True, "completion": 3}
+        for identifier in (1, 2):
+            adapter.handle({"id": identifier, "method": "session/prompt", "params": {
+                "sessionId": "s", "prompt": [{"type": "text", "text": "later"}]}})
+        self.assertEqual(adapter.waiting["s"], [(1, "later"), (2, "later")])
+        adapter.handle({"method": "session/cancel", "params": {"sessionId": "s"}})
+        self.assertEqual([c.kwargs for c in adapter.write.call_args_list], [
+            {"id": i, "result": {"stopReason": "cancelled"}} for i in (1, 2)])
+        self.assertNotIn("s", adapter.waiting)
+        self.assertNotIn("s", adapter.stop_barriers)
+        client.read.return_value = [{"event": "runtime", "value": {"type": "done", "completion": 4}}]
+        adapter.poll()
+        client.send.assert_not_called()
+        self.assertEqual(adapter.write.call_count, 2)
+
     def test_assistant_outcomes_through_host(self):
         from app.pi_sessions import SessionState
         from app.terminal_host import TerminalHost
