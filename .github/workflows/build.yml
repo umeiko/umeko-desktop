@@ -159,6 +159,7 @@ jobs:
             tests/cowork-web-network.test.mjs \
             tests/study-pdf.test.mjs \
             tests/http-retry-boundary.test.mjs \
+            tests/stream-continuation.test.mjs \
             tests/side-chat-bridge.test.mjs \
             tests/system-prompt.test.mjs \
             tests/session-scratch.test.mjs \

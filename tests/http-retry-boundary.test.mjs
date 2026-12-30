@@ -1,6 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bindHttpRetryBoundary } from '../runtime/http-retry-boundary.mjs';
+import { bindHttpRetryBoundary, canContinueStream } from '../runtime/http-retry-boundary.mjs';
+
+test('transport counts do not override a recoverable disconnect', () => {
+  for (const text of [
+    'IncompleteRead(400 bytes read, 12 more expected)',
+    'IncompleteRead(401 bytes read, 8 more expected)',
+    'IncompleteRead(404 bytes read, 1 more expected)',
+    'IncompleteRead(403 bytes read, 422 more expected)',
+    '400 bytes ECONNRESET', '401 more ECONNRESET', 'error 403 ms ECONNRESET',
+    'status 404 chars ECONNRESET', 'read 422 records ECONNRESET',
+    '400 lines ECONNRESET', '401 tokens ECONNRESET', '422 items ECONNRESET',
+  ]) assert.equal(canContinueStream(text), true, text);
+});
+
+test('HTTP and cancellation failures override transport symptoms', () => {
+  for (const reason of ['400 Bad Request', 'HTTP 400', 'status 400', 'status_code=401',
+    '{"status":404}', 'statusCode=422', '400 malformed request', '401 Invalid credentials',
+    '404 Resource not found', '422 Unprocessable Content', '{"http_status_code":"403"}',
+    'Error 403 Forbidden', '404 Not Found', '422 Unprocessable Entity', 'invalid_request_error',
+    'authentication_error', 'aborted', 'cancelled', 'HTTP/1.1 401', 'HTTP/2 403',
+    'status code: 404', 'code=422', '400: malformed', 'upstream 404 Not Found']) {
+    assert.equal(canContinueStream(reason + ' ECONNRESET', true), false, reason);
+  }
+});
 
 function fixture(initial = true) {
   let enabled = initial;

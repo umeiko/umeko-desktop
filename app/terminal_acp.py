@@ -273,7 +273,7 @@ class ACP:
             if turn.get("cancelled"):
                 self.respond(turn["id"], {"stopReason": "cancelled"})
             elif turn.get("error") or kind == "exit":
-                self.error(turn["id"], turn.get("error") or "Umeko Pi runtime exited", -32603)
+                self.error(turn["id"], turn.get("error") or event.get("message") or "Umeko Pi runtime exited", -32603)
             elif event.get("failed") or event.get("error"):
                 self.error(turn["id"], event.get("error") or "Umeko assistant failed", -32603)
             else:

@@ -15,6 +15,8 @@ import {
   NETWORK_RETRY,
   buildLargeWriteRecoveryMessage,
   buildStagedContinuation,
+  QUOTA_MARKER,
+  displayError,
   extractWritePath,
   isWriteToolCall,
   normalizeStreamMaxRetries,
@@ -37,6 +39,7 @@ import { createSandboxPreparation, resolveOrdinaryBash, prepareSandboxSearch, re
   windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
 import { DATABASE_SERVER_NAME, LazyDatabaseMcpTransport } from "./database-mcp.mjs";
+import { toolFailureExtension } from "./tool-failures.mjs";
 import { clipText, toolPreview } from "./tool-spill.mjs";
 import { databaseTraceResult, desktopMcp, isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
@@ -610,7 +613,6 @@ const promptControllers = new WeakMap();
 const coordinatorResources = new WeakMap();
 const loopReview=createLoopReview({emit});
 const widgetMessages=createWidgetMessages({getSession:()=>runtime?.session,emit,prepareGroupChat: enableGroupChatTool});
-const QUOTA_MARKER = "[Umeko:model_quota]";
 let checkpointLocked = false;
 const backgroundResultType = "umeko-background-job-result";
 const activeBackgroundJobs = new Map();
@@ -744,7 +746,11 @@ const backgroundJobs = createBackgroundJobsExtension({ canStart: () => !checkpoi
     if (owner && cleanup.cleanup !== "done") owner.cleanupFailures.push(cleanup);
   },
 });
-globalThis[Symbol.for("umeko:background-jobs-factory")] = backgroundJobs.childExtension;
+function childCommandExtension(pi) {
+  backgroundJobs.childExtension(pi);
+  toolFailureExtension(pi);
+}
+globalThis[Symbol.for("umeko:background-jobs-factory")] = childCommandExtension;
 registerSessionResourceCleanup(id => {
   backgroundJobs.disposeChild(id)?.catch(error => emit({ type: "notice", message: String(error) }));
 });
@@ -1100,7 +1106,7 @@ async function bindSession(session) {
     emit({ type: "message", role: message.role, text: textOf(message.content),
       thinking: thinkingOf(message.content), ...summaryFields(message.content), stopReason: message.stopReason || "",
       quotaExhausted: error.includes(QUOTA_MARKER),
-      error: error.replace(QUOTA_MARKER, "").replace(GATEWAY_TIMEOUT_MARKER, "").trim(),
+      error: displayError(error),
       model: message.model, timestamp: message.timestamp });
   };
   const continuation = gatewayRecovery.bind(session, {emit, retry, publishMessage, blocked: () => blockedSessions.has(session)});
@@ -1268,7 +1274,10 @@ async function bindSession(session) {
     if (sideWorker && message?.usage && message.stopReason !== "error") {
       emit({type: "side_llm_usage", provider: message.provider, model: message.responseModel || message.model, usage: message.usage});
     }
-    const recovering = continuation.observe(event);
+    const activeMaxRetries = session.settingsManager?.getRetrySettings?.()?.maxRetries ?? streamMaxRetriesFor(session.model?.id);
+    const willRetry = event.type === "message_end" && session.autoRetryEnabled && session.retryAttempt < activeMaxRetries &&
+      isRetryableAssistantError(event.message) && !isContextOverflow(event.message, session.model?.contextWindow || 128000);
+    const recovering = continuation.observe(event, willRetry);
     if (event.type === "message_end" && ["user", "assistant"].includes(event.message.role)) {
       // Pi persists after notifying listeners. Read the new leaf in the next
       // microtask, after that append, without rebuilding its complete branch.
@@ -1372,10 +1381,7 @@ async function bindSession(session) {
       patchFiles: event.toolName === APPLY_PATCH && event.type === "tool_execution_end" && !event.isError ? event.result?.details?.patchFiles : undefined,
       taskStep: trackingTask && event.type === "tool_execution_update" ? false : undefined,
       state: event.type === "tool_execution_end" ? event.isError ? "error" : "done" : "running" });
-    const activeMaxRetries = session.settingsManager?.getRetrySettings?.()?.maxRetries ?? streamMaxRetriesFor(session.model?.id);
-    const willRetry = event.type === "message_end" && session.autoRetryEnabled && session.retryAttempt < activeMaxRetries &&
-      isRetryableAssistantError(event.message) && !isContextOverflow(event.message, session.model?.contextWindow || 128000);
-    if (event.type === "message_end" && !willRetry && !recovering) publishMessage(event.message);
+    if (event.type === "message_end" && !(willRetry && session.autoRetryEnabled) && !recovering) publishMessage(event.message);
     if (event.type === "compaction_start") startCompaction(event.reason);
     if (event.type === "compaction_end") finishCompaction(event);
     if (["auto_retry_start", "summarization_retry_scheduled"].includes(event.type)) {
@@ -1758,7 +1764,7 @@ async function restoreSubagentSession(child, context, customTools) {
         factory: createToolPermissionExtension({getPolicy:()=>childPermissionPolicy(currentToolPolicy())}) },
       userHooks.extension(true),
       { name: "umeko-control", builtin: true, replaceable: false, factory: auxiliaryVision.toolExtension },
-      { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.childExtension },
+      { name: "background-jobs", builtin: true, replaceable: false, factory: childCommandExtension },
       { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => policy.getShellPath()) },
       ...(!hasRemoteWorkspace(config.remoteWorkspace) ? [
             codeIntelExtension(config.dataDir),
@@ -2174,6 +2180,7 @@ async function init(input, testExtensions = []) {
             if (remoteWorkspaceEnabled) remoteEnvironments.extension(pi);
           } },
           { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.extension },
+          { name: "tool-failures", hidden: true, replaceable: false, factory: toolFailureExtension },
           { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => settings.getShellPath()) },
           { name: "subagents", builtin: true, replaceable: true, factory: pi =>
             // A worktree would be a local folder; remote sub-agents work in the server project instead.
@@ -2539,9 +2546,12 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
         result: toolPreview(message.output),
       }] };
     }
-    const row = {role: message.role, text: textOf(message.content) || (message.stopReason === "aborted" ? "" : message.errorMessage || ""), error: message.stopReason !== "aborted" && !!message.errorMessage, entryId:e.id, timestamp:message.timestamp || e.timestamp};
+    const error = message.stopReason === "aborted" ? "" : message.errorMessage || "";
+    const errorMessage = displayError(error);
+    const text = textOf(message.content);
+    const row = {role: message.role, text: error && text ? displayError(text) : text || errorMessage, error: !!error, entryId:e.id, timestamp:message.timestamp || e.timestamp};
     if (message.role === "user" && typeof message.fromPet === "boolean") row.fromPet = message.fromPet;
-    if (row.error) row.errorMessage = message.errorMessage;
+    if (row.error) row.errorMessage = errorMessage;
     if (message.role === "assistant") row.stopReason = message.stopReason || "";
     const thinking = thinkingOf(message.content);
     if (thinking) Object.assign(row, {thinking}, summaryFields(message.content));
