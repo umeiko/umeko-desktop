@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile, rm } from "node:fs/promises";
 import { test } from "node:test";
+import { toolFailureExtension } from "../runtime/tool-failures.mjs";
 import { createBackgroundJobsExtension, createJobManager, DEFAULT_YIELD_MS } from "../runtime/background-jobs.mjs";
 
 test("background commands keep interactive stdin while foreground commands start at EOF", async () => {
@@ -33,6 +34,90 @@ test("background commands keep interactive stdin while foreground commands start
   }
 });
 
+test("a fifteen-second command completes in the default foreground window", async t => {
+  assert.ok(DEFAULT_YIELD_MS >= 20_000 && DEFAULT_YIELD_MS <= 30_000);
+  const adapter = createBackgroundJobsExtension();
+  t.after(() => adapter.dispose("medium", { removeDirectory: true }));
+  const chunks = [];
+  const result = await adapter.foreground({ sessionId: "medium", command: "sleep 15; printf done",
+    onData: chunk => chunks.push(chunk) });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.commandSession, undefined);
+  assert.equal(Buffer.concat(chunks).toString(), "done");
+});
+
+test("silent handoff warns without stopping and active streams reset inactivity", async t => {
+  const adapter = createBackgroundJobsExtension();
+  const jobs = await adapter.getManager("quiet");
+  t.after(() => adapter.dispose("quiet", { removeDirectory: true }));
+  const chunks = [];
+  const { commandSession } = await adapter.foreground({ sessionId: "quiet", command: "sleep 30",
+    yieldMs: 500, silentTimeoutMs: 200, onData: chunk => chunks.push(chunk) });
+  assert.equal(commandSession.status, "running");
+  assert.match(Buffer.concat(chunks).toString(), /No new stdout or stderr.*deadlock/);
+  assert.ok(commandSession.silentMs >= 200);
+  assert.match(jobs.status(commandSession.id).warning, /deadlock/);
+  const quiet = await jobs.wait(commandSession.id, { timeoutMs: 1 });
+  assert.equal(quiet.timedOut, true);
+  assert.match(quiet.warning, /input prompt/);
+  await jobs.kill(commandSession.id);
+
+  for (const stream of ["1", "2"]) {
+    const live = await jobs.start({ command: 'while read -r line; do printf x >&' + stream + '; done',
+      stdinOpen: true, silentTimeoutMs: 300 });
+    const silent = await jobs.wait(live.id, { timeoutMs: 400 });
+    assert.ok(silent.warning);
+    for (let i = 0; i < 6; i++) {
+      await jobs.write(live.id, "tick\n");
+      const active = await jobs.wait(live.id, { timeoutMs: 120 });
+      assert.equal(active.status, "running");
+      assert.equal(active.warning, undefined);
+      assert.ok(active.lastOutputAt > silent.lastOutputAt);
+    }
+    assert.ok((await jobs.wait(live.id, { timeoutMs: 500 })).warning);
+    assert.ok((await jobs.read(live.id)).warning);
+    await jobs.kill(live.id);
+  }
+});
+
+test("hard timeout takes precedence over a longer foreground wait", async t => {
+  const adapter = createBackgroundJobsExtension();
+  t.after(() => adapter.dispose("short", { removeDirectory: true }));
+  await assert.rejects(adapter.foreground({ sessionId: "short", command: "sleep 10",
+    timeout: 0.3, timeoutMs: 300, yieldMs: 90_000, onData() {} }), /timeout:0.3/);
+});
+
+test("repeated failures preserve JSON and reset on success, user input and session changes", () => {
+  const handlers = {};
+  toolFailureExtension({ on(name, handler) { handlers[name] = handler; } });
+  const details = { code: 1 }, structuredContent = { error: "missing" };
+  const content = [{ type: "text", text: JSON.stringify(structuredContent) }];
+  const fail = (path = "file") => handlers.tool_result({ toolName: "read", input: { path },
+    isError: true, details, structuredContent, content });
+  assert.equal(fail(), undefined);
+  assert.equal(fail(" file "), undefined);
+  for (const attempt of [3, 4]) {
+    const result = fail();
+    assert.equal(result.content.length, 2, String(attempt));
+    assert.deepEqual(JSON.parse(result.content[0].text), structuredContent);
+    assert.match(result.content[1].text, /re-read.*different approach/);
+    assert.equal(result.details, details);
+    assert.equal(result.structuredContent, structuredContent);
+    assert.equal(content.length, 1);
+  }
+  assert.equal(fail("other"), undefined);
+  handlers.tool_result({ isError: false });
+  assert.equal(fail(), undefined);
+  assert.equal(fail(), undefined);
+  handlers.message_start({ message: { role: "user" } });
+  assert.equal(fail(), undefined);
+  assert.equal(fail("other"), undefined);
+  assert.equal(fail(), undefined);
+  assert.ok(fail());
+  handlers.session_start();
+  assert.equal(fail(), undefined);
+});
+
 test("a long explicit timeout remains a hard deadline after yielding", async () => {
   const states = [];
   const adapter = createBackgroundJobsExtension({ onBackgroundChange: (id, job) => states.push({ id, job }) });
@@ -40,7 +125,7 @@ test("a long explicit timeout remains a hard deadline after yielding", async () 
   try {
     const pending = adapter.foreground({
       sessionId: "deadline", command: "sleep 45", cwd: process.cwd(), onData() {},
-      timeoutMs: DEFAULT_YIELD_MS + 1500,
+      yieldMs: 1000, timeoutMs: 2500,
     });
     const launchDeadline = Date.now() + 5000;
     while (!jobs.list().length && Date.now() < launchDeadline) await new Promise(done => setTimeout(done, 10));

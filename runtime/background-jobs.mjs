@@ -1,6 +1,7 @@
 // Command sessions, bounded collection and yield adapted from OpenAI Codex,
 // rust-v0.172.0: codex-rs/core/src/unified_exec/. See licenses/codex-NOTICE.txt.
-import { mkdtemp, open, rm, rmdir, lstat } from "node:fs/promises";
+import { mkdtemp, open, rm, rmdir, lstat, stat } from "node:fs/promises";
+import { statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,7 +31,48 @@ function extending(cluster) {
 const monitorInputLimit = 16 * 1024;
 const monitorInputJobs = 32;
 const expiredLogs = "BACKGROUND_JOB_LOGS_EXPIRED";
-export const DEFAULT_YIELD_MS = 10_000;
+export const DEFAULT_YIELD_MS = 25_000;
+const defaultSilentMs = 25_000;
+
+// All launchers write directly to files. Windows can defer mtime updates until
+// close, so observe byte growth independently of the reader's byte cursors.
+function trackOutput(job) {
+  if (!job.silentTimeoutMs) return;
+  const interval = Math.min(5000, Math.max(25, Math.floor(job.silentTimeoutMs / 4)));
+  async function sample() {
+    try {
+      const [out, err] = await Promise.all([stat(job.logPath), stat(job.errPath)]);
+      const bytes = out.size + err.size;
+      if (bytes > job.outputBytes) {
+        job.lastOutputAt = Date.now();
+        job.outputBytes = bytes;
+      }
+    } catch {
+      // An unavailable log is not evidence of silence.
+      job.lastOutputAt = Date.now();
+    }
+    if (job.status === "running") job.outputTimer = setTimeout(sample, interval).unref();
+  }
+  job.outputTimer = setTimeout(sample, interval).unref();
+}
+
+function activity(job) {
+  if (!job.silentTimeoutMs || job.status !== "running" || job.stopping) return {};
+  const lastOutputAt = job.lastOutputAt ?? job.startedAt;
+  const silentMs = Date.now() - lastOutputAt;
+  if (silentMs < job.silentTimeoutMs) return { lastOutputAt };
+  // Recheck only a potential warning. Output may have resumed between samples.
+  try {
+    const bytes = statSync(job.logPath).size + statSync(job.errPath).size;
+    if (bytes > job.outputBytes) {
+      job.outputBytes = bytes;
+      job.lastOutputAt = Date.now();
+      return { lastOutputAt: job.lastOutputAt };
+    }
+  } catch { return {}; }
+  return { lastOutputAt, silentMs,
+    warning: `No new stdout or stderr for ${(silentMs / 1000).toFixed(1)}s. Check for an input prompt or deadlock before waiting longer. The command is still running.` };
+}
 
 let gbkDecoder, strictGbkDecoder;
 function tryGbk(bytes) {
@@ -118,7 +160,7 @@ export async function observeOutput(command, cwd, expectedOutput) {
 
 const snapshot = job => ({ id: job.id, command: job.command, cwd: job.cwd, pid: job.pid,
   status: job.status, exitCode: job.exitCode, signal: job.signal, shell: job.shellName,
-  startedAt: job.startedAt, completedAt: job.completedAt,
+  startedAt: job.startedAt, completedAt: job.completedAt, ...activity(job),
   stdoutPath: job.logPath, stderrPath: job.errPath, ...(job.error ? { error: job.error } : {}),
   ...(job.reason ? { reason: job.reason } : {}),
   ...(job.artifact && {artifact:job.artifact}),
@@ -148,7 +190,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     }
   }
   async function start({ command, cwd: workingDirectory = cwd, workspace = cwd, env, shellPath: sessionShellPath = shellPath,
-    shellName = "bash", shellConfig, timeoutMs, signal, toolCallId, owner, outputEncoding, expectedOutput, stdinOpen = false, background = false } = {}) {
+    shellName = "bash", shellConfig, timeoutMs, silentTimeoutMs = defaultSilentMs, signal, toolCallId, owner, outputEncoding, expectedOutput, stdinOpen = false, background = false } = {}) {
     if (disposed) throw new Error("Background job manager is closed");
     if (signal?.aborted) throw new Error("aborted");
     if (typeof command !== "string" || !command.trim()) throw new Error("A command is required");
@@ -196,7 +238,8 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       throw error;
     }
     const job = { id, command, cwd: workingDirectory, child, shellName, logPath, errPath, toolCallId, owner, outputEncoding, stdinOpen,
-      status: "running", exitCode: null, signal: null, startedAt: Date.now(),
+      status: "running", exitCode: null, signal: null, startedAt: Date.now(), outputBytes: 0,
+      silentTimeoutMs: Math.max(0, Math.min(silentTimeoutMs, 86_400_000)),
       sandboxNotice: [notice, launch.notice].filter(Boolean).join("\n") };
     registry.jobs.set(id, job);
     registry.totalStarted++;
@@ -230,6 +273,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       if (inspectOutput) job.artifact = await inspectOutput();
       job.status = result.cleanup !== "done" ? "failed" : job.reason ? "killed" : result.code === 0 ? "completed" : "failed";
       job.completedAt = Date.now();
+      clearTimeout(job.outputTimer);
       onCleanup?.(job);
       if (job.background) publishBackground(job);
       return snapshot(job);
@@ -244,6 +288,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       throw new Error(signal?.aborted ? "aborted" : job.error || "Failed to spawn command");
     }
     if (signal?.aborted) throw new Error("aborted");
+    if (job.status === "running") trackOutput(job);
     if (background) detach(id);
     return snapshot(job);
   }
@@ -482,6 +527,7 @@ const parameters = { type: "object", properties: {
   stdoutOffset: { type: "integer", minimum: 0, description: "Byte cursor returned by the previous read" },
   stderrOffset: { type: "integer", minimum: 0, description: "Byte cursor returned by the previous read" },
   maxBytes: { type: "integer", minimum: 1, maximum: 1048576, description: "Maximum bytes per stream for a read" },
+  silentTimeoutMs: { type: "integer", minimum: 0, maximum: 86400000, description: "For start, warn on inspection after this many milliseconds without stdout or stderr (default 25000, 0 disables). Never stops the job." },
   timeoutMs: { type: "integer", minimum: 0, maximum: 60000, description: "Maximum time to wait for exit in milliseconds" },
 }, required: ["action"] };
 
@@ -525,7 +571,7 @@ export function createBackgroundJobsExtension(options = {}) {
     const retries = await Promise.allSettled(directories.map(directory => rm(directory, { recursive: true, force: true })));
     return results.concat(retries);
   }
-  async function foreground({ signal, timeout, onData, owner, sessionId: id, waitForExit = false, ...request }) {
+  async function foreground({ signal, timeout, yieldMs, onData, owner, sessionId: id, waitForExit = false, ...request }) {
     const jobs = await getManager(id);
     const job = await jobs.start({ ...request, signal, owner });
     let cancelled;
@@ -533,7 +579,11 @@ export function createBackgroundJobsExtension(options = {}) {
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
     try {
-      const state = await jobs.wait(job.id, { timeoutMs: waitForExit ? Infinity : DEFAULT_YIELD_MS, signal });
+      const delay = Number.isFinite(yieldMs) ? Math.max(0, Math.min(60_000, Math.trunc(yieldMs))) : DEFAULT_YIELD_MS;
+      // When the hard deadline comes first, let the kill timer finish cleanup
+      // instead of racing it and returning a running session during teardown.
+      const untilExit = waitForExit || request.timeoutMs <= delay;
+      const state = await jobs.wait(job.id, { timeoutMs: untilExit ? Infinity : delay, signal });
       let chunk = await jobs.read(job.id, { maxBytes: modelBytesPerStream });
       if (signal?.aborted || chunk.reason === "aborted") throw new Error("aborted");
       if (chunk.status !== "running" && chunk.reason === "timeout") throw new Error(`timeout:${timeout}`);
@@ -542,9 +592,11 @@ export function createBackgroundJobsExtension(options = {}) {
       if (state.timedOut && chunk.status === "running") {
         if (chunk.stdout) onData(Buffer.from(chunk.stdout));
         if (chunk.stderr) onData(Buffer.from(`${chunk.stdout ? "\n" : ""}${chunk.stderr}`));
+        if (chunk.warning) details.push(chunk.warning);
         if (details.length) onData(Buffer.from(`\n${details.join("\n")}\n`));
         jobs.detach(job.id);
         return { exitCode: null, commandSession: {
+          ...(chunk.warning && { warning: chunk.warning, silentMs: chunk.silentMs, lastOutputAt: chunk.lastOutputAt }),
           id: job.id, status: "running", stdoutOffset: chunk.stdoutOffset, stderrOffset: chunk.stderrOffset,
           stdoutPath: job.stdoutPath, stderrPath: job.stderrPath, hasMore: chunk.hasMore,
         } };
@@ -595,7 +647,7 @@ export function createBackgroundJobsExtension(options = {}) {
             const env = await options.getEnvironment?.(ctx, shellPath, shellName);
             const workspace = ctx?.cwd || options.cwd || process.cwd();
             result = await jobs.start({ command: input.command, env, shellPath, shellName, signal, toolCallId,
-              expectedOutput: input.expectedOutput, outputEncoding: input.output_encoding, stdinOpen: true, background: true,
+              silentTimeoutMs: input.silentTimeoutMs, expectedOutput: input.expectedOutput, outputEncoding: input.output_encoding, stdinOpen: true, background: true,
               workspace, cwd: resolve(workspace, input.cwd || ".") });
           }
           else if (input.action === "list") result = jobs.list();
