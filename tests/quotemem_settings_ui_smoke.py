@@ -87,7 +87,28 @@ try:
     match = find('settingsSearchResult_quotemem').property('modelData')
     assert match['title'] == '长期记忆'
     search.setProperty('text', '')
-    QTest.qWait(100)
+    QTest.mouseMove(window, QPoint(50, 40))
+    QTest.qWait(150)
+    # Guidance stays beside each setting without changing it or expanding the card.
+    first = find('quoteMemEnabledHelp')
+    privacy_help = find('quoteMemPrivacyHelp')
+    row_y = privacy_help.mapToScene(privacy_help.boundingRect().center()).y()
+    QTest.mouseMove(window, first.mapToScene(first.boundingRect().center()).toPoint())
+    QTest.qWait(500)
+    assert first.property('pinned')
+    assert '记忆系统' in find('helpText_quoteMemEnabledHelp').property('text')
+    assert privacy_help.mapToScene(privacy_help.boundingRect().center()).y() == row_y
+    QTest.mouseMove(window, QPoint(50, 40))
+    QTest.qWait(400)
+    assert not first.property('pinned')
+    click('quoteMemPrivacyHelp')
+    assert privacy_help.property('pinned')
+    assert '密码' in find('helpText_quoteMemPrivacyHelp').property('text')
+    click('quoteMemPrivacyHelp')
+    assert not privacy_help.property('pinned')
+    assert '自动启动' in find('quoteMemComponentsHelp').property('help')
+    assert '费用' in find('quoteMemChatHelp').property('help')
+    assert '记忆库' in find('quoteMemEmbeddingHelp').property('help')
     privacy = find('quoteMemKeepPrivacyData')
     assert not privacy.property('checked')
     for keep in (True, False):
@@ -100,6 +121,7 @@ try:
     assert console.property('text') == '打开 QuoteMem 管理页'
     manager = backend.localCapabilities
     if manager.platform in ('windows-x64', 'macos-arm64'):
+        assert '24' in find('quoteMemUpdateHelp').property('help')
         auto = find('quoteMemAutoUpdate')
         assert auto.property('checked')
         for enabled in (False, True):

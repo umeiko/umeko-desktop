@@ -271,7 +271,7 @@ def launch(stack, args, env, pipe=False, *, stderr=subprocess.DEVNULL):
 
 
 START_ERRORS = {
-    'schema_mismatch': '当前 QuoteMem 无法打开此版本的记忆库。请保留原目录，在下方下载兼容更新。若已是最新版，请检查记忆库版本或备份。',
+    'schema_mismatch': '记忆库版本不兼容。请保留原目录并下载兼容更新。若已是最新版，请检查记忆库版本或备份。',
     'storage_full': '记忆库所在磁盘空间不足，无法升级。请释放空间后重新启动 QuoteMem。',
     'provider_unavailable': '模型服务不可用，请检查服务地址、模型 ID 和 API Key',
     'schema_invalid': 'QuoteMem 配置无效，请检查模型地址和向量维度',

@@ -53,10 +53,28 @@ Column {
         font.pixelSize: Theme.font(12)
         color: Theme.muted
     }
-    component Title: Caption {
-        color: Theme.ink
-        font.pixelSize: Theme.font(14)
-        font.weight: Font.DemiBold
+    component Title: RowLayout {
+        id: heading
+        required property string text
+        required property string help
+        required property string helpId
+        Layout.fillWidth: true
+        spacing: 4
+        Caption {
+            Layout.fillWidth: false
+            Layout.minimumWidth: 0
+            text: heading.text
+            color: Theme.ink
+            font.pixelSize: Theme.font(14)
+            font.weight: Font.DemiBold
+        }
+        HelpButton {
+            objectName: heading.helpId
+            help: heading.help
+            Accessible.name: heading.text
+            Accessible.description: help
+        }
+        Item { Layout.fillWidth: true }
     }
     component DownloadRow: RowLayout {
         required property string title
@@ -127,7 +145,15 @@ Column {
             values[roleName + "Clear"] = clearKey
         }
         function resetKey() { secret.clear(); clearKey = false }
-        Title { text: route.title }
+        Title {
+            text: route.title
+            helpId: route.isEmbedding ? "quoteMemEmbeddingHelp" : "quoteMemChatHelp"
+            help: route.isEmbedding
+                ? I18n.t("嵌入模型按语义检索记忆。首次建库会多次调用模型，可能产生费用。更换服务、模型或维度会切换记忆库，切回即可恢复原库。")
+                  + (route.sourceId === "default" ? "\n\n" + I18n.t("默认使用已有供应商和密钥，无需下载模型。未指定维度时使用 1024 维。") : "")
+                : I18n.t("所选模型会收到对话文本，提炼并审核记忆。使用付费 API 可能产生费用。")
+                  + (route.custom ? "" : "\n\n" + I18n.t("Umeko 模型网关仅在本机开放，自动映射专用 ID。"))
+        }
         RowLayout {
             Layout.fillWidth: true
             spacing: 12
@@ -310,8 +336,15 @@ Column {
             spacing: 10
             RowLayout {
                 Layout.fillWidth: true
-                Title { text: I18n.t("启用长期记忆") }
+                Title {
+                    text: I18n.t("启用长期记忆")
+                    helpId: "quoteMemEnabledHelp"
+                    help: I18n.t("桌面对话会跨项目保存和调用记忆，也可要求助手遗忘。悬停在自己的消息上，点击「记忆系统」查看详情。关闭功能或删除对话不会清除记忆。")
+                }
                 Text {
+                    Layout.minimumWidth: 0
+                    Layout.maximumWidth: root.width * 0.42
+                    wrapMode: Text.Wrap
                     text: root.phase
                     color: root.status.phase === "ready" ? Theme.accent : Theme.muted
                     font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
@@ -330,15 +363,13 @@ Column {
                     }
                 }
             }
-            Caption {
-                text: I18n.t("普通桌面对话可自动记录、召回和按要求遗忘记忆。将鼠标悬停在自己的消息上，点击「记忆系统」可查看召回内容或遗忘回执。不同项目共用记忆。关闭功能或删除聊天不会删除已保存的记忆。")
-            }
-            Caption {
-                text: I18n.t("首次建库会多次调用嵌入模型。对话文本会发送至所选模型，使用付费 API 可能产生费用。")
-            }
             RowLayout {
                 Layout.fillWidth: true
-                Title { text: I18n.t("保存未脱敏原文") }
+                Title {
+                    text: I18n.t("保存未脱敏原文")
+                    helpId: "quoteMemPrivacyHelp"
+                    help: I18n.t("密码、密钥、邮箱和手机号等会原样保存在本地，其他项目也可能显示。关闭后仅隐藏已保存的敏感信息，原文仍会保留。")
+                }
                 Toggle {
                     objectName: "quoteMemKeepPrivacyData"
                     Accessible.name: I18n.t("保存未脱敏原文")
@@ -349,9 +380,6 @@ Column {
                         root.memory.save({keepPrivacyData: value})
                     }
                 }
-            }
-            Caption {
-                text: I18n.t("开启后，本地记忆库会保留密码、密钥、邮箱和手机号等原文，跨项目召回时可能显示。关闭后隐藏已保存的敏感值，不会删除它们。")
             }
             Caption {
                 visible: !!root.status.error
@@ -365,13 +393,9 @@ Column {
                     objectName: "quoteMemServiceAction"
                     text: I18n.t("打开 QuoteMem 管理页")
                     glyph: "external-link"
+                    hint: enabled ? I18n.t("在浏览器中查看和管理记忆") : root.saved.enabled ? root.phase : I18n.t("启用长期记忆后可打开")
                     enabled: root.status.phase === "ready"
                     onClicked: root.memory.openConsole()
-                }
-                Caption {
-                    visible: root.status.phase !== "failed"
-                    text: root.status.phase === "ready" ? I18n.t("在浏览器中查看和管理记忆")
-                          : root.saved.enabled ? root.phase : I18n.t("启用长期记忆后可打开")
                 }
                 ActionButton {
                     visible: root.status.phase === "failed"
@@ -388,7 +412,11 @@ Column {
             spacing: 10
             RowLayout {
                 Layout.fillWidth: true
-                Title { text: I18n.t("本地能力管理") }
+                Title {
+                    text: I18n.t("本地能力管理")
+                    helpId: "quoteMemComponentsHelp"
+                    help: I18n.t("QuoteMem 在本机管理记忆。使用本地向量检索时还需下载嵌入模型。已启用的服务会在组件就绪后自动启动。")
+                }
                 ActionButton {
                     objectName: "quoteMemDownload"
                     visible: root.supported && root.missing
@@ -409,15 +437,10 @@ Column {
                 visible: root.supported
                 Layout.fillWidth: true
                 spacing: 12
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-                    Title { text: I18n.t("自动更新 QuoteMem") }
-                    Caption {
-                        text: root.update.enabled
-                              ? I18n.t("启动后及每隔 24 小时检查官方发布。自动安装同系列稳定补丁，空闲时切换。")
-                              : I18n.t("仅在点击时检查更新")
-                    }
+                Title {
+                    text: I18n.t("自动更新 QuoteMem")
+                    helpId: "quoteMemUpdateHelp"
+                    help: I18n.t("启动时和每隔 24 小时检查更新。仅自动安装同系列稳定补丁，空闲时生效。关闭后仍可手动检查。")
                 }
                 Toggle {
                     objectName: "quoteMemAutoUpdate"
@@ -477,10 +500,9 @@ Column {
                 color: Theme.danger
             }
             Caption {
-                visible: !root.supported || root.missing
-                text: !root.assets.platform ? (root.assets.error || I18n.t("正在检查本地组件…")) : !root.supported
-                      ? I18n.t("当前仅提供 Windows x64 和 Apple 芯片 Mac 的服务包。")
-                      : I18n.t("从本地能力管理下载所需组件。启用后，组件就绪时会自动启动。")
+                visible: !root.supported
+                text: !root.assets.platform ? (root.assets.error || I18n.t("正在检查本地组件…"))
+                      : I18n.t("当前仅提供 Windows x64 和 Apple 芯片 Mac 的服务包。")
             }
         }
     }
@@ -505,10 +527,10 @@ Column {
                 Caption {
                     color: root.hub.model && !root.validHub ? Theme.danger : Theme.muted
                     text: !root.hub.model
-                          ? I18n.t("还没有可用的默认嵌入模型。可在多模态能力中添加 API，也可选择 Haidass 本地向量。")
+                          ? I18n.t("请设置默认嵌入模型，或选择本地向量。")
                           : !root.validHub
                           ? I18n.t("QuoteMem 仅支持 1024 或 2048 维，请调整默认维度或换用其他模型。")
-                          : root.hub.providerName + " · " + root.hub.dimensions + "  " + I18n.t("复用默认供应商与密钥，无需下载向量权重。维度留空时请求 1024 维。")
+                          : root.hub.providerName + " · " + root.hub.dimensions
                 }
                 ActionButton {
                     objectName: "quoteMemEmbeddingSettings"
@@ -528,13 +550,9 @@ Column {
                 Caption { visible: embedding.custom; text: I18n.t("发送 dimensions 参数"); horizontalAlignment: Text.AlignRight }
                 Toggle { id: sendDims; visible: embedding.custom; Component.onCompleted: checked = root.saved.sendDimensions }
             }
-            Caption {
-                text: I18n.t("更换向量服务、模型或维度会使用独立记忆库，切回后可继续使用原库。")
-            }
             RowLayout {
                 Layout.fillWidth: true
-                Caption { text: I18n.t("Umeko 模型网关仅在本机开放，自动映射专用 ID。"); visible: !chat.custom || !embedding.custom }
-                Item { Layout.fillWidth: true; visible: chat.custom && embedding.custom }
+                Item { Layout.fillWidth: true }
                 ActionButton {
                     objectName: "quoteMemSave"
                     primary: true
