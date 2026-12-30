@@ -1,3 +1,5 @@
+import ast
+import re
 import runpy
 import shutil
 import tempfile
@@ -31,6 +33,34 @@ MANIFEST = f'releases/{RELEASE_NAME}/node_modules/example/package.json'
 
 
 class RuntimeResourcesTest(unittest.TestCase):
+    def test_builds_bundle_runtime_modules(self):
+        required = {path.name for path in collect_resources(ROOT)
+                    if path.parent == Path('.') and path.suffix == '.mjs'}
+        self.assertIn('subagent-defaults.mjs', required)
+
+        spec = (ROOT / 'scripts/umeko-windows.spec').read_text(encoding='utf-8')
+        declarations = {
+            node.targets[0].id: ast.literal_eval(node.value)
+            for node in ast.parse(spec).body if isinstance(node, ast.Assign)
+            and getattr(node.targets[0], 'id', None) in ('runtime_files', 'data_files')
+        }
+        windows = set(declarations['runtime_files'])
+        for pattern, destination in declarations['data_files']:
+            if destination == 'runtime':
+                windows.update(path.name for path in ROOT.glob(pattern))
+        self.assertFalse(required - windows, sorted(required - windows))
+
+        # PowerShell invokes the spec before copying additional resources.
+        ps = (ROOT / 'build.ps1').read_text(encoding='utf-8')
+        self.assertRegex(ps, r'(?m)^\s*& .* -m PyInstaller .* scripts/umeko-windows\.spec$')
+        self.assertIn("Copy-Item -LiteralPath 'runtime/subagent-defaults.mjs'", ps)
+
+        shell = (ROOT / 'build.sh').read_text(encoding='utf-8')
+        unix = set(re.findall(r"--add-data 'runtime/([^/']+\.mjs):runtime'", shell))
+        if ".glob('remote-*.mjs')" in shell:
+            unix.update(path.name for path in (ROOT / 'runtime').glob('remote-*.mjs'))
+        self.assertFalse(required - unix, sorted(required - unix))
+
     def test_collects_actual_runtime_resources(self):
         expected = {
             'auxiliary-vision.mjs', 'command-output.mjs', 'generation.mjs',

@@ -31,6 +31,7 @@ runtime_files = (
     'session-archive.mjs',
     'session-fork.mjs',
     'update-engine.mjs',
+    'package-install.mjs',
     'pet-catalog.mjs',
     'update-cleanup.mjs',
     'widget-market.mjs',
@@ -59,6 +60,7 @@ runtime_files = (
     'side-chat.mjs',
     'mcp-connection-pool.mjs',
     'windows-sandbox-mcp.mjs',
+    'windows-sandbox.mjs',
     'process-guard.mjs',
     'tool-permissions.mjs',
     'apply-patch.mjs',
@@ -71,6 +73,7 @@ runtime_files = (
     'subagent-admission.mjs',
     'subagent-sdk.mjs',
     'subagent-settings.mjs',
+    'subagent-defaults.mjs',
     'rpc-ui.mjs',
     'provider-policy.mjs',
     'resources.mjs',
@@ -87,6 +90,8 @@ runtime_files = (
     'external-pi-extension.mjs',
 )
 data_files = (
+    ('runtime/remote-*.mjs', 'runtime'),
+    ('runtime/remote-exec-assets.json', 'runtime'),
     ('runtime/skills', 'runtime/skills'),
     ('bundled-skills', 'bundled-skills'),
     ('cowork-skills', 'cowork-skills'),
