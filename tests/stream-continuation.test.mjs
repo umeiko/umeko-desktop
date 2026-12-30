@@ -34,8 +34,14 @@ test("staged context preserves progress without copying credentials", () => {
   assert.doesNotMatch(JSON.stringify(result), /private-value|sensitive-value/);
 });
 
+const escapedSecrets = [
+  '--token "first \\"second', 'api_key="part1 \\"part2', "access_token='a \\'b",
+  '--token "first \\"second"', 'api_key="part1 \\"part2"', "access_token='a \\'b'",
+];
+
 test("all recovery surfaces redact credentials before clipping", () => {
   for (const secret of [
+    ...escapedSecrets,
     '--token "first second', 'api_key="first second', "access_token='part1 part2",
     'Bearer "first second', "Bearer 'part1 part2", "--token 'part1 part2",
     "Authorization: Bearer private.value", "sk-private.value.more", "https://user:private@host/",
@@ -62,16 +68,23 @@ test("all recovery surfaces redact credentials before clipping", () => {
     assert.match(staged.details.confirmedTools[0], /\[redacted\]/);
     assert.match(staged.details.unconfirmedTools[0], /\[redacted\]/);
     assert.match(staged.content, /partial .*\[redacted\]/);
+    if (escapedSecrets.includes(secret)) {
+      assert.deepEqual(staged.details.confirmedTools, ["run(fetch [redacted])"]);
+      assert.deepEqual(staged.details.unconfirmedTools, ["run(fetch [redacted])"]);
+      assert.ok(staged.content.includes('Interrupted excerpt: "partial [redacted]"'));
+      assert.equal(staged.content.split("run(fetch [redacted])").length - 1, 3);
+    }
   }
 });
 
 test("display errors scrub truncated values through the line ending only", () => {
   for (const secret of ['--token "first second', 'api_key="first second', "access_token='part1 part2",
-    'Bearer "first second', "Bearer 'part1 part2"]) {
+    'Bearer "first second', "Bearer 'part1 part2", '--token "first\\', ...escapedSecrets]) {
     assert.equal(displayError("[Umeko:stream_disconnect] " + secret), "[redacted]");
     assert.equal(displayError(secret + "\r\nHTTP 401"), "[redacted]\r\nHTTP 401");
   }
   assert.equal(displayError('Bearer "first second" HTTP 401'), "[redacted] HTTP 401");
+  assert.equal(displayError('--token "first \\"second" HTTP 401'), "[redacted] HTTP 401");
 });
 
 test("retain diagnostic values and HTTP codes only in diagnostic context", () => {
@@ -117,6 +130,8 @@ test("byte counts allow interrupted writes and stream continuation", async () =>
 
 test("terminal errors block large writes even with a disconnect marker", async () => {
   for (const reason of ["HTTP 400", "HTTP 401", "403", "HTTP 404", "invalid request", "AbortError",
+    '{"status":404}', "statusCode=422", "400 malformed request", "401 Invalid credentials",
+    "404 Resource not found", "422 Unprocessable Content",
     "400 Bad Request", "status 400", "status_code=401", "Error 403 Forbidden", "404 Not Found",
     "422 Unprocessable Entity", "invalid_request_error", "authentication_error",
     "aborted", "cancelled", "unauthorized", "authentication failed"]) {

@@ -89,7 +89,8 @@ export function displayError(error) {
 }
 
 // A disconnected stream may end before the closing quote. Stop at the line boundary.
-const QUOTED_VALUE = /"[^"\r\n]*"?|'[^'\r\n]*'?/;
+// A truncated value can end mid-escape, including just before a diagnostic line.
+const QUOTED_VALUE = /(?:"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=[\r\n]|$))|'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|\\?(?=[\r\n]|$)))/;
 const BEARER = new RegExp(String.raw`\bBearer\s+(?:${QUOTED_VALUE.source}|[^\s"',;]+)`, 'gi');
 const SECRET_FLAG = new RegExp(String.raw`--(?:api[_-]?key|token|access[-_]?token|refresh[-_]?token|secret)(?:=|\s+)(?:${QUOTED_VALUE.source}|[^\s"';&]+)`, 'gi');
 const SECRET_FIELD = new RegExp(String.raw`\b(?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret)["']?\s*(?:=|:(?!\s*(?:\d{3}|expired|missing|invalid|required|unauthorized|forbidden)(?:[\s,;:)]|\.(?=\s|$)|$)))\s*(?:${QUOTED_VALUE.source}|[^\s"',;&]+)`, 'gi');
@@ -197,9 +198,9 @@ export function buildStagedContinuation(branch = []) {
 }
 
 const TERMINAL_RECOVERY_ERROR = /\[Umeko:model_quota\]|umeko_tls_certificate|insufficient_quota|quota exceeded|out of budget|billing|usage limit reached|invalid.?api.?key|unauthorized|authentication|\b(?:abort(?:ed|error)?|cancel(?:led|ed|error)?)\b|invalid.?request|invalid.?token|auth.?error|permission.?denied|forbidden|umeko_request_failed|额度不足|余额不足|ERR_TLS_CERT_|UMEKO_CA_|CERTIFICATE_VERIFY_FAILED|SELF_SIGNED_CERT|CERT_UNTRUSTED/i;
-// Some providers prepend only the status to a transport marker.
-const HTTP_ERROR_STATUS = /(?:\b(?:HTTP(?:\/\d+(?:\.\d+)?)?|status(?:[ _]code)?|code|error)\b\s*[:=]?\s*|^\s*(?=\d{3}(?:$|:|\s+(?:ECONNRESET\b|\[Umeko:))))(?:400|401|403|404|422)\b(?!\s*(?:bytes?|more|ms|chars?)\b)/i;
-const HTTP_ERROR_REASON = /\b(?:400\s+Bad Request|401\s+Unauthorized|403\s+Forbidden|404\s+Not Found|422\s+Unprocessable Entity)\b/i;
+// Accept leading or labelled statuses without treating transport counts as HTTP errors.
+const HTTP_ERROR_STATUS = /(?:^\s*|\b(?:HTTP(?:\/[\d.]+)?|(?:http[_-]?)?status(?:[ _-]?code)?|code|error)\b["']?\s*[:=]?\s*["']?)4(?:00|01|03|04|22)\b(?!\s*(?:bytes?|more|ms|chars?|lines?|tokens?|items?)\b)/i;
+const HTTP_ERROR_REASON = /\b(?:400\s+Bad Request|401\s+Unauthorized|403\s+Forbidden|404\s+Not Found|422\s+Unprocessable (?:Entity|Content))\b/i;
 const PAYLOAD_SIZE_WRITE_ERROR = /\b413\b|payload.?too.?large|entity.?too.?large|request.?too.?large|content.?too.?large|body.?too.?large|too.?large|too.?long|max_tokens|output.?token.?limit|length.?limit|truncat|内容过长|请求体过大|超出.*(?:长度|大小|限制)|单次.*(?:过长|过大)/i;
 
 export function isWriteToolCall(name, args = null, rawPrefix = '') {
