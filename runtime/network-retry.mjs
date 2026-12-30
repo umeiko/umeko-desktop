@@ -248,7 +248,7 @@ export function extractWritePath(name, args = null, rawPrefix = '') {
 }
 
 export function isTerminalRecoveryError(errorMessage = '') {
-  const text = String(errorMessage || '');
+  const text = String(errorMessage || '').replaceAll(STREAM_DISCONNECT_MARKER, '').replaceAll(GATEWAY_TIMEOUT_MARKER, '').trimStart();
   return TERMINAL_RECOVERY_ERROR.test(text) || HTTP_ERROR_STATUS.test(text) || HTTP_ERROR_REASON.test(text);
 }
 

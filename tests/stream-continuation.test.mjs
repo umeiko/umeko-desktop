@@ -121,7 +121,8 @@ function recoveryTurn() {
 
 test("byte counts allow interrupted writes and stream continuation", async () => {
   for (const reason of ["IncompleteRead(400 bytes read, 12 more expected)",
-    "IncompleteRead(401 bytes read, 8 more expected)", "IncompleteRead(404 bytes read, 1 more expected)"]) {
+    "IncompleteRead(401 bytes read, 8 more expected)", "IncompleteRead(404 bytes read, 1 more expected)",
+    ...[400, 401, 404].map(bytes => `[Umeko:stream_disconnect] IncompleteRead(${bytes} bytes read, 12 more expected)`)]) {
     assert.equal(canContinueStream(reason), true, reason);
     const result = await recoveryTurn().fail(reason, true);
     assert.equal(result.entries.at(-1).customType, "umeko-write-too-large-recovery");
@@ -135,10 +136,13 @@ test("terminal errors block large writes even with a disconnect marker", async (
     "400 Bad Request", "status 400", "status_code=401", "Error 403 Forbidden", "404 Not Found",
     "422 Unprocessable Entity", "invalid_request_error", "authentication_error",
     "aborted", "cancelled", "unauthorized", "authentication failed"]) {
-    assert.equal(canContinueStream(reason + " [Umeko:stream_disconnect]"), false, reason);
-    const turn = recoveryTurn();
-    assert.equal(await turn.fail(reason + " [Umeko:stream_disconnect]", true), undefined, reason);
-    assert.deepEqual(turn.events, []);
+    for (const message of [reason + " [Umeko:stream_disconnect]", "[Umeko:stream_disconnect] " + reason,
+      "[Umeko:gateway_timeout] " + reason]) {
+      assert.equal(canContinueStream(message), false, message);
+      const turn = recoveryTurn();
+      assert.equal(await turn.fail(message, true), undefined, message);
+      assert.deepEqual(turn.events, []);
+    }
   }
 });
 
