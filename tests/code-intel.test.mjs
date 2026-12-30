@@ -122,6 +122,21 @@ test("byte-limited outlines and references resume at exactly the next record", a
   }
 });
 
+test("escaped sources exceeding the JSON budget preserve the complete AST page", async (t) => {
+  const { cwd, data, find_references } = await setup(t);
+  for (let i = 0; i < 3; i++) await writeFile(join(cwd, i + ".py"), "\x1b".repeat(850000));
+  const page = await find_references({ symbol: "sample", useLsp: true });
+  assert.deepEqual(page, {
+    backend: "tree-sitter",
+    truncated: false,
+    results: [
+      { path: "lib.py", line: 1, column: 5, kind: "definition", scope: "" },
+      { path: "lib.py", line: 2, column: 1, kind: "call", scope: "" },
+    ],
+  });
+  assert.deepEqual(await readdir(data), []);
+});
+
 test("oversized source sets fall back without copying a partial workspace", async (t) => {
   const { cwd, data, find_references } = await setup(t, () => ({
     language: "python", command: [process.execPath, "--input-type=module", "-e", harness],

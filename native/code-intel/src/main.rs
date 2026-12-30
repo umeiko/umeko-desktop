@@ -188,8 +188,24 @@ fn usage(mut n: Node) -> &'static str {
 }
 
 const DEFAULT_MAX_BYTES: u64 = 32_768;
-// Covers the JSON envelope, including a maximal nextOffset and the array brackets.
-const ENVELOPE_BYTES: usize = 96;
+const MAX_SERIALIZED_SOURCES_BYTES: usize = 4 * 1024 * 1024;
+
+fn source_fits(remaining: &mut usize, entry: &Value, first: bool) -> bool {
+    let bytes = entry.to_string().len() + usize::from(!first);
+    let Some(left) = remaining.checked_sub(bytes) else {
+        return false;
+    };
+    *remaining = left;
+    true
+}
+
+fn envelope_bytes(offset: usize, limit: usize) -> usize {
+    // Reserve the largest possible continuation envelope for this request.
+    json!({"backend":"tree-sitter","results":[],"truncated":true,
+           "nextOffset":offset.saturating_add(limit)})
+    .to_string()
+    .len()
+}
 
 struct Page {
     remaining: usize,
@@ -209,6 +225,9 @@ impl Page {
         result
     }
     fn add(&mut self, mut row: Value) {
+        if self.more {
+            return;
+        }
         if self.skip > 0 {
             self.skip -= 1
         } else if self.results.len() < self.limit {
@@ -216,6 +235,18 @@ impl Page {
             if size > self.remaining && !self.results.is_empty() {
                 self.more = true;
                 return;
+            }
+            // Prefer a complete identifier to redundant single-line, global scope metadata.
+            if size > self.remaining && row["scope"] == "" && row["endLine"] == row["line"] {
+                let mut compact = row.clone();
+                let fields = compact.as_object_mut().unwrap();
+                fields.remove("scope");
+                fields.remove("endLine");
+                let compact_size = compact.to_string().len();
+                if compact_size <= self.remaining {
+                    row = compact;
+                    size = compact_size;
+                }
             }
             // Only shorten a record when it cannot fit even on an empty page.
             while size > self.remaining {
@@ -279,6 +310,9 @@ impl Page {
                         .filter(|p| matches!(p.kind(), "export_statement" | "decorated_definition"))
                         .unwrap_or(n);
                     self.add(json!({"path":path,"name":name,"kind":kind,"line":range.start_position().row+1,"endLine":range.end_position().row+1,"scope":context(&scopes)}));
+                    if self.more {
+                        return;
+                    }
                 }
                 if matches!(
                     n.kind(),
@@ -300,6 +334,9 @@ impl Page {
                         definitions.insert(extra.id(), kind);
                         if query.is_none() && (scope.is_empty() || kind == "field") {
                             self.add(json!({"path":path,"name":&text[extra.byte_range()],"kind":kind,"line":n.start_position().row+1,"endLine":n.end_position().row+1,"scope":context(&scopes)}));
+                            if self.more {
+                                return;
+                            }
                         }
                     }
                 }
@@ -366,21 +403,23 @@ fn run(input: Value) -> Result<Value, Box<dyn std::error::Error>> {
         return Err("Expected symbol".into());
     }
     let offset = input["offset"].as_u64().unwrap_or(0) as usize;
+    let limit = input["limit"].as_u64().unwrap_or(80).clamp(1, 200) as usize;
     let mut page = Page {
         results: vec![],
         remaining: input["maxBytes"]
             .as_u64()
             .unwrap_or(DEFAULT_MAX_BYTES)
             .clamp(512, 65_536) as usize
-            - ENVELOPE_BYTES,
+            - envelope_bytes(offset, limit),
         clipped: false,
         skip: offset,
-        limit: input["limit"].as_u64().unwrap_or(80).clamp(1, 200) as usize,
+        limit,
         more: false,
         partial: false,
     };
     let mut parser = Parser::new();
     let mut sources = Vec::new();
+    let mut source_budget = MAX_SERIALIZED_SOURCES_BYTES - 2; // Outer array brackets.
     let mut collect_sources = input["useLsp"] == true;
     let mut bytes = 0;
     let mut files = 0;
@@ -447,12 +486,18 @@ fn run(input: Value) -> Result<Value, Box<dyn std::error::Error>> {
             .strip_prefix(&root)?
             .to_string_lossy()
             .replace('\\', "/");
-        if collect_sources && (bytes > 4 * 1024 * 1024 || files > 512) {
+        if collect_sources && (bytes > MAX_SERIALIZED_SOURCES_BYTES || files > 512) {
             collect_sources = false;
             sources.clear();
         }
         if collect_sources {
-            sources.push(json!([relative, text]));
+            let entry = json!([relative, text]);
+            if source_fits(&mut source_budget, &entry, sources.is_empty()) {
+                sources.push(entry);
+            } else {
+                collect_sources = false;
+                sources.clear();
+            }
         }
         if page.more {
             if collect_sources {
@@ -523,6 +568,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn source_budget_counts_json_escapes_and_separators() {
+        let entry = json!(["a.py", "\x1b"]);
+        let mut remaining = json!([entry, entry]).to_string().len() - 2;
+        assert!(source_fits(&mut remaining, &entry, true));
+        assert!(source_fits(&mut remaining, &entry, false));
+        assert_eq!(remaining, 0);
+        assert!(!source_fits(&mut remaining, &entry, false));
+    }
+
+    #[test]
     fn byte_pages_recover_every_record() {
         let records: Vec<_> = (0..39)
             .map(|i| {
@@ -536,7 +591,7 @@ mod tests {
         let mut offset = 0;
         loop {
             let mut page = Page {
-                remaining: 1024 - ENVELOPE_BYTES,
+                remaining: 1024 - envelope_bytes(offset, 200),
                 clipped: false,
                 results: vec![],
                 skip: offset,
@@ -566,7 +621,7 @@ mod tests {
         parser.set_language(&grammar("go").unwrap()).unwrap();
         let mut page = Page {
             results: vec![],
-            remaining: DEFAULT_MAX_BYTES as usize - ENVELOPE_BYTES,
+            remaining: DEFAULT_MAX_BYTES as usize - envelope_bytes(0, 10),
             clipped: false,
             skip: 0,
             limit: 10,

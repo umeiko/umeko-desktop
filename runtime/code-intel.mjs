@@ -300,7 +300,7 @@ export function codeIntelExtension(dataDir, lookup = localServer) {
               symbol: outline ? undefined : args.symbol,
               useLsp: !outline && !!args.useLsp && !!dataDir,
             };
-            const page = await new Promise((resolve, reject) => {
+            const runHelper = (input) => new Promise((resolve, reject) => {
               const child = execFile(
                 helper,
                 [],
@@ -315,7 +315,12 @@ export function codeIntelExtension(dataDir, lookup = localServer) {
                 },
               );
               child.stdin.on("error", reject);
-              child.stdin.end(JSON.stringify(request));
+              child.stdin.end(JSON.stringify(input));
+            });
+            const page = await runHelper(request).catch((error) => {
+              if (!request.useLsp || error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw error;
+              signal?.throwIfAborted();
+              return runHelper({ ...request, useLsp: false });
             });
             const { sources, ...result } = page;
             if (sources) {

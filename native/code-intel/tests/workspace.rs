@@ -58,6 +58,52 @@ impl Drop for Repo {
 }
 
 #[test]
+fn c_declarators_resume_at_first_overflow() {
+    let repo = Repo::new("declarators");
+    let long = "x".repeat(380);
+    repo.write("a.c", &format!("int a, b, {long}, c, d;\n"));
+    let mut names = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = repo.run(json!({"maxBytes":512,"offset":offset}));
+        assert!(page.to_string().len() <= 512);
+        let rows = page["results"].as_array().unwrap();
+        assert!(!rows.is_empty());
+        names.extend(
+            rows.iter()
+                .map(|row| row["name"].as_str().unwrap().to_owned()),
+        );
+        assert!(names.len() <= 5);
+        let Some(next) = page.get("nextOffset") else {
+            break;
+        };
+        offset += rows.len();
+        assert_eq!(next, offset);
+    }
+    assert_eq!(names, ["a", "b", &long, "c", "d"]);
+}
+
+#[test]
+fn escaped_sources_preserve_ast_references() {
+    let repo = Repo::new("escaped");
+    for i in 0..3 {
+        repo.write(&format!("{i}.py"), &"\x1b".repeat(850_000));
+    }
+    repo.write("lib.py", "def sample(): pass\nsample()\n");
+    let page = repo.run(json!({"symbol":"sample","useLsp":true}));
+    assert!(page.get("sources").is_none());
+    assert_eq!(page["backend"], "tree-sitter");
+    assert_eq!(page["truncated"], false);
+    assert_eq!(
+        page["results"],
+        json!([
+            {"path":"lib.py","line":1,"column":5,"kind":"definition","scope":""},
+            {"path":"lib.py","line":2,"column":1,"kind":"call","scope":""}
+        ])
+    );
+}
+
+#[test]
 fn go_rename_delete_and_clean_status() {
     let repo = Repo::new("go");
     repo.git(&["init", "-q"]);
