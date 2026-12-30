@@ -418,12 +418,13 @@ class AppAbout(QObject):
             return True
         lc = getattr(controller, '_local_capabilities', None) or getattr(controller, 'localCapabilities', None)
         if lc is not None:
-            if getattr(lc, 'busy', False) and (not hasattr(lc, 'blocks_update') or lc.blocks_update()):
-                return True
-            migration = getattr(lc, 'migration', None)
-            if isinstance(migration, dict):
-                mig_state = migration.get('state')
-                if mig_state and mig_state not in ('done', 'incomplete', 'failed'):
+            if hasattr(lc, 'blocks_update'):
+                if lc.blocks_update():
+                    return True
+            else:
+                migration = getattr(lc, 'migration', None)
+                state = migration.get('state') if isinstance(migration, dict) else None
+                if getattr(lc, 'busy', False) or (state and state not in ('done', 'incomplete', 'failed')):
                     return True
         vc = getattr(controller, '_voice_cloning', None) or getattr(controller, 'voiceCloning', None)
         if vc is not None:
@@ -450,8 +451,13 @@ class AppAbout(QObject):
         if sf is not None and (getattr(sf, 'busy', False) or bool(getattr(sf, 'pending', None))):
             return True
         pp = getattr(controller, '_provider_plugins', None) or getattr(controller, 'providerPlugins', None)
-        if pp is not None and bool(getattr(pp, 'busyPackages', None)):
-            return True
+        if pp is not None:
+            login = lc.automatic_login_account() if hasattr(lc, 'automatic_login_account') else None
+            if login and hasattr(pp, 'blocks_update'):
+                if pp.blocks_update(login):
+                    return True
+            elif getattr(pp, 'busyPackages', None):
+                return True
         sa = getattr(controller, '_subagents', None) or getattr(controller, 'subagents', None)
         if sa is not None and int(getattr(sa, 'activeCount', 0) or 0) > 0:
             return True

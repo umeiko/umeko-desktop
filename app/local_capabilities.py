@@ -342,19 +342,18 @@ class LocalCapabilities(QObject):
         return self._pending is not None or bool(self._download_queue)
 
     def blocks_update(self):
-        # Startup scans and speculative remote-engine fetches share the same
-        # worker as explicit operations. Never ignore queued user requests.
-        if self._download_queue or self._pending_login:
+        # User requests may be waiting behind an automatic operation.
+        state = self.migration.get('state')
+        if self._download_queue or (state and state not in ('done', 'incomplete', 'failed')):
             return True
-        operation = self.activeOperation
-        if operation == 'refresh':
-            return False
         if self._pending_automatic:
-            if operation == 'checkQuoteMem':
-                return False
-            if operation == 'download' and self.activeAsset in REMOTE_ENGINE_IDS:
-                return False
-        return self.busy
+            return False
+        return bool(self._pending_login) or (self.busy and self.activeOperation != 'refresh')
+
+    def automatic_login_account(self):
+        if self._pending_automatic and self._pending_login:
+            return self._pending_login[1]
+        return None
 
     @Property('QVariantMap', notify=downloadsChanged)
     def downloads(self):

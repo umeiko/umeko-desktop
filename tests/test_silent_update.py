@@ -484,6 +484,7 @@ subprocess.run([sys.executable, '-c', sys.argv[1]],
 
         class Assets:
             busy = True
+            migration = {}
             blocks_update = LocalCapabilities.blocks_update
             _pending_login = False
             _download_queue = {}
@@ -513,6 +514,83 @@ subprocess.run([sys.executable, '-c', sys.argv[1]],
                     self.assertTrue(about.hasActiveTasks)
                     self.assertFalse(about.restartToUpdate())
                 install.assert_called_once()
+
+    def test_startup_deployment_and_maintenance_preserve_user_work(self):
+        from app.local_capabilities import LocalCapabilities
+        from app.provider_plugins import ProviderPlugins
+
+        class Host(FakeHost):
+            changed = Signal()
+
+            def _models_busy(self, provider_id):
+                return provider_id in self.model_tasks
+
+        with tempfile.TemporaryDirectory() as temp:
+            host = Host(Path(temp))
+            host.model_tasks = set()
+            assets = host._local_capabilities = LocalCapabilities(host)
+            plugins = host._provider_plugins = ProviderPlugins(host)
+            about = AppAbout(host)
+            about._download = {'state': 'ready'}
+
+            def check(blocked):
+                self.assertEqual(about.hasActiveTasks, blocked)
+                with patch.object(about.updater, 'install') as install:
+                    self.assertEqual(about.restartToUpdate(), not blocked)
+                    self.assertEqual(install.call_count, int(not blocked))
+
+            for operation, asset in [('refresh', ''), ('checkQuoteMem', ''), ('cleanupQuoteMem', ''),
+                                     ('update', 'quotemem'), ('download', 'remote-engine-linux-x64'),
+                                     ('installProvider', 'speech-input')]:
+                with self.subTest(operation=operation):
+                    assets._pending = ('job', asset, operation)
+                    assets._pending_automatic = operation != 'refresh'
+                    self.assertTrue(assets.busy)
+                    self.assertFalse(assets.blocks_update())
+                    check(False)
+
+            assets._pending_login = ('job', 'asr', {'capability': 'speech-input'})
+            account = dict(api='plugin', pluginId='haidass-asr', pluginVersion='0.1.2')
+            host.store.data['providers'] = [dict(account, id='asr'), dict(account, id='other')]
+            plugins.busy.add('asr')
+            plugins._login_cancels['asr'] = object()
+            plugins.leases['asr'] = 1
+            self.assertEqual(plugins.busyPackages, ['haidass-asr/0.1.2'])
+            self.assertFalse(assets.blocks_update())
+            check(False)
+            for work, key in ((plugins.busy, 'other'), (host.model_tasks, 'asr')):
+                work.add(key)
+                check(True)
+                work.remove(key)
+            plugins.leases['asr'] = 2
+            check(True)
+            plugins.leases['asr'] = 1
+            for action in ('download', 'remove'):
+                assets._download_queue = {'ocr': action}
+                self.assertTrue(assets.blocks_update())
+                check(True)
+            assets._download_queue.clear()
+            assets._migration = {'state': 'waiting'}
+            self.assertTrue(assets.blocks_update())
+            check(True)
+            assets._migration.clear()
+            assets._pending_automatic = False
+            self.assertTrue(assets.blocks_update())
+            check(True)
+            assets._pending_login = None
+            plugins.busy.clear()
+            plugins.leases.clear()
+            assets._pending = None
+            assets._migration = {'state': 'waiting-cleanup'}
+            self.assertFalse(assets.busy)
+            check(True)
+            assets._migration.clear()
+            for action in ('download', 'import', 'installProvider', 'uninstallProvider', 'deploy',
+                           'update', 'remove', 'moveRoot', 'checkQuoteMem'):
+                with self.subTest(manual=action):
+                    assets._pending = ('job', 'speech-input', action)
+                    self.assertTrue(assets.blocks_update())
+                    check(True)
 
     def test_restart_to_update_skips_confirmation_when_idle_and_requires_confirm_when_busy(self):
         with tempfile.TemporaryDirectory() as temp:
