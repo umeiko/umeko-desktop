@@ -12,7 +12,7 @@ Popup {
     readonly property var view: ApprovalView.present(request)
     readonly property bool confirming: request.method === "confirm"
     readonly property bool dangerous: confirming && request.dangerCategory >= 1 && request.dangerCategory <= 7
-    readonly property bool canGrant: actionPrefix === "" && confirming && !!approvalBackend?.canGrantDangerousApproval
+    readonly property bool canGrant: !request.deferred && actionPrefix === "" && confirming && !!approvalBackend?.canGrantDangerousApproval
     readonly property bool canRemember: actionPrefix === "" && confirming && ApprovalView.isRememberablePrefix(request.rememberPrefix)
     objectName: "toolApproval"
     modal: confirming
@@ -97,6 +97,28 @@ Popup {
                 hint: I18n.t("拒绝") + " (Esc)"
                 Accessible.name: hint
                 onClicked: root.approvalBackend.respondApproval(false)
+            }
+        }
+        Text {
+            id: deadline
+            objectName: root.actionPrefix + "approvalDeadline"
+            visible: !!root.request.expiresAt || !!root.request.deferred
+            Layout.fillWidth: true
+            color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.font(13, visible)
+            wrapMode: Text.Wrap
+            property double now: Date.now()
+            property int remaining: Math.max(0, Math.ceil(((root.request.expiresAt || 0) - now) / 1000))
+            text: root.request.deferred && root.request.reviewKey
+                ? I18n.t("本次请求已跳过。可提醒助手重新申请，届时由你确认。")
+                : root.request.deferred
+                ? I18n.t("本次操作已跳过。允许后将通知助手，仅可按原参数重试一次。")
+                : I18n.t("%1 秒后自动跳过，助手将继续处理其他步骤。").arg(remaining)
+            Timer {
+                running: deadline.visible && root.visible && !!root.request.expiresAt
+                repeat: true; interval: 1000; triggeredOnStart: true
+                onTriggered: deadline.now = Date.now()
             }
         }
         ScrollView {
@@ -191,7 +213,8 @@ Popup {
             ActionButton {
                 objectName: root.actionPrefix + "allowToolButton"
                 Layout.minimumWidth: Math.max(84, implicitWidth)
-                text: root.request.visionSetup ? I18n.t("是") : root.view.structured ? I18n.t("允许一次") : I18n.t("确认")
+                text: root.request.deferred ? (root.request.reviewKey ? I18n.t("通知重新申请") : I18n.t("允许重试一次"))
+                    : root.request.visionSetup ? I18n.t("是") : root.view.structured ? I18n.t("允许一次") : I18n.t("确认")
                 primary: true
                 onClicked: {
                     if (root.request.batchLimit) root.approvalBackend.respondPiDialog(String(batchLimit.value))

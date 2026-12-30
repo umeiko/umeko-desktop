@@ -124,6 +124,8 @@ class SessionState:
     reasoning_effort: str = "off"
     attachments: list = field(default_factory=list)
     approval: dict = field(default_factory=dict)
+    deferred_approvals: list = field(default_factory=list)
+    approval_notices: list = field(default_factory=list)
     draft: str = ""
     greeting: str = ""
     phase: str = "idle"

@@ -108,6 +108,17 @@ test('only a configured local main chat is eligible', async t => {
   await assert.rejects(harness(t, () => true, () => false)({code:'test'}), /interactive/);
 });
 
+test('an approval timeout leaves computer use undecided instead of locking the session', async t => {
+  let asks = 0;
+  const run = harness(t, async () => {
+    if (++asks === 1) throw Object.assign(new Error('approval timeout'), {code:'UMEKO_APPROVAL_TIMEOUT'});
+    return true;
+  });
+  await assert.rejects(run({code:'editor:1'}), /approval timeout/);
+  assert.equal((await run({code:'editor:1'})).content[1].mimeType, 'image/png');
+  assert.equal(asks, 2);
+});
+
 test('grants belong to one desktop session across apps, require strict consent and expire on reset', async t => {
   const approvals = [];
   const run = harness(t, (title, detail) => { approvals.push([title, detail]); return true; });

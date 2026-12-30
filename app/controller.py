@@ -1190,6 +1190,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         t_model = time.monotonic() if trace is not None else 0.0
         self._session_preview.cancel()
         previous = self._view
+        if previous is not record and self.deferredApproval:
+            self.deferredApproval.pop('reviewing', None)
         if previous is not record and previous.speculative and not self._pool.protected(previous):
             self._pool.retire(previous)
         self._streaming_timer.stop()
@@ -3442,7 +3444,29 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QVariantMap", notify=approvalChanged)
     def pendingApproval(self):
-        return self._view.approval or self._vision_setup.pending
+        item = self.deferredApproval
+        return self._view.approval or self._vision_setup.pending or (item if item.get('reviewing') else {})
+
+    @Property("QVariantMap", notify=approvalChanged)
+    def deferredApproval(self):
+        return next((item for item in getattr(self._view, 'deferred_approvals', ()) if not item.get('hidden')), {})
+
+    @Slot(str, bool)
+    def reviewDeferredApproval(self, request_id, review):
+        item = self.deferredApproval
+        if item.get('id') != request_id:
+            return
+        if not review:
+            if item.get('visionSetup'):
+                item['hidden'] = True
+            else:
+                self._view.deferred_approvals.remove(item)
+        elif item.get('visionSetup'):
+            self.openVisionSettingsRequested.emit()
+            return
+        else:
+            item['reviewing'] = True
+        self.approvalChanged.emit()
 
     def _dangerous_allowed(self, record):
         if record.history_only: return False
@@ -3563,6 +3587,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(bool)
     def respondApproval(self, allowed):
+        if self.pendingApproval.get('deferred'):
+            item = self.deferredApproval
+            self._view.deferred_approvals.remove(item)
+            if allowed:
+                self._restore_approval(self._view, item)
+            self.approvalChanged.emit()
+            return
         if self.pendingApproval.get('visionSetup'):
             self._vision_setup.answer(allowed)
             return

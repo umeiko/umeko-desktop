@@ -113,7 +113,8 @@ class VisionSetup:
             if kind == 'exit':
                 self._remove(key)
             elif side_turn:
-                if kind == 'side_done' and side_turn == event['id']:
+                if ((kind == 'side_done' and side_turn == event['id']) or
+                        (kind == 'side_approval_cleared' and key == event['approval']['id'])):
                     self._remove(key)
             elif (kind == 'ui_request' or
                   (kind == 'ui_request_cleared' and key == event.get('id')) or
@@ -189,7 +190,12 @@ class AuxiliaryVisionMixin:
             return False
         if enabled and self._vision_setup.waiting:
             self._vision_setup.finish(self._auxiliary_vision())
+        restored = enabled and self._restore_vision_approvals()
         if value != previous:
-            self._notify_deferred_apply(self._restart_pi())
+            deferred = self._restart_pi()
+            if restored:
+                self.toast.emit('辅助视觉已配置，已为原会话添加恢复通知。')
+            else:
+                self._notify_deferred_apply(deferred)
             self.auxiliaryVisionSettingsChanged.emit()
         return True

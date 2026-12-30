@@ -605,6 +605,10 @@ class SideChat(QObject):
             return
         if kind == "side_start":
             state.retry = {}
+        elif kind == "side_approval_cleared":
+            if state.approval.get("id") == event["approval"].get("id"):
+                state.approval = {}
+                self.changed.emit()
         elif kind == "side_approval":
             state.approval = {**event["approval"], "turnId": item["id"]}
             self.changed.emit()
