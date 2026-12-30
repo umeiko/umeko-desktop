@@ -25,6 +25,8 @@ COMMON = [
     'tests.test_shared_daemon',
     'tests.test_data_location',
     'tests.test_pi_spool',
+    'tests.test_pi_sessions_watchdog',
+    'tests.test_gateway_stream_recovery',
     'tests.test_terminal_widget',
     'tests.test_skill_import',
     'tests.test_update',

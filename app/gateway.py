@@ -574,9 +574,11 @@ class Gateway:
         records = []
         request = {'transport': p['api'], 'model': model, 'messages': messages,
                    'tools': tools or [], 'max_tokens': max_tokens, 'parameters': parameters or {}}
+        streamed = False
         try:
             with self.reasoning_activity.chat((p.get('id', ''), model)), network_scope(p.get('proxy'), records, pool=self._pool):
                 def open_events(projected, **extra):
+                    nonlocal streamed
                     if group:
                         extra["group"] = True
                     if first_packet_timeout is not None:
@@ -587,6 +589,7 @@ class Gateway:
                             check_cancelled(cancelled)
                             if event.get('error'):
                                 raise ValueError(json.dumps(event, ensure_ascii=False))
+                            streamed = True
                             yield event
                     finally:
                         transport.close()
@@ -628,6 +631,11 @@ class Gateway:
                 raise rejection from None
             failure = self.diagnostics.failure(p, request, records[-1]['response'] if records else {}, error, records,
                                                update_notice=not auxiliary)
+            # Preserve transport identity across the sanitized diagnostics boundary.
+            failure.stream_disconnect = failure.retryable and (
+                (streamed and isinstance(error, (http.client.IncompleteRead, ConnectionError)))
+                or (isinstance(error, ConnectionError) and str(error) in (STREAM_INTERRUPTED_ERROR, STREAM_INCOMPLETE_ERROR))
+            )
             if group:
                 failure.failover_eligible = bool(failure.tls_code) or _member_unavailable(error, records)
             elif _quota_exhausted(error, records[-1].get('response', {}) if records else {}):
@@ -985,6 +993,8 @@ class LocalServer:
                     result.update(code="umeko_model_quota", message="[Umeko:model_quota] " + result["message"])
                 elif owner.private and getattr(error, "gateway_timeout", False):
                     result.update(code="umeko_gateway_timeout", message="[Umeko:gateway_timeout] " + result["message"])
+                elif owner.private and getattr(error, "stream_disconnect", False) and error.retryable:
+                    result.update(code="umeko_stream_disconnect", message="[Umeko:stream_disconnect] " + result["message"])
                 return result
             protocol_version = "HTTP/1.1"
 

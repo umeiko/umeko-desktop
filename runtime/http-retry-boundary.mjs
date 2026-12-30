@@ -37,6 +37,7 @@ export function bindHttpRetryBoundary(session) {
 import {
   GATEWAY_CONTINUATION_DELAYS,
   GATEWAY_TIMEOUT_MARKER,
+  STREAM_DISCONNECT_MARKER,
   LARGE_WRITE_STREAM_BYTES,
   MAX_LARGE_WRITE_RECOVERIES,
   buildLargeWriteRecoveryMessage,
@@ -46,7 +47,18 @@ import {
   isNonRecoverableWriteError,
   isPayloadSizeWriteError,
   isWriteToolCall,
+  transientFailure,
 } from "./network-retry.mjs";
+
+export function canContinueStream(error = "", inFlight = false) {
+  if (isNonRecoverableWriteError(error) ||
+      /\b(?:400|404|422|abort(?:ed|error)?|cancel(?:led|ed)?)\b|invalid.?request|permission.?denied|forbidden|umeko_request_failed/i.test(error)) return false;
+  // The gateway also uses the localized disconnect summary for failures
+  // before streaming. Only the transport knows when the stream was cut.
+  return error.includes(GATEWAY_TIMEOUT_MARKER) || error.includes(STREAM_DISCONNECT_MARKER) ||
+    /IncompleteRead|RemoteDisconnected|ConnectionResetError|ECONNRESET|STREAM_(?:INTERRUPTED|INCOMPLETE)_ERROR/i.test(error) ||
+    (inFlight && transientFailure(error));
+}
 
 function compactWriteArgs(name, path) {
   const args = {};
@@ -118,7 +130,7 @@ export function createGatewayRecovery(isClosed) {
     states.set(session.sessionManager, state);
     return {
       get inFlight() { return state.inFlight; },
-      observe(event) {
+      observe(event, willRetry = false) {
         const message = event.message;
         if (event.type === "agent_settled") {
           state.attempts = 0;
@@ -198,7 +210,8 @@ export function createGatewayRecovery(isClosed) {
         }
         if (ended) state.streamedTools.clear();
         const recoverable = ended && message.stopReason === "error" &&
-          (state.inFlight || message.errorMessage?.includes(GATEWAY_TIMEOUT_MARKER));
+          canContinueStream(message.errorMessage, state.inFlight) &&
+          (state.inFlight || message.errorMessage?.includes(GATEWAY_TIMEOUT_MARKER) || !willRetry);
         if (ended) state.inFlight = false;
         boundary.observe(event, recoverable);
         if (recoverable && state.attempts < GATEWAY_CONTINUATION_DELAYS.length && !isClosed() && !blocked()) {
@@ -298,7 +311,7 @@ export function createGatewayRecovery(isClosed) {
       const staged = buildStagedContinuation(ctx.sessionManager.getBranch());
       state.drafts = {kind: "gateway-timeout", targetId: event.messageEntryId, timestamp: event.message.timestamp, entries: [
         {type: "context_edit", targetId: event.messageEntryId, replacement: null},
-        {type: "custom_message", customType: "umeko-gateway-continue-context", display: false, content: staged.content},
+        {type: "custom_message", customType: "umeko-gateway-continue-context", display: false, content: staged.content, details: staged.details},
         {type: "custom_message", customType: "umeko-gateway-continue", display: false, content: "continue"},
       ]};
     });

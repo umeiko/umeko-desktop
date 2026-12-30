@@ -80,12 +80,20 @@ export function retryOmissions(branch) {
   return new Set(branch.filter(e => e.type === 'message' && e.message.role === 'assistant' && e.message.stopReason === 'error' && edits.has(e.id) && edits.get(e.id) === null).map(e => e.id));
 }
 
+export const STREAM_DISCONNECT_MARKER = '[Umeko:stream_disconnect]';
+
+export function redactRecoveryText(text) {
+  return text.replace(/\bBearer\s+[^\s"',;]+/gi, '[redacted]')
+    .replace(/(?:api[-_]?key|access[-_]?token)["']?\s*(?:[:=]\s*|\s+)["']?[^\s"',;&]+/gi, '[redacted]')
+    .replace(/\bsk-[\w-]+/g, '[redacted]');
+}
+
 function summarizeToolTarget(args) {
   if (!args || typeof args !== 'object') return '';
   for (const key of ['path', 'file_path', 'filePath', 'command', 'url']) {
     const value = args[key];
     if (typeof value === 'string' && value.trim()) {
-      const compact = value.replace(/\s+/g, ' ').trim();
+      const compact = redactRecoveryText(value).replace(/\s+/g, ' ').trim();
       return compact.length > 80 ? compact.slice(0, 77) + '...' : compact;
     }
   }
@@ -136,7 +144,7 @@ export function buildStagedContinuation(branch = []) {
     }
     if (message.stopReason === 'error') {
       const text = assistantTextOf(message.content);
-      if (text) partialOutput = text;
+      if (text) partialOutput = redactRecoveryText(text);
     }
   }
   const lines = [

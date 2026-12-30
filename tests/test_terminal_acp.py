@@ -32,6 +32,14 @@ class TerminalACPTests(unittest.TestCase):
                 TerminalHost._input(host, record, 'send', 'later', False, acp=acp)
                 host.controller._send.assert_called_with('later', terminal_record=record, hold=False, acp=acp)
 
+    def test_startup_failure_reaches_prompt_caller(self):
+        adapter = ACP()
+        adapter.write = Mock()
+        turn = adapter.turns["s"] = {"id": 42}
+        adapter._runtime("s", {"type": "exit", "message": "Pi startup timeout"}, turn)
+        self.assertNotIn("s", adapter.turns)
+        self.assertEqual(adapter.write.call_args.kwargs["error"]["message"], "Pi startup timeout")
+
     def test_consumed_loading_exit_does_not_block_next_prompt(self):
         from app.pi_sessions import SessionState
         from app.terminal_host import TerminalHost

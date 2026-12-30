@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import signal
 import sys
 import time
 import uuid
@@ -297,6 +298,16 @@ class _Activation:
     queued: list[bytes] = field(default_factory=list)
 
 
+@dataclass
+class _ColdStart:
+    timer: QTimer
+    restart: tuple
+    retried: bool
+    pid: int = 0
+    timed_out: bool = False
+    job: object = None
+
+
 class PiSessionPool(QObject):
     event = Signal(object, object)
     batchReply = Signal(object, object, object)
@@ -305,6 +316,7 @@ class PiSessionPool(QObject):
     idleViewExpired = Signal(object)
     IDLE_TIMEOUT_MS = 30_000
     BACKGROUND_IDLE_MS = 8_000
+    WORKER_READY_TIMEOUT_MS = 60_000
     STANDBY_TIMEOUT_MS = 75_000
     _blank_process = None
 
@@ -317,6 +329,7 @@ class PiSessionPool(QObject):
         self.current = None
         self._warm_previous = None
         self.retiring = set()
+        self._starting = {}
         self._idle_timers = {}
         self.has_pending_input = None
         self.closing = False
@@ -782,11 +795,72 @@ class PiSessionPool(QObject):
         program, bridge, payload, spool_events = claim.restart
         self.start(record, program, bridge, payload, spool_events=spool_events, _retry=claim.queued)
 
-    def start(self, record, program, bridge, payload, *, spool_events=False, _retry=None):
+    def _cancel_start(self, process):
+        start = self._starting.pop(process, None)
+        if start:
+            start.timer.stop()
+            start.timer.deleteLater()
+        return start
+
+    @staticmethod
+    def _kill_start_group(start):
+        if start.job:
+            try:
+                start.job.terminate()
+            except OSError:
+                start.job.close()
+        elif os.name != "nt" and start.pid:
+            try:
+                os.killpg(start.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            start.pid = 0
+
+    def _watch_start(self, record, process, restart, retried):
+        from .windows_job import DedicatedJob
+
+        timer = QTimer(process)
+        timer.setSingleShot(True)
+        timer.setTimerType(QtCore.Qt.PreciseTimer)
+        start = self._starting[process] = _ColdStart(timer, restart, retried)
+        if os.name != "nt":
+            process.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
+
+        def started():
+            if self.closing or record.process is not process or self._starting.get(process) is not start:
+                process.kill()
+                return
+            start.pid = process.processId()
+            if os.name == "nt":
+                # Assign before writing the first command. The shared desktop
+                # job cannot terminate one worker independently of its peers.
+                try:
+                    job = DedicatedJob()
+                    process.finished.connect(job.close)
+                    if job.assign_pid(start.pid):
+                        start.job = job
+                        return
+                except OSError:
+                    pass
+                process.kill()
+
+        def expired():
+            if (self.closing or record.process is not process or self._starting.get(process) is not start
+                    or process.state() == QProcess.NotRunning):
+                return
+            start.timed_out = True
+            self._kill_start_group(start)
+            process.kill()  # Restart only from finished, after the old worker exits.
+
+        process.started.connect(started, QtCore.Qt.SingleShotConnection)
+        timer.timeout.connect(expired)
+        timer.start(self.WORKER_READY_TIMEOUT_MS)
+
+    def start(self, record, program, bridge, payload, *, spool_events=False, _retry=None, _retried=False):
         from .windows_job import manage_qprocess
         agent = payload.get("agent") or {}
         environment = self._launch_environment(program, agent)
-        blank = None if _retry is not None else self._claim_standby(
+        blank = None if _retried or _retry is not None else self._claim_standby(
             record, self._launch_key(program, bridge, agent, spool_events))
         if blank:
             process, output = blank.process, blank.output
@@ -806,6 +880,7 @@ class PiSessionPool(QObject):
             process = manage_qprocess(QProcess(self))
             self._configure_process(process, program, bridge, environment, output,
                                     None if record.external_pi else payload.get("dataDir"))
+            self._watch_start(record, process, (program, bridge, payload, spool_events, _retry), _retried)
             if agent.get("automaticWorktrees"):
                 process.setWorkingDirectory(payload.get("workspace") or payload["defaultCwd"])
         record.process, record.buffer, record.ready = process, b"", False
@@ -906,6 +981,10 @@ class PiSessionPool(QObject):
                 continue
             if not isinstance(event, dict):
                 continue
+            if (start := self._starting.get(process)) and start.timed_out:
+                return
+            if event.get("type") == "ready":
+                self._cancel_start(process)
             if event.get('type') in ('widget_catalog', 'background_job_output'):
                 self._catalog_reply(record, event)
             elif event.get('type') == 'batch-request':
@@ -1003,6 +1082,9 @@ class PiSessionPool(QObject):
             return
         if error == QProcess.WriteError:
             self._break_admission(process)
+        if error == QProcess.FailedToStart:
+            self._cancel_start(process)
+            self._batches.pop(process, None)
         if record.process is process and error == QProcess.FailedToStart:
             self.subagent_admission.owner_exited(process)
             self._admission_broken.discard(process)
@@ -1020,6 +1102,22 @@ class PiSessionPool(QObject):
             return
         self.subagent_admission.owner_exited(process)
         self._admission_broken.discard(process)
+        start = self._starting.get(process)
+        if start:
+            start.timer.stop()
+            if os.name != "nt":
+                self._kill_start_group(start)
+            if start.timed_out:
+                self._cancel_start(process)
+                if (not start.retried and not self.closing and record.process is process
+                        and not record.cancelled and not is_stopping(record)):
+                    self._cleanup_spool(process)
+                    process.deleteLater()
+                    program, bridge, payload, spool, queued = start.restart
+                    self.start(record, program, bridge, payload, spool_events=spool, _retry=queued, _retried=True)
+                else:
+                    self._finish_record(record, process, "Pi 内核启动超时，未能就绪，请重试。")
+                return
         output = self._spools.get(process)
         if output and record.process is process and not self.closing and not output.read_failed:
             # The OS child has exited. Deliver the tail across timer ticks
@@ -1034,6 +1132,9 @@ class PiSessionPool(QObject):
 
     def _finish_record(self, record, process, message=""):
         from .database import release
+        start = self._cancel_start(process)
+        if start and start.retried and not message:
+            message = "Pi 内核启动失败，就绪前已退出。"
         if record.retiring_process is process:
             record.retiring_process = None
         if record.process is process:
@@ -1076,7 +1177,10 @@ class PiSessionPool(QObject):
             return
         self._cancel_catalogs(record)
         self.subagent_admission.remove_waiters(process)
-        if isinstance(process, QProcess) and process in self._activations:
+        if isinstance(process, QProcess) and (start := self._cancel_start(process)):
+            self._kill_start_group(start)
+            process.kill()
+        elif isinstance(process, QProcess) and process in self._activations:
             self._activations.pop(process).timer.stop()
             process.kill()
         else:
@@ -1208,11 +1312,18 @@ class PiSessionPool(QObject):
         for record in self.records.values():
             self._cancel_catalogs(record)
         processes = set(self.retiring)
+        for process in tuple(self._starting):
+            start = self._cancel_start(process)
+            self._kill_start_group(start)
+            process.kill()
+            processes.add(process)
         if self._standby:
             processes.add(self._standby.process)
             self.discard_standby()
         for record in self.records.values():
             if record.process:
+                if isinstance(record.process, QProcess) and record.process in processes:
+                    continue
                 if isinstance(record.process, QProcess) and record.process in self._activations:
                     record.process.kill()
                 else:
