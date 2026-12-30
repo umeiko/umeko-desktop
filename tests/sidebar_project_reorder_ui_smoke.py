@@ -176,6 +176,17 @@ try:
         settle(expected)
         assert session_order() == json.loads((PROFILE / "session-order.json").read_text())
         assert stored_names() == expected, stored_names()
+        first, last = session_order()
+        backend.store.data["sessionMeta"][first]["lastRunAt"] = 1766640000000
+        backend.store.data["sessionMeta"][last]["lastRunAt"] = 1766650000000
+        backend.chatChanged.emit()
+        assert session_order() == [first, last]
+        QTest.mouseClick(window, Qt.RightButton, Qt.NoModifier, row_point(NAMES[0]))
+        action = wait(lambda: find("contextSortProjectByRecent"), "missing recent order action")
+        QTest.qWait(140)
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, action.mapToScene(action.boundingRect().center()).toPoint())
+        wait(lambda: session_order() == [last, first], "recent order was not restored")
+        assert stored_names() == expected
         assert not warnings, "\n".join(warnings)
         print("PROJECT_REORDER_RESTORE_OK")
     else:

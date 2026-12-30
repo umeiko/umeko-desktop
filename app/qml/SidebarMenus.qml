@@ -234,6 +234,13 @@ Item {
         }
         ContextAction { objectName: "contextPinProject"; text: root.target.pinned ? I18n.t("取消置顶") : I18n.t("置顶"); glyph: "pin"; onTriggered: backend.togglePinned("project", root.target.id) }
         ContextAction { objectName: "contextRenameProject"; text: I18n.t("重命名"); glyph: "edit"; onTriggered: root.rename() }
+        ContextAction {
+            objectName: "contextSortProjectByRecent"
+            visible: !backend.showArchived && root.target.manualSessionOrder === true
+            text: I18n.t("按最近对话排序")
+            glyph: "clock"
+            onTriggered: backend.sortProjectByRecent(root.target.id)
+        }
         MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
         // Remote projects never open Windows Explorer: the folder lives on the server.
         ContextAction { objectName: "contextRevealProject"; text: root.target.isRemote === true ? I18n.t("在文件树中打开") : I18n.t("在资源管理器中打开"); glyph: "folder"; onTriggered: backend.revealProject(root.target.id) }

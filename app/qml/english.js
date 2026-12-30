@@ -3327,6 +3327,7 @@ var strings = {
   "输入框为空时，使用当前模型和近期聊天文本生成推荐提问。按 Tab 补全，按回车发送。": "When the input is empty, use the current model and recent chat text to suggest a question. Press Tab to fill it in or Enter to send it.",
   "按功能": "By feature",
   "按时间": "By time",
+  "按最近对话排序": "Sort by recent activity",
   "侧栏排列方式": "Sidebar layout",
   "查看全部（%1）": "View all (%1)",
   "新建实例…": "New instance…",
