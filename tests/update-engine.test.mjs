@@ -236,6 +236,67 @@ test('prepare copies the helper executable and runtime outside the install direc
   assert.equal(await fs.readFile(prepared.helperExe,'utf8'),'old app');
 });
 
+test('bundle build metadata may link inside the bundle but never outside', async t => {
+  const {base,job,jobFile} = await fixture(t,zip(entries()));
+  const contents = path.join(job.installDir,'Contents');
+  const resources = path.join(contents,'Resources');
+  const frameworks = path.join(contents,'Frameworks');
+  await fs.mkdir(resources,{recursive:true});
+  await fs.mkdir(frameworks);
+  await fs.writeFile(path.join(resources,'build-info.json'),JSON.stringify(info));
+  job.resourceRelative = 'Contents/Frameworks';
+  const link = path.join(frameworks,'build-info.json');
+  try {
+    await fs.symlink('../Resources/build-info.json',link);
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+    // Windows without file symlink privileges can still test parent junction confinement.
+    await fs.rmdir(frameworks);
+    await fs.symlink(base,frameworks,'junction');
+    await fs.writeFile(path.join(base,'build-info.json'),'{}');
+    await assert.rejects(prepare(job,jobFile),/安装任务无效/);
+    return;
+  }
+  await prepare(job,jobFile);
+  const {helperExe} = JSON.parse(await fs.readFile(jobFile,'utf8'));
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(path.dirname(helperExe),job.resourceRelative,'build-info.json'))),info);
+  await fs.unlink(link);
+  await fs.symlink(job.archive,link);
+  await assert.rejects(prepare(job,jobFile),/安装任务无效/);
+});
+
+test('missing installer QML or runtime libraries force a fresh copy', async t => {
+  const {job,jobFile} = await fixture(t,zip(entries()));
+  const files = ['build-info.json','app/qml/Installer.qml','python312.dll','PySide6/Qt6Core.dll','PySide6/plugins/platforms/qwindows.dll'];
+  for (const file of files) {
+    await fs.mkdir(path.dirname(path.join(job.installDir,file)),{recursive:true});
+    await fs.writeFile(path.join(job.installDir,file),'original');
+  }
+  await prepare(job,jobFile);
+  const {helperExe} = JSON.parse(await fs.readFile(jobFile,'utf8'));
+  const root = path.dirname(helperExe);
+  for (const file of files.slice(1)) {
+    await fs.unlink(path.join(root,file));
+    await fs.writeFile(path.join(root,'stale'),'discard');
+    await prepare(job,jobFile);
+    assert.equal(await fs.readFile(path.join(root,file),'utf8'),'original');
+    assert.equal(await present(path.join(root,'stale')),false);
+  }
+});
+
+test('a warm click reports contention without waiting behind another installer',async t=>{
+  const {job,jobFile}=await fixture(t,zip(entries()));
+  await fs.writeFile(path.join(job.installDir,'build-info.json'),JSON.stringify(info));
+  await prepare(job,jobFile);
+  const {held}=await acquireUpdateLock(lockOf(job.installDir),'install');
+  assert.ok(held);
+  try {
+    const start = performance.now();
+    await assert.rejects(prepare({...job,language:'en'},jobFile),/Another Umeko update/);
+    assert.ok(performance.now()-start < 1000);
+  } finally { await held.release(); }
+});
+
 test('a warm helper is reused only for the same build and verified target',async t=>{
   const {job,jobFile}=await fixture(t,zip(entries()));
   const build=path.join(job.installDir,'build-info.json');

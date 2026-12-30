@@ -792,6 +792,7 @@ function insideDirectory(root, file) {
 // The standalone window needs only its QML, icons and the two Node modules.
 function installerFile(source, resources) {
   const relative = path.relative(resources,source).split(path.sep).join('/');
+  if (relative === 'plugins' || relative === 'plugins/platforms' || relative.startsWith('plugins/platforms/')) return true;
   if (/^(?:resources|plugins|characters|sandbox|umeko-plugins|plugin-runtime|desktop-plugin-resources|provider-resources|bundled-skills|cowork-skills|local-capabilities|webview-support)(?:\/|$)/i.test(relative)) return false;
   if (/^(?:.*\/)?(?:node_modules|Qt6?Web(?:Engine|View)[^/]*)$/i.test(relative)) return false;
   if (relative.startsWith('runtime/'))
@@ -801,12 +802,38 @@ function installerFile(source, resources) {
   return true;
 }
 
-async function runtimeIdentity(job, install, executable, root) {
+async function runtimeFiles(job, install, executable) {
+  const resources = path.join(install, job.resourceRelative);
+  if (resources !== install && !insideDirectory(install, resources)) throw Error('安装任务无效');
   const files = [path.relative(install, executable), path.join(job.resourceRelative,'build-info.json')];
-  if (process.platform === 'win32' && job.resourceRelative === '_internal')
+  const packaged = process.platform === 'win32' && job.resourceRelative === '_internal';
+  if (packaged)
     files.push(...['node/node.exe','update-engine.mjs','update-cleanup.mjs'].map(name=>path.join(job.resourceRelative,'runtime',name)));
+  const qml = path.join(job.resourceRelative, 'app/qml/Installer.qml');
+  if (packaged || await exists(path.join(install, qml))) files.push(qml);
+  // Discover once from the source. Missing files in the copy must not shrink the list.
+  for (const dir of ['', 'PySide6', 'PySide6/Qt/bin', 'PySide6/plugins/platforms',
+                     'PySide6/Qt/plugins/platforms', 'plugins/platforms', 'platforms']) {
+    const directory = await fsp.realpath(path.join(resources, dir)).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!directory) continue;
+    if (directory !== install && !insideDirectory(install, directory)) throw Error('安装任务无效');
+    const names = await fsp.readdir(directory);
+    for (const name of names.sort()) {
+      if (/^(?:python\d*\.dll|libpython.*|Qt6(Core|Gui|Quick|Qml)\.dll|libQt6(Core|Gui|Quick|Qml)\.so.*|qwindows\.dll|libq(cocoa|xcb)\..*)$/i.test(name))
+        files.push(path.join(job.resourceRelative, dir, name));
+    }
+  }
+  return files;
+}
+
+async function runtimeIdentity(job, install, files, root) {
   const stamps = await Promise.all(files.map(async name=>{
-    const stat = await fsp.lstat(path.join(root,name));
+    const target = await fsp.realpath(path.join(root,name));
+    if (!insideDirectory(root,target)) throw Error('安装任务无效');
+    const stat = await fsp.stat(target);
     if (!stat.isFile()) throw Error('安装任务无效');
     return [name,stat.size,stat.mtimeMs,stat.ino];
   }));
@@ -824,24 +851,30 @@ export async function prepare(job, jobFile) {
   // Copy the running app and libraries out of the destination before Windows locks them.
   const helper = path.join(await fsp.realpath(path.dirname(jobFile)),'installer-runtime' + (process.platform === 'darwin' ? '.app' : ''));
   if (insideDirectory(install,helper)) throw Error('更新缓存目录不能位于安装目录内');
-  const {held} = await acquireUpdateLock(updateLockPath(install),'prepare',{wait:25000});
+  // A ready button must never queue behind another update for 25 seconds.
+  const wait = await exists(helper) ? 0 : 25000;
+  const {held} = await acquireUpdateLock(updateLockPath(install),'prepare',{wait});
   if (!held) throw Error(updateLockBusyMessage(job.language));
   try {
     status('preparing','正在准备独立安装器…');
     await fsp.access(path.dirname(install),fs.constants.W_OK);
-    const source = await runtimeIdentity(job,install,executable,install);
+    const files = await runtimeFiles(job, install, executable);
+    const source = await runtimeIdentity(job,install,files,install);
     const receipt = jobFile+'.prepared';
     if (await exists(helper)) {
       const saved = await readJSON(receipt).catch(()=>null);
-      if (!saved || saved.source !== source || (await fsp.lstat(helper)).isSymbolicLink()
-          || saved.runtime !== await runtimeIdentity(job,install,executable,helper))
+      if (!saved || saved.source !== source || (await fsp.lstat(helper)).isSymbolicLink())
         throw Error('安装任务已存在，请重新下载');
-    } else {
+      const current = await runtimeIdentity(job,install,files,helper).catch(()=>null);
+      if (!current || saved.runtime !== current)
+        await fsp.rm(helper,{recursive:true,force:true});
+    }
+    if (!await exists(helper)) {
       const resources = path.join(install,job.resourceRelative);
       try {
         await fsp.cp(install,helper,{recursive:true,dereference:false,verbatimSymlinks:true,preserveTimestamps:true,
           filter:process.platform === 'win32' ? file=>installerFile(file,resources) : undefined});
-        await writeJSON(receipt,{source,runtime:await runtimeIdentity(job,install,executable,helper)});
+        await writeJSON(receipt,{source,runtime:await runtimeIdentity(job,install,files,helper)});
       } catch (error) {
         await fsp.rm(helper,{recursive:true,force:true}).catch(()=>{});
         throw error;

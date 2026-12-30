@@ -4,9 +4,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from PySide6.QtCore import QCoreApplication, QObject, QProcess
 from PySide6.QtTest import QTest
 from app.update import AppUpdater, UpdateInstaller
@@ -55,11 +56,21 @@ class UpdateTests(unittest.TestCase):
             job = Path(temp) / 'job.json'
             job.write_text('{"language":"en"}')
             root = Path(__file__).resolve().parents[1]
-            program = (
-                "import runpy, sys; "
-                "sys.modules['app.controller'] = sys.modules['app.webview'] = None; "
-                "runpy.run_path('main.py', run_name='__main__')"
-            )
+            program = """
+import os, runpy, sys
+import PySide6.QtGui as gui
+from app.project_info import VERSION
+
+class CheckedApp(gui.QGuiApplication):
+    def setWindowIcon(self, icon):
+        assert self.applicationVersion() == VERSION
+        assert os.name != 'nt' or self.font().family() == 'Microsoft YaHei UI'
+        super().setWindowIcon(icon)
+
+gui.QGuiApplication = CheckedApp
+sys.modules['app.controller'] = sys.modules['app.webview'] = None
+runpy.run_path('main.py', run_name='__main__')
+"""
             result = subprocess.run(
                 [sys.executable, '-c', program, '--check-installer', str(job)],
                 cwd=root, capture_output=True, timeout=30,
@@ -69,7 +80,51 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse(Path(str(job) + '.ready').exists())
 
+    def test_child_exiting_after_ready_never_commits_shutdown(self):
+        with tempfile.TemporaryDirectory() as temp:
+            host, updater, _ = self.setup_updater(Path(temp))
+            host.close = Mock()
+            host.hideForUpdate = Mock()
+            events = []
+            updater.changed.connect(events.append)
+            code = ("import os,sys,json,pathlib; "
+                    "pathlib.Path(sys.argv[-1]+'.ready').write_text(json.dumps(dict(pid=os.getpid())))")
+            updater.job_file.write_text(json.dumps(dict(helperExe=sys.executable, helperArgs=['-c',code])))
+            with patch('app.update.QGuiApplication.instance') as app:
+                self.assertTrue(updater.launch_installer())
+                child = updater._installer
+                self.wait(lambda: updater.state == 'error')
+                self.assertEqual(json.loads(Path(str(updater.job_file)+'.ready').read_text()), {'pid':child.pid})
+                self.assertFalse(events[-1]['busy'])
+                self.assertFalse(updater.handoff_active())
+                host.hideForUpdate.assert_not_called()
+                host.close.assert_not_called()
+                app.return_value.quit.assert_not_called()
+
     def test_click_during_staging_joins_worker_and_reuses_runtime(self):
+        self.exercise_staging('join')
+
+    def test_warm_click_preserves_preflighted_helper(self):
+        self.exercise_staging('warm')
+
+    def test_failed_preflight_discards_copy_and_manual_retry_succeeds(self):
+        self.exercise_staging('failed')
+
+    def test_target_change_during_preflight_reclaims_obsolete_job(self):
+        self.exercise_staging('invalidate')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows junction alias')
+    def test_staging_with_aliased_temp_path(self):
+        import _winapi
+        with tempfile.TemporaryDirectory() as temp:
+            alias = Path(temp) / 'alias'
+            target = Path(temp) / 'actual'
+            target.mkdir()
+            _winapi.CreateJunction(str(target), str(alias))
+            with patch.object(tempfile, 'tempdir', str(alias)):
+                self.exercise_staging('join')
+
+    def exercise_staging(self, scenario):
         from types import SimpleNamespace
         import shutil
         with tempfile.TemporaryDirectory() as temp:
@@ -87,6 +142,7 @@ class UpdateTests(unittest.TestCase):
                 shutil.copyfile(runtime / name, script.with_name(name))
             release = dict(version='v2')
             download = dict(path=str(base / 'update.zip'), sha256='a' * 64)
+            original_python = sys.executable
             node_executable_path = node_executable()
             events = []
             updater.changed.connect(events.append)
@@ -100,10 +156,44 @@ class UpdateTests(unittest.TestCase):
                 staged = updater.job_file
                 self.assertEqual(events, [])
                 host.language = 'en'
+                results = []
+                updater.stagingFinished.connect(results.append)
+                if scenario != 'join':
+                    class Probe(QProcess):
+                        def start(self, program, args):
+                            if scenario == 'invalidate':
+                                updater.invalidate_staging()
+                                self.started_obsolete = staged.exists()
+                            super().start(original_python, ['-c', 'raise SystemExit(%d)' % (scenario == 'failed')])
+
+                    probe = Probe(updater)
+                    with patch('app.update.manage_low_priority_qprocess', return_value=probe):
+                        self.wait(lambda: not updater._silent)
+                    if scenario == 'invalidate':
+                        self.assertTrue(probe.started_obsolete)
+                        self.wait(lambda: not staged.parent.exists())
+                        self.assertFalse(results)
+                        self.assertIsNone(updater._staged)
+                        return
+                    self.assertEqual(results, [scenario == 'warm'])
+                    if scenario == 'failed':
+                        self.wait(lambda: not staged.parent.exists())
+                    else:
+                        helper = Path(json.loads(staged.read_text())['helperExe'])
+                        sentinel = helper.parent / 'warm'
+                        sentinel.touch()
+                started = time.monotonic()
                 updater.install(release, download)
                 self.assertTrue(events[-1]['busy'])
-                self.wait(lambda: updater.process is None)
+                self.wait(lambda: updater.process is None and (launch.called or updater.state == 'error'))
+                self.assertNotEqual(updater.state, 'error', events)
                 launch.assert_called_once_with()
+                if scenario == 'failed':
+                    self.assertNotEqual(updater.job_file, staged)
+                    return
+                if scenario == 'warm':
+                    print(f'Warm click to launch request: {time.monotonic() - started:.3f}s')
+                    self.assertTrue(sentinel.is_file())
                 self.assertEqual(updater.job_file, staged)
                 prepared = json.loads(staged.read_text())
                 self.assertEqual(prepared['language'], 'en')

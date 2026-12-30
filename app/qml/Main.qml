@@ -1200,11 +1200,12 @@ ApplicationWindow {
             readonly property var about: backend.appAbout
             readonly property string phase: about.download.state || ""
             readonly property bool ready: phase === "ready"
-            readonly property bool transferring: phase === "downloading" || phase === "verifying"
+            readonly property bool transferring: phase === "downloading" || phase === "verifying" || phase === "preparing"
             readonly property bool starting: ready && about.busy && ["preparing", "prepared", "starting"].includes(about.installation.state)
             visible: ready || transferring || about.release.state === "available"
             text: starting ? I18n.t(about.installation.message || "正在准备更新…")
                   : ready ? I18n.t("重启更新")
+                  : phase === "preparing" ? I18n.t("正在准备更新…")
                   : phase === "verifying" ? I18n.t("正在校验更新包…")
                   : transferring ? (about.download.progress || 0) + "%"
                   : about.msiManaged ? I18n.t("查看 MSI 安装包")
@@ -2327,11 +2328,19 @@ ApplicationWindow {
             }
             }
             ConversationSearch {
-                id: searchPane; anchors.fill: parent; visible: window.searchVisible
+                id: searchPane; objectName: "sidebarSearchPane"
+                anchors.fill: parent; anchors.bottomMargin: searchVersion.height + 12
+                visible: window.searchVisible
                 onBackRequested: window.closeConversationSearch(false)
                 onDismissRequested: window.closeConversationSearch(false)
                 onNewChatRequested: window.startChat()
                 onResultRequested: row => { window.closeConversationSearch(false); chatCover.begin(); backend.chatSearch.open(row) }
+            }
+            AppUpdateBadge {
+                id: searchVersion; objectName: "searchAppVersion"
+                visible: window.searchVisible
+                anchors.left: parent.left; anchors.leftMargin: 26
+                anchors.bottom: parent.bottom; anchors.bottomMargin: 6
             }
         }
     }
@@ -2389,7 +2398,14 @@ ApplicationWindow {
         Rectangle { width: 2; height: parent.height; anchors.horizontalCenter: parent.horizontalCenter; color: parent.containsMouse || parent.pressed ? Theme.accent : "transparent"; opacity: 0.5 }
     }
 
+    AppUpdateBadge {
+        id: collapsedVersion; objectName: "collapsedAppVersion"
+        visible: window.sidebarLayoutCollapsed && !sidebar.visible
+        anchors.left: parent.left; anchors.leftMargin: 12
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 4
+    }
     Item {
+        anchors.bottomMargin: collapsedVersion.visible ? collapsedVersion.height + 8 : 0
         id: mainArea; objectName: "mainArea"
         TapHandler { acceptedButtons: Qt.LeftButton; onPressedChanged: if (pressed && window.searchVisible) window.closeConversationSearch(false) }
         anchors.left: sidebar.right; anchors.right: parent.right; anchors.top: header.bottom; anchors.bottom: parent.bottom

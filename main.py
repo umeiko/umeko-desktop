@@ -8,6 +8,20 @@ from pathlib import Path
 _PROCESS_START = time.monotonic()
 
 
+def initialize_app_style(app):
+    from PySide6.QtGui import QFont, QFontDatabase
+    from app.project_info import VERSION
+
+    if not QFontDatabase.families() and os.name == "nt":
+        # The Windows offscreen test platform does not discover system fonts.
+        for font in ("msyh.ttc", "segoeui.ttf", "consola.ttf"):
+            QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / font))
+    app.setApplicationName("Umeko")
+    app.setApplicationVersion(VERSION)
+    app.setOrganizationName("Umeko")
+    app.setFont(QFont("Microsoft YaHei UI", 10) if os.name == "nt" else QFontDatabase.systemFont(QFontDatabase.GeneralFont))
+
+
 def run_installer(job_file, *, preflight=False):
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
     from PySide6.QtCore import QTimer, QUrl
@@ -17,8 +31,7 @@ def run_installer(job_file, *, preflight=False):
 
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     app = QGuiApplication(sys.argv)
-    app.setApplicationName("Umeko")
-    app.setOrganizationName("Umeko")
+    initialize_app_style(app)
     app.setWindowIcon(QIcon(str(root / "app/icons/app.ico")))
     installer = UpdateInstaller(root, job_file)
     engine = QQmlApplicationEngine()
@@ -112,13 +125,12 @@ configure_qml_gc()
 configure_input_method()
 
 from PySide6.QtCore import QTimer, QUrl
-from PySide6.QtGui import QGuiApplication, QIcon, QFont, QFontDatabase
+from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtWidgets import QApplication
 
 from app.controller import Controller
-from app.project_info import VERSION
 from app.startup_scheduler import record_startup_phase, set_process_start
 from app.syntax_highlight import register_text_types
 
@@ -154,14 +166,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     app = QApplication(sys.argv)
     from app.input_method import InputMethodUpdates
     app._input_method_updates = InputMethodUpdates(app)
-    if not QFontDatabase.families() and os.name == "nt":
-        # The Windows offscreen test platform does not discover system fonts.
-        for font in ("msyh.ttc", "segoeui.ttf", "consola.ttf"):
-            QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / font))
-    app.setApplicationName("Umeko")
-    app.setApplicationVersion(VERSION)
-    app.setOrganizationName("Umeko")
-    app.setFont(QFont("Microsoft YaHei UI", 10) if os.name == "nt" else QFontDatabase.systemFont(QFontDatabase.GeneralFont))
+    initialize_app_style(app)
     app.setWindowIcon(QIcon(str(root / "app/icons/app.ico")))
     record_startup_phase("qt_app_ready", duration_ms=(time.monotonic() - stage_t0) * 1000.0)
     ctrl_t0 = time.monotonic()

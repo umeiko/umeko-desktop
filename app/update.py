@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import shutil
+import subprocess
 import stat
 import sys
 import tempfile
@@ -12,13 +13,13 @@ import time
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QStandardPaths, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QStandardPaths, QThread, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from .filesystem_paths import filesystem_path, ordinary_path
 from .pi_runtime import node_executable
 from .plugin_file_actions import reveal_file
 from .startup_scheduler import DEFAULT_PHASE3_DELAY_MS, env_delay_ms, record_startup_phase
-from .windows_job import IDLE_PRIORITY_CLASS, manage_low_priority_qprocess, manage_qprocess
+from .windows_job import detach_subprocess, IDLE_PRIORITY_CLASS, manage_low_priority_qprocess, manage_qprocess
 
 
 def is_msi_install():
@@ -154,6 +155,7 @@ def start_update_cleanup(root, profile, *, low_priority=True):
 
 
 class AppUpdater(QObject):
+    stagingFinished = Signal(bool)
     changed = Signal(object)
 
     def __init__(self, controller):
@@ -166,6 +168,10 @@ class AppUpdater(QObject):
         self._silent = False
         self._pending_install = None
         self._staged = None
+        self._obsolete = False
+        self._next_stage = None
+        self._installer = None
+        self._warm = None
         self.buffer = b''
 
     def publish(self, **value):
@@ -186,7 +192,7 @@ class AppUpdater(QObject):
 
     def migrate(self, target, *, create_missing=False):
         from .data_location import validate_destination
-        if self.process or self.handoff_active():
+        if self.process or self._silent or self.handoff_active():
             return False
         location = self.controller.store.location
         executable = Path(sys.executable)
@@ -221,12 +227,35 @@ class AppUpdater(QObject):
             self.publish(state='error', message=str(error), busy=False)
             return False
 
+    @staticmethod
+    def _discard(job_file):
+        if job_file:
+            directory = job_file.parent
+            QThreadPool.globalInstance().start(lambda: shutil.rmtree(directory, ignore_errors=True))
+
+    def invalidate_staging(self):
+        self._next_stage = None
+        if self._staged:
+            self._discard(self._staged[1])
+            self._staged = None
+        if self._silent:
+            self._obsolete = True
+            self._pending_install = None
+
     def prestage(self, release, download):
-        if (sys.platform != 'win32' or not getattr(sys, 'frozen', False)
-                or is_msi_install() or self.process or self.handoff_active()):
-            return
+        self.invalidate_staging()
+        if sys.platform != 'win32' or not getattr(sys, 'frozen', False) or is_msi_install():
+            return False
+        if self._silent:
+            self._next_stage = (dict(release), dict(download))
+            return True
+        if self.process or self.handoff_active():
+            return False
         self._silent = True
+        self._obsolete = False
+        self.job_file = None
         self._prepare(release, download, True)
+        return True
 
     def install(self, release, download, *, auto_launch=True):
         if self._silent:
@@ -236,30 +265,41 @@ class AppUpdater(QObject):
             return
         self._prepare(release, download, auto_launch)
 
-    def _finish_staging(self, success):
+    def _finish_staging(self, success, *, checked=False):
+        if success and not checked and not self._pending_install and not self._obsolete:
+            self._preflight_installer()
+            return
         self._silent = False
-        if success:
+        if success and not self._obsolete:
             self._staged = (self.job, self.job_file)
+        else:
+            self._discard(self.job_file)
         pending, self._pending_install = self._pending_install, None
+        following, self._next_stage = self._next_stage, None
+        if not self._obsolete:
+            self.stagingFinished.emit(success)
         if pending:
             self._prepare(*pending)
-        elif success:
-            self._preflight_installer()
+        elif following:
+            self.prestage(*following)
 
     def _preflight_installer(self):
-        # Warm the freshly copied DLLs without keeping a second GUI resident.
-        # A click can launch independently, even if this optional check fails.
         exe = self.job_file.parent / 'installer-runtime' / Path(sys.executable).name
         probe = manage_low_priority_qprocess(QProcess(self))
         probe.setWorkingDirectory(str(exe.parent))
         probe.setProcessEnvironment(update_environment())
+        timeout = QTimer(probe)
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(probe.kill)
+
         def checked(code, status):
-            if code or status != QProcess.NormalExit:
-                logging.warning('Installer preflight did not complete successfully')
+            timeout.stop()
             probe.deleteLater()
+            self._finish_staging(code == 0 and status == QProcess.NormalExit, checked=True)
 
         probe.finished.connect(checked)
-        probe.errorOccurred.connect(lambda error: probe.deleteLater() if error == QProcess.FailedToStart else None)
+        probe.errorOccurred.connect(lambda error: checked(-1, None) if error == QProcess.FailedToStart else None)
+        timeout.start(30000)
         probe.start(str(exe), ['--check-installer', str(self.job_file)])
 
     def _prepare(self, release, download, auto_launch):
@@ -280,18 +320,22 @@ class AppUpdater(QObject):
             self.job = dict(repo='umeko-desktop', version=download.get('version', release['version']),
                 archive=download['path'], archiveName=download.get('name', Path(download['path']).name), sha256=download['sha256'], cache=str(cache),
                 installDir=str(directory), executable=sys.executable,
-                resourceRelative=os.path.relpath(self.controller.root, directory),
+                resourceRelative=os.path.relpath(self.controller.root.resolve(), directory),
                 payloadRelative='Umeko.app' if sys.platform == 'darwin' else 'Umeko', parentPid=os.getpid(),
                 restartArgs=[], profileDir=str(self.controller.store.directory),
                 profileOverride=os.environ.get('UMEKO_DATA_DIR'), language=self.controller.language,
                 deleteArchiveOnExit=delete_package, autoLaunch=bool(auto_launch))
+            self._warm = None
             staged, self._staged = self._staged, None
             identity = ('installDir', 'executable', 'resourceRelative', 'version', 'archive', 'sha256')
             if staged and all(self.job[k] == staged[0][k] for k in identity):
                 # Recheck the source and helper under the engine lock. Use current
                 # language and deletion preferences even for a warm launch.
+                self._warm = staged
                 cache = staged[1].parent
                 self.job['cache'] = str(cache)
+            elif staged:
+                self._discard(staged[1])
             cache.mkdir(parents=True, mode=0o700, exist_ok=True)
             self.job_file = cache / 'job.json'
             save_job(self.job_file, self.job)
@@ -344,7 +388,12 @@ class AppUpdater(QObject):
         if self._silent:
             self._finish_staging(not code and status == QProcess.NormalExit and self.state == 'prepared')
             return
+        warm, self._warm = self._warm, None
         if code or status != QProcess.NormalExit:
+            if warm:
+                # Retain the receipt on contention. Every retry still validates it
+                # under the engine lock before a process can launch.
+                self._staged = warm
             if self.state == 'error':
                 self.publish(busy=False)
             else:
@@ -371,42 +420,82 @@ class AppUpdater(QObject):
         self.publish(state='starting', message='正在启动安装器…', busy=True)
         try:
             job = json.loads(self.job_file.read_text(encoding='utf-8'))
-            p = QProcess(self)
-            p.setProgram(job['helperExe'])
-            p.setArguments([*job.get('helperArgs', []), '--install-update', str(self.job_file)])
-            p.setWorkingDirectory(str(Path(job['helperExe']).parent)); p.setProcessEnvironment(update_environment())
-            ok = p.startDetached(); p.deleteLater()
-            if not ok: raise OSError('独立安装器启动失败，当前程序保持运行。')
+            environment = update_environment()
+            self._installer = subprocess.Popen(
+                [job['helperExe'], *job.get('helperArgs', []), '--install-update', str(self.job_file)],
+                cwd=Path(job['helperExe']).parent,
+                env={key: environment.value(key) for key in environment.keys()},
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+                start_new_session=os.name != 'nt')
+            self._ready_since = None
             self.deadline = time.monotonic() + 30
             self.timer = QTimer(self); self.timer.timeout.connect(self.wait_ready); self.timer.start(40)
             return True
-        except (OSError, ValueError, KeyError) as error:
-            self.publish(state='error', message=str(error), busy=False)
+        except (OSError, ValueError, KeyError):
+            self.publish(state='error', message='独立安装器启动失败，当前程序保持运行。', busy=False)
             return False
 
-    def wait_ready(self):
-        if Path(str(self.job_file) + '.ready').is_file():
-            self.timer.stop()
+    def _abort_handoff(self, message):
+        self.timer.stop()
+        try:
+            save_job(Path(str(self.job_file) + '.cancel'), dict(cancelled=True))
+        except OSError:
+            logging.warning('Could not cancel installer handoff')
+        child, self._installer = self._installer, None
+        if child and child.poll() is None:
             try:
-                if self.job.get('operation') == 'data-migration':
-                    self.controller.store.save()
-                save_job(Path(str(self.job_file) + '.commit'), dict(confirmed=True))
-            except (OSError, RuntimeError) as error:
-                self.publish(state='error', message='无法确认安装交接，当前程序保持运行：' + str(error), busy=False)
-                return
-            # Keep the chat usable until the installer is ready and commit succeeds.
-            self.controller.hideForUpdate()
-            self.publish(message='正在停止所有 Agent 并保存工作记录…')
-            from .task_recovery import close_controller_with_reason
-            close_controller_with_reason(self.controller, reason='update_restart')
-            QGuiApplication.instance().quit()
-        elif time.monotonic() > self.deadline:
-            self.timer.stop()
-            try: save_job(Path(str(self.job_file) + '.cancel'), dict(cancelled=True))
-            except OSError: pass
-            message = ('迁移窗口未能就绪，Umeko 保持运行。' if self.job.get('operation') == 'data-migration'
-                       else '安装器未能就绪，当前程序保持运行。请重新下载后重试。')
-            self.publish(state='error', message=message, busy=False)
+                child.terminate()
+            except OSError:
+                logging.warning('Could not stop installer')
+            detach_subprocess(child)
+        self.publish(state='error', message=message, busy=False)
+
+    def wait_ready(self):
+        child = self._installer
+        if child is None:
+            return
+        failed = '安装器未能就绪，当前程序保持运行。请重新下载后重试。'
+        if self.job.get('operation') == 'data-migration':
+            failed = '迁移窗口未能就绪，Umeko 保持运行。'
+        now = time.monotonic()
+        if child.poll() is not None or now > self.deadline:
+            return self._abort_handoff(failed)
+        try:
+            pid = json.loads(Path(str(self.job_file) + '.ready').read_text(encoding='utf-8'))['pid']
+        except (OSError, ValueError, KeyError, TypeError):
+            return  # The child may still be writing the marker.
+        if pid != child.pid:
+            return self._abort_handoff(failed)
+        # Let an immediately exiting child report its status without blocking Qt.
+        if self._ready_since is None:
+            self._ready_since = now
+        if now - self._ready_since < 0.08:
+            return
+        self.timer.stop()
+        try:
+            if self.job.get('operation') == 'data-migration':
+                self.controller.store.save()
+            self.controller.persist_shutdown_recovery('update_restart')
+        except (OSError, RuntimeError):
+            return self._abort_handoff('无法保存任务恢复记录，当前程序保持运行。')
+        if child.poll() is not None:
+            return self._abort_handoff(failed)
+        commit = Path(str(self.job_file) + '.commit')
+        try:
+            save_job(commit, dict(confirmed=True))
+        except (OSError, RuntimeError):
+            return self._abort_handoff('无法确认安装交接，当前程序保持运行。')
+        if child.poll() is not None:
+            return self._abort_handoff(failed)
+        detach_subprocess(child)
+        self._installer = None
+        self.controller._update_recovery_saved = True
+        self.controller.hideForUpdate()
+        self.publish(message='正在停止所有 Agent 并保存工作记录…')
+        from .task_recovery import close_controller_with_reason
+        close_controller_with_reason(self.controller, reason='update_restart')
+        QGuiApplication.instance().quit()
 
 
 class DataMigrationWorker(QThread):

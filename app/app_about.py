@@ -225,6 +225,7 @@ class AppAbout(QObject):
         self._download_cancel = threading.Event()
         self.updater = AppUpdater(controller)
         self.updater.changed.connect(self._install_changed)
+        self.updater.stagingFinished.connect(self._staging_finished)
         self._automatic = QTimer(self)
         self._automatic.setInterval(6*60*60*1000)
         self._automatic.timeout.connect(self.checkUpdates)
@@ -506,7 +507,7 @@ class AppAbout(QObject):
         key = self._release_key()
         if key is None:
             return False
-        if self._download.get('state') in ('ready', 'downloading', 'verifying', 'paused'):
+        if self._download.get('state') in ('ready', 'preparing', 'downloading', 'verifying', 'paused'):
             return False
         if key in self._paused_auto_keys or key in self._failed_auto_keys:
             return False
@@ -550,7 +551,7 @@ class AppAbout(QObject):
         cfg['channel'] = target
         self._custom_channel_error = ''
         self._release = {}
-        self._download = {}
+        self._reset_download()
         self._checked_at = ''
         self._paused_auto_keys.clear()
         self._failed_auto_keys.clear()
@@ -566,7 +567,7 @@ class AppAbout(QObject):
             cfg['customUrl'] = ''
             self._custom_channel_error = ''
             self._release = {}
-            self._download = {}
+            self._reset_download()
             self._checked_at = ''
             self._paused_auto_keys.clear()
             self._failed_auto_keys.clear()
@@ -584,7 +585,7 @@ class AppAbout(QObject):
         cfg['channel'] = 'custom'
         self._custom_channel_error = ''
         self._release = {}
-        self._download = {}
+        self._reset_download()
         self._checked_at = ''
         self._paused_auto_keys.clear()
         self._failed_auto_keys.clear()
@@ -593,6 +594,20 @@ class AppAbout(QObject):
         self.changed.emit()
         self.controller.toast.emit('已保存第三方更新通道地址')
         return True
+
+    def _reset_download(self):
+        self.updater.invalidate_staging()
+        self._download = {}
+
+    def _staging_finished(self, success):
+        if self._download.get('state') != 'preparing':
+            return
+        message = '新版本已就绪，重启即可更新' if success else '准备更新失败，点击重启更新重试。'
+        self._download.update(state='ready', message=message)
+        self.changed.emit()
+        if hasattr(self.controller, 'toast'):
+            version = self._download.get('version')
+            self.controller.toast.emit(f'新版本 {version} 已就绪，重启即可更新' if success and version else message)
 
     def _install_changed(self, value):
         value = dict(value)
@@ -657,18 +672,16 @@ class AppAbout(QObject):
                 str(self._download_asset.get('sha256') or ''),
             )
             if result['ok']:
-                version = str(self._download_version or '')
-                ready_notice = f'新版本 {version} 已就绪，重启即可更新' if version else '新版本已就绪，重启即可更新'
                 self._failed_auto_keys.discard(key)
                 self._download = {
-                    'state': 'ready', 'path': result['value'], 'progress': 100,
+                    'state': 'preparing', 'path': result['value'], 'progress': 100,
                     'sha256': self._download_asset['sha256'], 'name': self._download_asset['name'],
-                    'version': self._download_version, 'message': '新版本已就绪，重启即可更新',
+                    'version': self._download_version, 'message': '正在准备更新…',
                 }
-                self.updater.prestage(self._release, self._download)
-                self.changed.emit()
-                if hasattr(self.controller, 'toast'):
-                    self.controller.toast.emit(ready_notice)
+                if self.updater.prestage(self._release, self._download):
+                    self.changed.emit()
+                else:
+                    self._staging_finished(True)
                 return
             if self._download_cancel.is_set():
                 self._paused_auto_keys.add(key)
@@ -691,7 +704,7 @@ class AppAbout(QObject):
             # Keep release notifications without passing a portable ZIP to the updater.
             incoming = {key: value for key, value in incoming.items() if key != 'asset'}
         if incoming.get('state') != 'error' and self._release_key(incoming) != self._release_key(self._release):
-            self._download = {}
+            self._reset_download()
         if incoming.get('state') != 'error' or self._release.get('state') != 'available': self._release = incoming
         self._checked_at = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
         self.changed.emit()
@@ -715,6 +728,7 @@ class AppAbout(QObject):
             if not auto and hasattr(self.controller, 'toast'):
                 self.controller.toast.emit('该版本没有适合当前平台的更新包，请查看发布页')
             return
+        self.updater.invalidate_staging()
         self._download_running = True
         self._download_auto = bool(auto)
         self._download_asset = dict(asset)

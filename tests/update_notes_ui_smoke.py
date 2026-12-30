@@ -223,7 +223,7 @@ try:
     for language, available, starting in (("zh", "下载更新", "正在准备更新…"), ("en", "Download update", "Preparing update…")):
         backend.setLanguage(language)
         ready = about._download
-        for state, label in (("available", available), ("downloading", "37%")):
+        for state, label in (("available", available), ("downloading", "37%"), ("preparing", starting)):
             about._download = {"state": state, "progress": 37}
             about.changed.emit()
             assert header_btn.isVisible() and header_btn.property("text") == label
@@ -232,6 +232,13 @@ try:
         about._install_changed({"state": "preparing", "message": "正在准备更新…", "busy": True})
         assert header_btn.property("text") == starting and not header_btn.isEnabled()
         assert version.isVisible()
+        if language == "en":
+            for message in ("安装任务无效", "安装任务已存在，请重新下载", "更新操作失败，请重试。",
+                            "准备更新失败，点击重启更新重试。", "无法保存任务恢复记录，当前程序保持运行。",
+                            "无法确认安装交接，当前程序保持运行。", "正在停止所有 Agent 并保存工作记录…"):
+                about._install_changed({"state": "preparing", "message": message, "busy": True})
+                translated = header_btn.property("text")
+                assert translated and translated.isascii() and translated != message, translated
         about._install_changed({"state": "", "busy": False})
     backend.setLanguage("zh")
     # Idle: clicking Restart to update skips confirmation dialog and calls updater.install directly.

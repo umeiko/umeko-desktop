@@ -1,5 +1,6 @@
 """Background discovery and the header's direct download action during chat."""
 import os
+import time
 import sys
 import tempfile
 import threading
@@ -48,6 +49,14 @@ try:
         assert version.isVisible() and version.property('text') == 'v' + about.version
         assert find_visible('sidebarUpdateButton') is None
     check_version()
+    window.openConversationSearch()
+    wait(lambda:find_visible('searchAppVersion') is not None)
+    search_version=find('searchAppVersion')
+    assert search_version.property('text') == 'v' + about.version
+    assert find('sidebarSearchPane').height() <= search_version.y()
+    assert not version.isVisible() and find_visible('sidebarUpdateButton') is None
+    window.closeConversationSearch(True)
+    check_version()
     assert not button.isVisible()
     release={'state':'available','version':'v99.0.0','message':'发现新版本 v99.0.0','asset':{'name':'fixture.zip','sha256':'a'*64}}
     about._release=release
@@ -82,7 +91,13 @@ try:
         assert button.property('text') == '50%'
         assert not button.isEnabled() and backend.running and window.property('page')=='chat'
         about.downloadUpdate();download.assert_called_once()
-        gate.set();wait(lambda:about.download.get('state')=='ready')
+        with patch.object(about.updater,'prestage',return_value=True):
+            gate.set()
+            wait(lambda:about.download.get('state')=='preparing')
+            assert button.property('text')=='正在准备更新…' and not button.isEnabled()
+            check_version()
+            about.updater.stagingFinished.emit(True)
+        wait(lambda:about.download.get('state')=='ready')
     assert find('headerUpdateReadyButton').isVisible()
     check_version()
     assert button.property('text') == '重启更新'
@@ -112,16 +127,44 @@ try:
         install.assert_called_once()
         assert find_visible('confirmAppInstallButton') is None
     updater=about.updater
+    obsolete=Path(os.environ['UMEKO_DATA_DIR'])/'updates'/'old'
+    obsolete.mkdir(parents=True,exist_ok=True)
+    updater._staged=({},obsolete/'job.json')
+    about.setUpdateChannel('custom')
+    wait(lambda:not obsolete.exists())
+    assert updater._staged is None and not about.download
+    about.setUpdateChannel('release')
+    about._release=release
+    about._download={'state':'preparing','version':release['version'],'path':location}
+    updater.stagingFinished.emit(False)
+    assert button.property('text')=='重启更新' and button.isEnabled()
+    with patch.object(updater,'install') as retry:
+        click(button)
+        retry.assert_called_once_with(release,about.download)
     updater.job_file=Path(os.environ['UMEKO_DATA_DIR'])/'job.json'
     updater.job_file.write_text('{"helperExe":"fixture"}')
     window.toggleSidebar()
     QTest.qWait(250)
     assert window.property('sidebarLayoutCollapsed') and button.isVisible()
-    with patch('app.update.QProcess') as process:
-        process.return_value.startDetached.return_value=False
+    def check_collapsed():
+        wait(lambda:find_visible('collapsedAppVersion') is not None)
+        label=find('collapsedAppVersion')
+        assert label.property('text') == 'v' + about.version
+        area=find('mainArea')
+        assert area.y()+area.height() <= label.y()
+        assert not version.isVisible() and find_visible('sidebarUpdateButton') is None
+    check_collapsed()
+    window.setProperty('page','settings')
+    QTest.qWait(60)
+    check_collapsed()
+    window.setProperty('page','chat')
+    with patch('app.update.subprocess.Popen') as process:
+        process.side_effect=OSError('launch failed')
         assert not updater.launch_installer()
         assert window.isVisible() and about.installation['state']=='error' and button.isEnabled()
-        process.return_value.startDetached.return_value=True
+        process.side_effect=None
+        process.return_value.pid=42
+        process.return_value.poll.return_value=None
         assert updater.launch_installer()
         assert window.isVisible() and about.busy and not button.isEnabled()
         assert button.property('text')=='正在启动安装器…'
@@ -131,7 +174,25 @@ try:
         updater.job_file=updater.job_file.with_name('retry.json')
         updater.job_file.write_text('{"helperExe":"fixture"}')
         assert updater.launch_installer()
-    Path(str(updater.job_file)+'.ready').touch()
+        Path(str(updater.job_file)+'.ready').write_text('{"pid":42}')
+        updater._ready_since=time.monotonic()-1
+        with patch.object(backend,'close') as close, patch('app.update.QGuiApplication.instance') as app_instance, \
+             patch.object(backend._pool,'records',{'active':Mock(busy=True,action='prompt',cancelled=False)}), \
+             patch.object(backend,'_is_recoverable_record',return_value=True), \
+             patch.object(backend,'_recovery_record_snapshot',return_value={'sessionId':'active'}), \
+             patch.object(backend._task_recovery,'mark_shutdown',side_effect=OSError('disk full')) as mark:
+            updater.wait_ready()
+            mark.assert_called_once_with([{'sessionId':'active'}],reason='update_restart')
+            close.assert_not_called()
+            app_instance.return_value.quit.assert_not_called()
+            assert window.isVisible() and not about.busy and button.isEnabled()
+            assert Path(str(updater.job_file)+'.cancel').exists()
+            assert not Path(str(updater.job_file)+'.commit').exists()
+        updater.job_file=updater.job_file.with_name('success.json')
+        updater.job_file.write_text('{"helperExe":"fixture"}')
+        assert updater.launch_installer()
+    Path(str(updater.job_file)+'.ready').write_text('{"pid":42}')
+    updater._ready_since=time.monotonic()-1
     def on_close(*, reason):
         assert reason=='update_restart' and not window.isVisible()
         assert Path(str(updater.job_file)+'.commit').is_file()

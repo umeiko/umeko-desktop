@@ -158,7 +158,7 @@ Column {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
                 ActionButton { objectName: "openAppReleasesButton"; visible: root.about.updateChannel !== "custom" || !!(root.about.release.url || root.about.customChannelUrl); text: root.about.updateChannel === "custom" ? I18n.t("打开通道地址") : I18n.t("查看发布页"); glyph: "external-link"; onClicked: root.about.openReleases() }
-                ActionButton { objectName: "downloadAppUpdateButton"; visible: !!root.about.release.asset && root.about.download.state !== "ready"; text: I18n.t(root.about.download.state === "paused" || root.about.download.resumable ? "继续下载" : "下载更新"); glyph: "download"; primary: true; enabled: !root.about.busy && !root.transferring; onClicked: root.about.downloadUpdate() }
+                ActionButton { objectName: "downloadAppUpdateButton"; visible: !!root.about.release.asset && !["ready", "preparing"].includes(root.about.download.state); text: I18n.t(root.about.download.state === "paused" || root.about.download.resumable ? "继续下载" : "下载更新"); glyph: "download"; primary: true; enabled: !root.about.busy && !root.transferring; onClicked: root.about.downloadUpdate() }
                 ActionButton {
                     objectName: "installAppUpdateButton"
                     visible: root.about.download.state === "ready"
