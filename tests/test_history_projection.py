@@ -178,6 +178,24 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual([row[1:3] for row in rows['display']], [(0, 0), (2, 2), (3, 3), (4, 4)])
         self.assertEqual(rows['questions'], [(0, 0, '问题'), (1, 3, '附件')])
 
+    def test_empty_stop_continuation_is_hidden_in_chat_and_copy(self):
+        from app.transcripts import present
+        entries = [
+            message('q', 'user', 'Read the file'),
+            {'type': 'custom_message', 'id': 'hidden', 'parentId': 'q',
+             'customType': 'umeko-empty-stop-continuation', 'display': False,
+             'content': 'Continue the original task from the tool result without repeating completed work. '
+                        'If finished, provide a clear final answer.',
+             'details': {'version': 1, 'attempt': 1, 'maxAttempts': 1}},
+            message('answer', 'assistant', 'Done', 'hidden'),
+        ]
+        self.append(entries)
+        expected = ['Read the file', 'Done']
+        messages, _ = present(entries, str(self.root))
+        self.assertEqual([row['text'] for row in messages], expected)
+        result = self.repo.open(self.path)
+        self.assertEqual([result.copy_text(i) for i in range(result.count)], expected)
+
     def test_continuation_across_write_boundary(self):
         first = message('one', content='上')
         first['message']['stopReason'] = 'length'

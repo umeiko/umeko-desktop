@@ -149,6 +149,7 @@ jobs:
             tests/external-pi-bridge.test.mjs \
             tests/completion-and-always-send-bridge.test.mjs \
             tests/pre-first-token-stop.test.mjs \
+            tests/empty-stop-continuation.test.mjs \
             tests/cowork-subagents.test.mjs \
             tests/cowork-web-network.test.mjs \
             tests/study-pdf.test.mjs \
