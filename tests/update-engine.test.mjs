@@ -511,7 +511,14 @@ test('bundled interpreters require a direct entry, registration or verified Umek
   assert.deepEqual(outcome.stopped,[402,403,404,405,406]);
 });
 
+function ubuntuInterpreterLinks(t) {
+  const realpath = realpathSync.native;
+  const links = new Map([['/usr/bin/python3','/usr/bin/python3.10'],['/bin/sh','/usr/bin/dash']]);
+  t.mock.method(realpathSync,'native',(file,...args)=>links.get(file) ?? realpath(file,...args));
+}
+
 test('macOS orphan cleanup uses only the script operand of flattened ps args',async t=>{
+  ubuntuInterpreterLinks(t);
   const start='Mon Jan  1 00:00:00 2024';
   const external='/Users/me/my-tool.js';
   const stat=nativeFs.statSync;
@@ -590,7 +597,8 @@ test('POSIX cleanup limits matches to executable paths and protects the installe
   for(const installDir of ['','/','relative']) assert.deepEqual(posixCleanupTargets({...job,installDir},rows),[]);
 });
 
-test('POSIX cleanup follows workers across installations but cuts off browsers and openers',()=>{
+test('POSIX cleanup follows workers across installations but cuts off browsers and openers',t=>{
+  ubuntuInterpreterLinks(t);
   const job={installDir:'/apps/Umeko',parentPid:101,installerPid:102};
   const rows=[
     [101,1,'/apps/Umeko/Umeko'],[102,101,'/cache/Umeko'],[103,102,'/apps/Umeko/node'],
@@ -606,7 +614,21 @@ test('POSIX cleanup follows workers across installations but cuts off browsers a
   assert.deepEqual(posixCleanupTargets(job,rows,rows[0]).map(row=>row.pid),[101,104,105,111,112,113,114]);
 });
 
-test('external interpreter branches survive while registered workers survive reparenting as targets',async()=>{
+test('POSIX cleanup matches symlinked parent and worker identities before signaling',async t=>{
+  ubuntuInterpreterLinks(t);
+  const parent={pid:811,ppid:1,start:'10',image:'/usr/bin/python3'};
+  const worker={pid:812,ppid:811,start:'11',image:'/bin/sh'};
+  const job={installDir:'/apps/Umeko',parentPid:811,managedProcesses:[worker]};
+  const rows=[{...parent,image:'/usr/bin/python3.10'},{...worker,image:'/usr/bin/dash'}];
+  const signals=[];
+  const outcome=await stopPosix(job,parent,{discover:()=>rows,
+    identity:pid=>pid===811?parent:worker,signal:(...args)=>signals.push(args),isAlive:()=>false});
+  assert.deepEqual(signals,[[811,'SIGTERM'],[812,'SIGTERM']]);
+  assert.deepEqual(outcome.stopped,[811,812]);
+});
+
+test('external interpreter branches survive while registered workers survive reparenting as targets',async t=>{
+  ubuntuInterpreterLinks(t);
   const parent={pid:201,ppid:1,start:'1',image:'/apps/Umeko/Umeko'};
   const server={pid:202,ppid:201,start:'2',image:'/usr/bin/python3'};
   const tool={pid:203,ppid:202,start:'3',image:'/usr/bin/node',script:'/apps/Umeko/runtime/tool.js'};

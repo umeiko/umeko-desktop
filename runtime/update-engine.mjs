@@ -1258,16 +1258,19 @@ function readIdentity(pid) {
   try {
     if (process.platform === 'linux') return linuxProcess(pid);
     const row = psProcesses(pid)[0];
-    if (row) row.image = canonicalPosix(row.image) || row.image;
-    return row;
+    return row && normalizedIdentity(row);
   } catch (error) {
     if (!['ENOENT','ESRCH'].includes(error.code)) throw error;
   }
 }
 
+function normalizedIdentity(row) {
+  return {...row, image:canonicalPosix(row.image) || row.image};
+}
+
 function sameProcess(row, current) {
   return current && row.pid === current.pid && row.start && row.start === current.start
-    && row.image && row.image === current.image;
+    && row.image && (canonicalPosix(row.image) || row.image) === (canonicalPosix(current.image) || current.image);
 }
 
 export function posixCleanupTargets(job, rows, parent) {
@@ -1292,8 +1295,9 @@ export function posixCleanupTargets(job, rows, parent) {
   }
   const children = new Map(), selected = new Set();
   const owners = new Map(), bundledHosts = new Map();
-  const registered = new Map((job.managedProcesses || []).map(row => [row.pid,row]));
-  const normalized = rows.map(row => ({...row, image:canonicalPosix(row.image) || row.image}));
+  const registered = new Map((job.managedProcesses || []).map(row => [row.pid,normalizedIdentity(row)]));
+  const normalized = rows.map(normalizedIdentity);
+  if (parent) parent = normalizedIdentity(parent);
   for (const row of normalized) {
     const {pid,ppid,image} = row;
     if (!validPid(pid)) continue;
