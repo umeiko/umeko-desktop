@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
+import { windowsEnvironment } from "./shell-snapshot.mjs";
 
 const windows = process.platform === "win32";
 const cleanupDeadlineMs = 1_500;
@@ -103,15 +104,15 @@ const failedHost = { code: 1, error: "命令宿主意外退出，当前命令已
 
 function commandEnvironment(env) {
   // A later override wins regardless of how the Windows name is cased.
-  const entries = new Map();
+  const entries = [];
   for (const [key, input] of Object.entries(env)) {
     const folded = key.toUpperCase();
     if (input === undefined || folded === "PYINSTALLER_RESET_ENVIRONMENT") continue;
     const value = String(input);
     if (key.includes("\0") || value.includes("\0")) throw new Error("Windows 命令环境变量包含空字符。");
-    entries.set(folded, [key, value]);
+    entries.push([key, value]);
   }
-  return Object.fromEntries(entries.values());
+  return windowsEnvironment(Object.fromEntries(entries));
 }
 
 class CommandHost {
@@ -126,7 +127,8 @@ class CommandHost {
       const args = nativeHost ? (commandLogProfile ? ["--log-profile", commandLogProfile] : [])
         : [...(hostScript ? [hostScript] : []), "--umeko-command-host"];
       this.child = spawn(nativeHost || host, args, {
-        cwd: tmpdir(), env: nativeHost ? process.env : { ...process.env, PYINSTALLER_RESET_ENVIRONMENT: "1" },
+        cwd: tmpdir(), env: { ...(windows ? windowsEnvironment(process.env) : process.env),
+          ...(!nativeHost && { PYINSTALLER_RESET_ENVIRONMENT: "1" }) },
         windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
       });
       this.input = this.child.stdin;

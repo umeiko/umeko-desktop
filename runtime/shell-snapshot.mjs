@@ -12,6 +12,62 @@ const marker = "\0UMEKO_SHELL_ENV\0";
 const captureOptions = { timeout: 10_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true };
 const powershellEncoding = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false);";
 const windows = process.platform === "win32";
+const coreNames = new Map(["SystemDrive", "SystemRoot", "WINDIR", "ProgramData", "LOCALAPPDATA",
+  "APPDATA", "USERPROFILE", "TEMP", "TMP", "ComSpec"].map(name => [name.toUpperCase(), name]));
+const reference = /%([^%]+)%/g;
+const privateName = /(?:API_KEY|TOKEN|PASSWORD|SECRET|_AK|_SK|_SECRET_KEY)$/i;
+const defaults = {
+  SYSTEMDRIVE: "C:", SYSTEMROOT: "%SystemDrive%\\Windows", WINDIR: "%SystemRoot%",
+  PROGRAMDATA: "%SystemDrive%\\ProgramData", USERPROFILE: "%HOMEDRIVE%%HOMEPATH%",
+  LOCALAPPDATA: "%USERPROFILE%\\AppData\\Local", APPDATA: "%USERPROFILE%\\AppData\\Roaming",
+  TEMP: "%LOCALAPPDATA%\\Temp", TMP: "%TEMP%", COMSPEC: "%SystemRoot%\\System32\\cmd.exe",
+};
+
+function expandPath(value, source) {
+  const seen = new Set();
+  for (let depth = 0; depth < 16 && value.includes("%") && !seen.has(value); depth++) {
+    seen.add(value);
+    const next = value.replace(reference, (match, key) =>
+      privateName.test(key) ? match : source.get(key.toUpperCase()) ?? match);
+    if (next.length > 32767) break;
+    value = next;
+  }
+  return value;
+}
+
+// Look up inherited values without copying filtered keys into the child.
+export function windowsEnvironment(values, parent = process.env) {
+  const inherited = new Map(Object.entries(parent).map(([key, value]) => [key.toUpperCase(), value]));
+  const merged = new Map(inherited);
+  const rows = new Map();
+  for (const [name, value] of Object.entries(values)) {
+    if (value === undefined) continue;
+    const key = name.toUpperCase();
+    rows.set(key, coreNames.get(key) ?? name);
+    merged.set(key, String(value));
+  }
+  // Repair core references before expanding PATH and other dependent folders.
+  for (const key of coreNames.keys()) {
+    if (!rows.has(key)) continue;
+    let value = expandPath(merged.get(key), merged);
+    if (!value || /%[^%]+%/.test(value)) {
+      value = expandPath(inherited.get(key) || "", inherited);
+    }
+    if (!value || /%[^%]+%/.test(value)) value = expandPath(defaults[key], merged);
+    if (value && !/%[^%]+%/.test(value)) merged.set(key, value);
+    else merged.delete(key);
+  }
+  const result = [];
+  for (const [key, name] of rows) {
+    if (!merged.has(key)) continue;
+    let value = merged.get(key);
+    if (!privateName.test(key) && (key.endsWith("PATH") || /^%[^%]+%(?:[\\/]|$)/.test(value))) {
+      value = expandPath(value, merged);
+    }
+    result.push([name, value]);
+  }
+  return Object.fromEntries(result);
+}
 export const blockedShellEnvKey = key =>
   /API_KEY$|ACCESS_TOKEN$|_(AK|SK|SECRET_KEY|SECURITY_TOKEN)$|^NODE_(OPTIONS|PATH)$/i.test(key);
 const shellLocalKeys = /^(PWD|OLDPWD|SHLVL|_|BASH_ENV|ENV|UMEKO_(BASH_JOB_HOST|BASH_JOB_SCRIPT))$/i;
@@ -124,7 +180,7 @@ async function refreshWindowsEnvironment(base, powerShell, cwd, previousPath, re
     const stdout = values ? marker + Object.entries(values).map(([key, value]) => key + "=" + value + "\0").join("")
       : (await run(powerShell.shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", registryScript],
           { ...captureOptions, cwd, env: base })).stdout;
-    const persistent = parseCapturedEnvironment(stdout);
+    const persistent = windowsEnvironment(parseCapturedEnvironment(stdout), base);
     const registryPath = entries(getEnv(persistent, "PATH"));
     const currentPath = new Set(registryPath.map(normalized));
     const path = entries(getEnv(base, "PATH")).filter(directory =>
@@ -155,10 +211,13 @@ async function capture(shellName, config, env, cwd, prepareCapture) {
   }
   try {
     const command = await prepareCapture?.({ file: config.shell, args, env, cwd }) || { file: config.shell, args, env, cwd };
-    const { stdout } = await run(command.file, command.args, { ...captureOptions, env: command.env, cwd: command.cwd });
+    const childEnv = windows ? windowsEnvironment(command.env, env) : command.env;
+    const { stdout } = await run(command.file, command.args, { ...captureOptions, env: childEnv, cwd: command.cwd });
     const result = parseCapturedEnvironment(stdout);
-    if (windows) setEnv(result, "PATH", preferRealExecutables(entries(getEnv(result, "PATH"))).join(";"));
-    return result;
+    if (!windows) return result;
+    const expanded = windowsEnvironment(result, env);
+    setEnv(expanded, "PATH", preferRealExecutables(entries(getEnv(expanded, "PATH"))).join(";"));
+    return expanded;
   } catch {
     return null;
   }
@@ -173,7 +232,10 @@ export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bund
   let invalidateGen = 0;
   let probeSeq = 0;
   let registrySeq = 0;
-  const inherited = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !blockedShellEnvKey(key)));
+  const inherited = () => {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !blockedShellEnvKey(key)));
+    return windows ? windowsEnvironment(env, env) : env;
+  };
   function refresh(id, shellPath, base = inherited()) {
     const owner = snapshotOwner(id);
     shellPath = id === owner ? shellPath ?? sessions.get(owner)?.shellPath : sessions.get(owner)?.shellPath;

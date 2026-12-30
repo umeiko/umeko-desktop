@@ -1,10 +1,11 @@
 import {constants} from 'node:fs';
-import {access, readFile, writeFile} from 'node:fs/promises';
+import {access, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {diffChars} from 'diff';
 import {decodeEditableText} from './editable-text.mjs';
 
 const pi = import.meta.resolve('@earendil-works/pi-coding-agent');
 const {createEditToolDefinition: createBaseEdit} = await import(new URL('./core/tools/edit.js', pi));
+const {createWriteToolDefinition} = await import(new URL('./core/tools/write.js', pi));
 const {normalizeToLF, normalizeForFuzzyMatch, applyReplacementsToOriginal, generateEditDiff} =
   await import(new URL('./core/tools/edit-diff.js', pi));
 const {resolveToCwd} = await import(new URL('./core/tools/path-utils.js', pi));
@@ -284,6 +285,28 @@ export function createEditToolDefinition(cwd, {operations = defaultOperations} =
   };
 }
 
+// Pi resolves the workspace path and serializes this entire operation with edit.
+async function writeText(target, content) {
+  let bytes;
+  try {
+    bytes = await readFile(target);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return writeFile(target, content, 'utf8');
+  }
+  const file = decodeEditableText(bytes, target);
+  let balance = 0;
+  for (let i = 0; i < file.text.length; i++) {
+    if (file.text[i] === '\n') balance += file.text[i - 1] === '\r' ? 1 : -1;
+  }
+  const lf = normalizeToLF(content.replace(/^\ufeff/, ''));
+  await writeFile(target, file.encode(balance > 0 ? lf.replaceAll('\n', '\r\n') : lf));
+}
+
 export function editToolExtension(pi) {
   pi.registerTool(createEditToolDefinition(process.cwd()));
+  pi.registerTool(createWriteToolDefinition(process.cwd(), {operations: {
+    mkdir: dir => mkdir(dir, {recursive: true}),
+    writeFile: writeText,
+  }}));
 }

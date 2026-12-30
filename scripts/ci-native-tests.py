@@ -37,6 +37,7 @@ COMMON = [
 ]
 
 WINDOWS = [
+    'tests.test_windows_registry_environment',
     # Unique disposable Run value, guarded again by GITHUB_ACTIONS in the test.
     'tests.test_login_startup.WindowsCIRegistryTests',
     # Linux discovery cannot verify Windows QProcess cached/retiring cleanup.
@@ -150,6 +151,8 @@ NODE_WINDOWS = [
     ('windows-command-host', 'Windows command host forgets a stopped command after its deadline and still goes idle'),
     ('windows-command-host', 'Windows command host does not hold an idle Node child open'),
     ('shell-snapshot', 'Windows PATH puts a real executable before a conflicting Store alias'),
+    ('shell-snapshot', 'Windows PowerShell receives expanded core paths in a clean working directory'),
+    ('write-tool', 'write respects the system ANSI policy and rejects lossy GBK rewrites'),
     ('background-jobs', 'Windows command pages preserve a complete GB18030 character on both streams'),
     ('background-jobs', 'Windows command output keeps UTF-8 fallback and honors explicit GBK'),
     ('command-sessions', 'command stdin remains available after the command is handed off'),

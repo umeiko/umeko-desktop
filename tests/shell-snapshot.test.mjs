@@ -1,10 +1,58 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { cleanupSessionResources, registerSessionResourceCleanup } from "../runtime/node_modules/@earendil-works/pi-ai/dist/index.js";
-import { createShellSnapshots, parseCapturedEnvironment, preferRealExecutables } from "../runtime/shell-snapshot.mjs";
+import { createShellSnapshots, parseCapturedEnvironment, preferRealExecutables, windowsEnvironment } from "../runtime/shell-snapshot.mjs";
+
+test("Windows overlays resolve nested references without changing unrelated percent signs", () => {
+  const env = windowsEnvironment({
+    PROGRAMDATA: "old", ProgramData: "%data%", data: "%SystemDrive%\\ProgramData",
+    Path: "%systemroot%\\System32", SystemRoot: "%systemdrive%\\Windows",
+    A: "%B%", B: "%a%", TEMP: "%a%", TMP: "%missing%", label: "50% off %unknown%",
+  }, {SYSTEMDRIVE: "D:", Temp: "D:\\Temp", TMP: "D:\\Tmp"});
+  assert.equal(env.ProgramData, "D:\\ProgramData");
+  assert.equal(env.PROGRAMDATA, undefined);
+  assert.equal(env.Path, "D:\\Windows\\System32");
+  assert.equal(env.TEMP, "D:\\Temp");
+  assert.equal(env.TMP, "D:\\Tmp");
+  assert.equal(env.label, "50% off %unknown%");
+  const inherited = {SystemDrive: "D:", ProgramData: "%missing%", PASSWORD: "%SystemDrive%"};
+  const clean = windowsEnvironment(inherited, inherited);
+  assert.equal(clean.ProgramData, "D:\\ProgramData");
+  assert.equal(clean.PASSWORD, "%SystemDrive%");
+});
+
+test("Windows PowerShell receives expanded core paths in a clean working directory", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "shell-paths-"));
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  const shell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const snapshots = createShellSnapshots({
+    cwd, getShellConfig: () => null, getPowerShellConfig: () => ({shell}),
+    readRegistry: () => ({
+      PROGRAMDATA: "old", ProgramData: "%SystemDrive%\\ProgramData", Path: "%SystemRoot%\\System32",
+      LOCALAPPDATA: "%USERPROFILE%\\AppData\\Local", TEMP: "%A%", A: "%B%", B: "%A%",
+    }),
+  });
+  assert.equal((await snapshots.refresh("paths")).powershell, "captured");
+  const env = await snapshots.environment("powershell", "paths");
+  const keys = ["SystemDrive", "SystemRoot", "WINDIR", "ProgramData", "LOCALAPPDATA", "APPDATA",
+    "USERPROFILE", "TEMP", "TMP", "ComSpec"];
+  for (const key of keys) {
+    assert.deepEqual(Object.keys(env).filter(k => k.toUpperCase() === key.toUpperCase()), [key]);
+    assert.doesNotMatch(env[key], /%[^%]+%/);
+  }
+  assert.equal(env.ProgramData, process.env.SystemDrive + "\\ProgramData");
+  assert.equal(env.LOCALAPPDATA, process.env.USERPROFILE + "\\AppData\\Local");
+  const check = keys.map(key => "if (!(Test-Path -LiteralPath $env:" + key + ")) { exit 1 }").join("; ");
+  execFileSync(shell, ["-NoProfile", "-NonInteractive", "-Command", check], {cwd, env, windowsHide: true});
+  assert.equal(existsSync(join(cwd, "%SystemDrive%")), false);
+});
 
 test("a shell snapshot reads exported values and does not retain secrets or mutable shell state", () => {
   const output = "profile banner\n\0UMEKO_SHELL_ENV\0PATH=a\0VALUE=one=two\nthree\0TEST_API_KEY=secret\0PWD=old\0PI_SESSION_ID=other\0";
