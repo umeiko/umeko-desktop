@@ -258,6 +258,8 @@ export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bund
     async environment(shellName, id, spawnEnv, shellPath) {
       const data = await current(id, shellPath);
       const env = { ...(data[shellName.toLowerCase()] || data.base) };
+      // Only the local command adapter can supply a current session's scratch path.
+      for (const key of Object.keys(env)) if (key.toUpperCase() === "UMEKO_SCRATCH_DIR") delete env[key];
       for (const [key, value] of Object.entries(spawnEnv || {})) {
         if (runtimeSessionKeys.test(key)) setEnv(env, key, value);
       }

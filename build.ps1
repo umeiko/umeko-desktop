@@ -76,7 +76,7 @@ Copy-Item -LiteralPath 'runtime/node' -Destination (Join-Path $buildDestination 
 Copy-Item -LiteralPath 'runtime/preview-network.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -LiteralPath 'runtime/package-install.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -Path 'runtime/remote-*.mjs','runtime/remote-exec-assets.json' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
-Copy-Item -LiteralPath 'runtime/windows-sandbox.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
+Copy-Item -LiteralPath 'runtime/windows-sandbox.mjs','runtime/session-scratch.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -LiteralPath 'README.md' -Destination (Join-Path $buildDestination 'Umeko/README.md') -Force
 & '.venv/Scripts/python.exe' scripts/package_payload.py --resources (Join-Path $buildDestination 'Umeko/_internal') --report build/payload-optimization.json
 if ($LASTEXITCODE -ne 0) { throw 'Resource optimization failed' }

@@ -40,6 +40,7 @@ import { DATABASE_SERVER_NAME, LazyDatabaseMcpTransport } from "./database-mcp.m
 import { clipText, toolPreview } from "./tool-spill.mjs";
 import { databaseTraceResult, desktopMcp, isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
+import { beginHygiene, createScratchManager } from "./session-scratch.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createEditToolDefinition, editToolExtension } from "./edit-tool.mjs";
@@ -83,6 +84,7 @@ const bundledBin = fileURLToPath(new URL("./bin/", import.meta.url));
 function configureEnvironment() {
   // Offline discovery must not turn the interactive extension process offline.
   delete process.env.PI_OFFLINE;
+  delete process.env.UMEKO_SCRATCH_DIR;
   delete process.env.NODE_COMPILE_CACHE;
   if (existsSync(bundledBin)) process.env.PATH = bundledBin + delimiter + (process.env.PATH || "");
   for (const key of Object.keys(process.env)) {
@@ -208,8 +210,14 @@ function shellSnapshotExtension(getShellPath) {
     pi.on("session_shutdown", (_event, ctx) => shellSnapshots.forget(ctx.sessionManager.getSessionId()));
   };
 }
+const scratch = createScratchManager();
+process.once("exit", scratch.releaseAllScratch);
+
 async function commandShellEnvironment(name, id, env, shellPath) {
   const snapshot = await shellSnapshots.environment(name, id, env, shellPath);
+  // Login profiles and cached registry environments cannot override this lease.
+  const path = scratch.commandScratch(config, runtime?.session.sessionManager.getCwd(), id, windowsSandbox);
+  if (path) snapshot.UMEKO_SCRATCH_DIR = path;
   return config?.cowork?.briefing
     ? briefingEnvironment(config, snapshot, id === runtime?.session.sessionManager.getSessionId()) : snapshot;
 }
@@ -561,6 +569,7 @@ const subagentOptions = { emit, restoreSession: restoreSubagentSession,
   resolveModel: alias => modelRuntime?.getModel("umeko", alias), streamMaxRetries: streamMaxRetriesFor,
   gatewayRecovery,
   childSessionFinished(id) {
+    scratch.childSessionFinished(id);
     backgroundJobs.dispose(id, { removeDirectory: true })?.catch(error =>
       emit({ type: "notice", message: String(error) }));
   },
@@ -1248,6 +1257,7 @@ async function bindSession(session) {
     emit({type: "tool_args_preparing", tools: [...preparingToolCalls.values()]});
   }
   const unbind = session.subscribe(event => {
+    if (event.type === "tool_execution_start") currentRun?.hygiene?.tool(event.toolName);
     // Some native boundaries (including retries) produce no desktop event.
     if (event.type !== "message_update" || event.assistantMessageEvent?.type !== "text_delta") writeEvent.flush?.();
     // Stream call identity changes only. Arguments stay inside Pi.
@@ -1941,6 +1951,7 @@ async function init(input, testExtensions = []) {
   let browserUseSession = input.browserUseSession;
   let importSource;
   const factory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
+    scratch.selectScratch(input, cwd, sessionManager.getSessionId(), windowsSandbox);
     let boundSession;
     const archive = !sideWorker && isArchiveEnabled({config: input, session: {sessionManager}})
       ? createSessionArchive({
@@ -2020,6 +2031,7 @@ async function init(input, testExtensions = []) {
         { id: "language", name: "回复语言", text: "Reply in the user's language." },
         { id: "instructions", name: "自定义指令", text: input.agent?.instructions || "" },
       ] });
+    scratch.bindPrompt(promptController, allowShellPrompt);
     // Data Analysis uses ordinary session resources (including the live Database
     // switch) and adds the role's selected Skills, e.g. Office.
     const dataAnalysis = input.cowork?.dataAnalysis && input.cowork.fullTools && !input.globalCoordinator;
@@ -2731,6 +2743,10 @@ async function promptWithInterrupts(first) {
     const cancelled = () => closing || generation !== commandCancellation || currentRun?.cancelled || stopSignal.aborted === true;
     try {
     if (cancelled()) return;
+    if (!config.remoteWorkspace && !config.externalPi) {
+      currentRun.hygiene = await beginHygiene(runtime.session.sessionManager.getCwd(), () => windowsSandbox);
+      if (cancelled()) return;
+    }
     const shellInput = (config.remoteWorkspace || (!config.pluginSessionPolicy && !config.globalCoordinator)) &&
       /^(!{1,2})\s*(\S[\s\S]*)$/.exec(next.text);
     if (shellInput) {
@@ -2738,6 +2754,7 @@ async function promptWithInterrupts(first) {
       const [, prefix, command] = shellInput;
       const excludeFromContext = prefix === "!!";
       if (!config.remoteWorkspace) {
+        currentRun.hygiene?.tool("bash");
         await session.executeBash(command, undefined, { excludeFromContext });
         return;
       }
@@ -2837,7 +2854,13 @@ async function promptWithInterrupts(first) {
       activeDatabaseTargetSource = undefined;
     }
     } finally {
-      if (currentRun?.turnAbort === turnAbort) delete currentRun.turnAbort;
+      if (currentRun?.turnAbort === turnAbort) {
+        const hygiene = currentRun.hygiene;
+        delete currentRun.hygiene;
+        delete currentRun.turnAbort;
+        const message = !cancelled() && await hygiene?.finish();
+        if (message && !cancelled()) emit({ type: "notice", message });
+      }
     }
   });
 }
@@ -3218,6 +3241,10 @@ async function executeInContext(input, replay) {
     if (!sideWorker) sideChat.updateSandbox(input);
     const previous = windowsSandbox;
     windowsSandbox = input.policy;
+    if (runtime && (previous?.enabled !== windowsSandbox?.enabled || previous?.temp !== windowsSandbox?.temp)) {
+      const manager = runtime.session.sessionManager;
+      scratch.selectScratch(config, manager.getCwd(), manager.getSessionId(), windowsSandbox, true);
+    }
     if (windowsSandbox?.enabled) userHooks.cancel();
     sandboxPreparation.changed();
     if (windowsSandbox?.enabled) stopComputerUse();
@@ -3584,6 +3611,7 @@ async function shutdown() {
   await closePiWebNetwork?.();
   await closeCommandHost();
   await runtime?.dispose();
+  scratch.releaseAllScratch();
   await gatewayDispatcher?.close?.();
   writeEvent.flush?.();
   unsubscribe?.();

@@ -1,3 +1,4 @@
+import { createScratchManager } from '../runtime/session-scratch.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -484,4 +485,26 @@ test('Umeko tools contribute snippets, rules and documented arguments', async ()
     for (const [key, value] of Object.entries({ ...fields, ...fields.items?.items?.properties }))
       assert.ok(value.description?.trim(), name + '.' + key);
   }
+});
+
+test('sandbox changes refresh scratch guidance only when availability changes', async t => {
+  const root = await sandbox(t);
+  const { cwd, session, controller, captured } = await fixture(t, root);
+  const input = { dataDir: join(root, 'profile') };
+  const manager = createScratchManager();
+  t.after(manager.releaseAllScratch);
+  const select = policy => manager.selectScratch(input, cwd, 'main', policy, true);
+  select({ enabled: true, temp: cwd });
+  manager.bindPrompt(controller, true);
+  const original = buildSystemPrompt(session._baseSystemPromptOptions);
+  assert.doesNotMatch(original, /UMEKO_SCRATCH_DIR/);
+  select({ enabled: false });
+  await session.prompt('First');
+  assert.match(captured.at(-1).prompt, /\$UMEKO_SCRATCH_DIR/);
+  const cached = controller.loader.getAppendSystemPrompt();
+  select({ enabled: true, temp: join(root, 'sandbox') });
+  assert.equal(controller.loader.getAppendSystemPrompt(), cached);
+  select({ enabled: true, temp: cwd });
+  await session.prompt('Second');
+  assert.equal(captured.at(-1).prompt, original);
 });
