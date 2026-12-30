@@ -1663,17 +1663,18 @@ ApplicationWindow {
                             id: sidebarElapsed
                             objectName: "sidebarElapsed_" + modelData.id
                             visible: sidebarItem.elapsedLabelText.length > 0
-                            x: 6
+                            x: 4
                             width: sidebarItem.elapsedSlotWidth
                             clip: true
                             anchors.verticalCenter: sidebarRowTitle.verticalCenter
                             horizontalAlignment: Text.AlignRight
                             text: sidebarItem.elapsedLabelText
                             textFormat: Text.PlainText
-                            font.family: Theme.monoFont
+                            font.family: Theme.fontFamily
                             font.pixelSize: sidebarItem.elapsedFontSize
-                            color: modelData.running ? Theme.accent : Theme.muted
-                            opacity: modelData.running ? 0.95 : 0.85
+                            font.weight: Font.Normal
+                            font.features: ({ "tnum": 1 })
+                            color: Theme.muted
                             HoverTip {
                                 objectName: "sidebarElapsedTip_" + modelData.id
                                 active: sidebarItem.elapsedHovered
@@ -1686,7 +1687,7 @@ ApplicationWindow {
                             x: modelData.kind === "label" ? 17
                                : Math.max(sidebarItem.coworkType || sidebarItem.coworkGrouped || sidebarItem.coworkMore ? 40 : modelData.cowork ? 48 : 42,
                                           sidebarRowGlyph.visible || featureLetter.visible ? sidebarRowGlyph.x + sidebarRowGlyph.width + 6
-                                          : sidebarItem.alignWithElapsedSlot ? sidebarElapsed.x + sidebarItem.elapsedSlotWidth + 6 : 0)
+                                          : sidebarItem.alignWithElapsedSlot ? sidebarElapsed.x + sidebarItem.elapsedSlotWidth + 8 : 0)
                             width: Math.max(0, parent.width - x - sidebarItem.pinWidth - sidebarItem.externalPiWidth - sidebarItem.extraWidth
                                 - (sidebarItem.actionsWidth ? sidebarItem.actionsWidth + 8
                                     : sidebarStatus.visible ? sidebarStatus.implicitWidth + 18
