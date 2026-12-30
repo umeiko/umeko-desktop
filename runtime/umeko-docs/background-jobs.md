@@ -20,7 +20,7 @@ Open Details from a running job in the composer to watch its command, stdout, st
 
 Each model-facing read returns up to 20,000 bytes per stream, with up to three additional bytes to finish a UTF-8 character. Use the returned byte offsets for the next read or open the full output files. Wait defaults to ten seconds and accepts zero to sixty seconds. A wait timeout leaves the job running.
 
-Jobs use the configured Bash and the session shell environment. Each new session captures the exported variables from Bash and, on Windows, PowerShell. After installing tools or changing the profile, ask Umeko to call `umeko_desktop` with operation `shell.refreshEnvironment` to refresh the current session. The operation reports capture status without returning environment values.
+Jobs use the configured Bash and the session shell environment. On Windows, the session keeps its inherited environment at startup and captures Bash and PowerShell exports when it first needs the shell environment. Other platforms capture Bash exports at session startup. After installing tools or changing the profile, ask Umeko to call `umeko_desktop` with operation `shell.refreshEnvironment` to refresh the current session. The operation reports capture status without returning environment values.
 
 Keep a command's worker processes in its foreground or have its shell wait for them. Umeko stops the current session's command trees when the user clicks Stop, switches sessions, or closes the app. Windows assigns the shell to a Job Object when it starts, so its descendants are tracked even after the shell exits. Input uses standard pipes. A prompt that expects a terminal screen may require the Terminal Widget.
 

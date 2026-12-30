@@ -25,6 +25,34 @@ from .subagent_admission import SubagentAdmission
 from .batch import Batch
 
 
+def windows_registry_environment():
+    """Mirror .NET Machine then User, retaining both PATH segments."""
+    import winreg
+
+    values = {}
+    paths = []
+    try:
+        for hive, key in ((winreg.HKEY_LOCAL_MACHINE,
+                           r'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'),
+                          (winreg.HKEY_CURRENT_USER, 'Environment')):
+            with winreg.OpenKey(hive, key) as handle:
+                for i in range(winreg.QueryInfoKey(handle)[1]):
+                    name, value, kind = winreg.EnumValue(handle, i)
+                    if (not name or kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ)
+                            or name.upper() in ('NODE_PATH', 'NODE_OPTIONS')
+                            or name.upper().endswith(('API_KEY', 'ACCESS_TOKEN', '_AK', '_SK', '_SECRET_KEY', '_SECURITY_TOKEN'))):
+                        continue
+                    if kind == winreg.REG_EXPAND_SZ:
+                        value = winreg.ExpandEnvironmentStrings(value)
+                    if name.lower() == 'path':
+                        paths.append(value)
+                    else:
+                        values[name.lower()] = (name, value)
+    except OSError:
+        return None  # Allow the bridge to use its original probe.
+    return dict(values.values(), Path=';'.join(paths))
+
+
 def clean_blocked_tools(value):
     if not isinstance(value, list): return []
     return list(dict.fromkeys(name for name in value if isinstance(name,str) and 0 < len(name) <= 256 and not any(ch.isspace() or ch in "*?\x00" for ch in name)))[:4096]
@@ -779,6 +807,8 @@ class PiSessionPool(QObject):
         record.process, record.buffer, record.ready = process, b"", False
         record.crashed = False
         payload = {**payload, "desktopSubagentAdmission": True}
+        if sys.platform == 'win32' and not record.external_pi and Path(bridge).name == 'bridge.mjs':
+            payload['desktopRegistryProbe'] = True
         if (payload.get("workspace") and payload.get("dataDir") and not record.global_agent
                 and not record.external_pi and not record.cowork and not record.agent_task_id
                 and not payload.get("remoteWorkspace")
@@ -876,6 +906,10 @@ class PiSessionPool(QObject):
                 self._catalog_reply(record, event)
             elif event.get('type') == 'batch-request':
                 self._batch_request(record, process, event)
+            elif event.get('type') == 'shell-registry' and sys.platform == 'win32' and not record.external_pi:
+                # Return only over the private input pipe, never the event spool.
+                self.write(record, {'type': 'shell-registry-result', 'id': event.get('id'),
+                                    'values': windows_registry_environment()})
             elif event.get('type') == 'subagent_admission':
                 if process not in self._admission_broken and process.state() != QProcess.NotRunning:
                     self.subagent_admission.event(process, event)

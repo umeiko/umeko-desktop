@@ -212,6 +212,38 @@ class SessionFilesTests(unittest.TestCase):
             self.assertEqual(self.files._read_native_index(directory, current, set()), (current, []))
             worker.assert_not_called()
 
+    def test_retiring_unchanged_session_preserves_index_but_live_write_is_read(self):
+        row = self.session('returning')
+        file = Path(row['file'])
+        active = {os.path.normcase(file)}
+        scan = self.files._read_native_index
+        previous, _ = scan(file.parent, {}, set())
+        with patch('app.windows_job.run_managed', side_effect=AssertionError('unexpected scan')):
+            live, _ = scan(file.parent, previous, active)
+            self.assertEqual(scan(file.parent, live, set()), (previous, []))
+            file.write_text(history(row['id'], self.workspace, 2), encoding='utf-8')
+            live, _ = scan(file.parent, previous, active)
+        current, rows = scan(file.parent, live, set())
+        self.assertNotEqual(current, previous)
+        self.assertEqual([item['id'] for item in rows], [row['id']])
+
+    def test_activation_during_scan_retries_discarded_metadata_after_retirement(self):
+        row = self.session('resumed')
+        file = Path(row['file'])
+        with patch.object(self.b, '_job') as job:
+            self.files._refresh_native_index()
+            result = job.call_args.args[1]()
+        record = self.b._new_view(str(self.workspace))
+        record.id, record.file = row['id'], str(file)
+        self.b._pool.touch(record)
+        with patch.object(record, 'process', object()):
+            self.assertFalse(self.files.complete_native_index({'ok': True, 'value': result}))
+            self.assertEqual(row['title'], 'resumed')
+        self.files._refresh_native_index()
+        wait(lambda: self.files._native_pending is None)
+        self.assertEqual(row.get('fileModifiedAt'), result[1][0]['fileModifiedAt'])
+        self.assertIn(file.name, self.files._native_files)
+
     def test_native_empty_session_title_matches_desktop_default(self):
         self.session('header', self.workspace)
         header = Path(self.b._sessions.pop()['file'])

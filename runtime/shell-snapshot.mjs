@@ -117,11 +117,13 @@ async function findRegisteredPython(env, path, cwd) {
   } catch { /* A missing Python launcher must not prevent the shell from starting. */ }
 }
 
-async function refreshWindowsEnvironment(base, powerShell, cwd, previousPath) {
+async function refreshWindowsEnvironment(base, powerShell, cwd, previousPath, readRegistry) {
   if (!powerShell) return { environment: base, registryPath: previousPath };
   try {
-    const { stdout } = await run(powerShell.shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", registryScript],
-      { ...captureOptions, cwd, env: base });
+    const values = await readRegistry?.();
+    const stdout = values ? marker + Object.entries(values).map(([key, value]) => key + "=" + value + "\0").join("")
+      : (await run(powerShell.shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", registryScript],
+          { ...captureOptions, cwd, env: base })).stdout;
     const persistent = parseCapturedEnvironment(stdout);
     const registryPath = entries(getEnv(persistent, "PATH"));
     const currentPath = new Set(registryPath.map(normalized));
@@ -136,7 +138,7 @@ async function refreshWindowsEnvironment(base, powerShell, cwd, previousPath) {
     setEnv(environment, "PATH", preferRealExecutables(path).join(";"));
     return { environment, registryPath: currentPath };
   } catch {
-    return { environment: base, registryPath: previousPath };
+    return { environment: base, failed: true };
   }
 }
 
@@ -163,36 +165,62 @@ async function capture(shellName, config, env, cwd, prepareCapture) {
 }
 
 export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bundledBin, bundledNodeDir,
-  cwd = homedir(), prepareCapture, registerCleanup }) {
+  cwd = homedir(), prepareCapture, registerCleanup, readRegistry, deferCapture = false }) {
   const sessions = new Map();
   const parents = new Map();
   const snapshotOwner = id => parents.get(id) ?? id;
   let previousPath = new Set();
-  const config = get => { try { return get(); } catch { return null; } };
-  function refresh(id, shellPath) {
+  let invalidateGen = 0;
+  let probeSeq = 0;
+  let registrySeq = 0;
+  const inherited = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !blockedShellEnvKey(key)));
+  function refresh(id, shellPath, base = inherited()) {
     const owner = snapshotOwner(id);
     shellPath = id === owner ? shellPath ?? sessions.get(owner)?.shellPath : sessions.get(owner)?.shellPath;
-    const pending = (async () => {
+    const generation = invalidateGen;
+    const sequence = ++probeSeq;
+    const session = { shellPath };
+    sessions.set(owner, session);
+    const isCurrent = () => sessions.get(owner) === session;
+    const fallback = { base, bash: null, powershell: null };
+    session.pending = (async () => {
+      let failed = false;
+      const config = get => {
+        try { return get?.(); } catch { failed = true; return null; }
+      };
       const bash = config(() => getShellConfig(shellPath));
       const powershell = windows ? config(getPowerShellConfig) : null;
-      const base = Object.fromEntries(Object.entries(process.env).filter(([key]) => !blockedShellEnvKey(key)));
       if (bundledNodeDir) {
         const equal = windows ? normalized : entry => entry.replace(/\/$/, "");
         const path = entries(getEnv(base, "PATH")).filter(entry => equal(entry) !== equal(bundledNodeDir));
         setEnv(base, "PATH", path.join(delimiter));
       }
-      const updated = windows ? await refreshWindowsEnvironment(base, powershell, cwd, previousPath) : { environment: base };
-      if (updated.registryPath) previousPath = updated.registryPath;
+      const updated = windows ? await refreshWindowsEnvironment(base, powershell, cwd, previousPath, readRegistry) : { environment: base };
+      if (!isCurrent()) return fallback;
       const [bashEnv, powerShellEnv] = await Promise.all([
         capture("bash", bash, updated.environment, cwd, prepareCapture),
         capture("powershell", powershell, updated.environment, cwd, prepareCapture),
       ]);
+      if (!isCurrent()) return fallback;
+      const missed = (shell, env) => shell && shell.commandTransport !== "stdin" && !env;
+      if (failed || updated.failed || missed(bash, bashEnv) || missed(powershell, powerShellEnv)) {
+        sessions.set(owner, { shellPath });
+      } else if (updated.registryPath && generation === invalidateGen && sequence > registrySeq) {
+        // Only a newer successful probe can supersede shared registry history.
+        previousPath = updated.registryPath;
+        registrySeq = sequence;
+      }
       return { base: updated.environment, bash: bashEnv, powershell: powerShellEnv };
-    })();
-    sessions.set(owner, { shellPath, pending });
-    return pending;
+    })().catch(() => {
+      if (isCurrent()) sessions.set(owner, { shellPath });
+      return fallback;
+    });
+    return session.pending;
   }
-  const current = (id, shellPath) => sessions.get(snapshotOwner(id))?.pending || refresh(id, shellPath);
+  function current(id, shellPath) {
+    const session = sessions.get(snapshotOwner(id));
+    return session?.pending || refresh(id, session?.shellPath ?? shellPath, session?.base);
+  }
   function forget(id) {
     parents.delete(id);
     sessions.delete(id);
@@ -200,8 +228,21 @@ export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bund
   // Pi also calls resource cleanup when a restored session is disposed directly.
   registerCleanup?.(forget);
   return {
-    invalidate() { for (const session of sessions.values()) session.pending = undefined; },
-    begin(id, shellPath) { void current(id, shellPath); },
+    invalidate() {
+      ++invalidateGen;
+      for (const [id, { shellPath }] of sessions) sessions.set(id, { shellPath });
+    },
+    begin(id, shellPath) {
+      if (snapshotOwner(id) !== id) return;
+      if (sessions.has(id)) {
+        if (sessions.get(id).shellPath === shellPath) return;
+        ++invalidateGen;
+      }
+      // Pin inherited state now, but don't run login profiles for read-only
+      // sessions. The first consumer installs a single shared promise.
+      if (deferCapture) sessions.set(id, { shellPath, base: inherited() });
+      else void refresh(id, shellPath);
+    },
     linkChild(id, parentId) {
       const owner = snapshotOwner(parentId);
       if (owner !== id) parents.set(id, owner);
@@ -209,6 +250,7 @@ export function createShellSnapshots({ getShellConfig, getPowerShellConfig, bund
     forget,
     shellPath(id) { return sessions.get(snapshotOwner(id))?.shellPath; },
     async refresh(id, shellPath) {
+      ++invalidateGen;
       const data = await refresh(id, shellPath);
       return { bash: data.bash ? "captured" : "inherited",
         ...(windows ? { powershell: data.powershell ? "captured" : "inherited" } : {}) };

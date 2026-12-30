@@ -53,6 +53,54 @@ class Transactions(unittest.TestCase):
                 executor.submit(competing_call).result(timeout=3)
         return {}
 
+    def test_model_refresh_reuses_catalog_but_install_and_manual_refresh_rescan(self):
+        manager = self.manager
+        manager._catalog_snapshot = Mock(return_value=None)
+        for _ in range(3):
+            manager._refresh_after_provider(self.key, {'action': 'refresh'})
+        manager._catalog_snapshot.assert_not_called()
+        manager._refresh_after_provider(self.key, {'action': 'login'})
+        manager.refresh()
+        self.assertEqual(manager._catalog_snapshot.call_count, 2)
+        manager._rows.clear()
+        manager._refresh_after_provider(self.key, {'action': 'refresh'})
+        self.assertEqual(manager._catalog_snapshot.call_count, 3)
+
+    def test_reopening_after_external_deletion_rescans_but_model_refreshes_do_not(self):
+        m = self.manager
+        voice = self.host.store.directory / 'voice.bin'
+        voice.parent.mkdir(parents=True, exist_ok=True)
+        voice.touch()
+
+        def catalog(root):
+            state = 'installed' if voice.is_file() else 'missing'
+            return dict(root=str(root), platform='test', assets=[dict(m._rows['tts-voice'], state=state)])
+
+        m._catalog_snapshot = Mock(side_effect=catalog)
+        voice.unlink()
+        for _ in range(6):
+            m._refresh_after_provider(self.key, {'action': 'refresh'})
+        m._catalog_snapshot.assert_not_called()
+        self.assertEqual(m._rows['tts-voice']['state'], 'installed')
+        m.ensureRefreshed()
+        self.assertEqual(m._rows['tts-voice']['state'], 'missing')
+        m._catalog_snapshot.assert_called_once_with(m._root)
+
+    def test_concurrent_refresh_and_mutations_request_one_followup_scan(self):
+        jobs = []
+        self.host._job = lambda name, run: jobs.append((name, run))
+        m = self.manager
+        m.refresh()
+        m.ensureRefreshed()
+        m.refresh()
+        self.assertEqual(len(jobs), 1)
+        for _ in range(3):
+            m.refreshRequested.emit()
+        name, run = jobs.pop()
+        m._complete(name, {'ok': True, 'value': run()})
+        m._start_next_download()
+        self.assertEqual(len(jobs), 1)
+
     def test_owner_only_through_commit_and_rollback(self):
         m = self.manager
         for action, method, value in [
