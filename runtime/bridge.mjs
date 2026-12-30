@@ -65,6 +65,7 @@ import { registerPolicy, policyFor, compactionExtension } from "./compaction-pol
 import { createAsyncCompactionController } from "./async-compaction.mjs";
 import { createSideChat, SIDE_IDENTITY, SPEC_MAIN_CHAT } from "./side-chat.mjs";
 import { Worker, parentPort, workerData } from "node:worker_threads";
+import { codeIntelExtension } from "./code-intel.mjs";
 import { Type } from "typebox";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -224,7 +225,7 @@ async function commandShellEnvironment(name, id, env, shellPath) {
 globalThis[Symbol.for("umeko:shell-environment")] = (name, env, shellConfig) =>
   commandShellEnvironment(name, env.PI_SESSION_ID || runtime?.session.sessionManager.getSessionId(), env,
     name === "bash" ? shellConfig.shell : undefined);
-const nativeTools = [...allToolNames, "codemode", "tool_search", CHATBOX_TOOL, SUPER_AGENT, UMEKO_TOOL, "background_job"];
+const nativeTools = [...allToolNames, "symbol_outline", "find_references", "codemode", "tool_search", CHATBOX_TOOL, SUPER_AGENT, UMEKO_TOOL, "background_job"];
 const remoteTools = ["remote_command", "remote_files", "remote_network"];
 const applyPatchEnabled = model => !hasRemoteWorkspace(config?.remoteWorkspace) &&
   config?.models?.some(row => row.id === model?.id && row.applyPatch !== false) === true &&
@@ -1712,7 +1713,7 @@ async function restoreSubagentSession(child, context, customTools) {
   // transcripts use the standard read-only policy for Explore/Plan.
   const readonly = ["Explore","Plan"].includes(child.type);
   // 内置工具沿用已保存的范围，MCP 工具按当前定义重新授权。
-  let tools = context?.tools?.filter(name => !isMcpTool(name)) || (readonly ? ["read","grep","find","ls"] : undefined);
+  let tools = context?.tools?.filter(name => !isMcpTool(name)) || (readonly ? ["read","grep","find","ls","symbol_outline","find_references"] : undefined);
   const blockedTools = [...blockedToolNames(config.blockedTools), ...desktopBlockedTools()];
   let restoredMcpTools = [];
   if (!profile) {
@@ -1759,7 +1760,9 @@ async function restoreSubagentSession(child, context, customTools) {
       { name: "umeko-control", builtin: true, replaceable: false, factory: auxiliaryVision.toolExtension },
       { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.childExtension },
       { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => policy.getShellPath()) },
-      ...(!hasRemoteWorkspace(config.remoteWorkspace) ? [{name: "umeko-edit", hidden: true, replaceable: false, factory: editToolExtension}] : []),
+      ...(!hasRemoteWorkspace(config.remoteWorkspace) ? [
+            codeIntelExtension(config.dataDir),
+            {name: "umeko-edit", hidden: true, replaceable: false, factory: editToolExtension}] : []),
       { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
       ...(!profile ? [{name: "chatbox", builtin: true, replaceable: false, factory: pi => chatboxExtension(pi, () => config.webview || {})}] : []),
       ...(!isolatedPlugin && config?.remoteWorkspace?.environment && config?.remoteWorkspace?.remotePath ? [{
@@ -2121,7 +2124,9 @@ async function init(input, testExtensions = []) {
             }),
           }] : []),
           { name: "tool-permissions", hidden: true, replaceable: false, factory: permissionExtension },
-          ...(!hasRemoteWorkspace(input.remoteWorkspace) ? [{name: "umeko-edit", hidden: true, replaceable: false, factory: editToolExtension}] : []),
+          ...(!hasRemoteWorkspace(input.remoteWorkspace) ? [
+            codeIntelExtension(input.dataDir),
+            {name: "umeko-edit", hidden: true, replaceable: false, factory: editToolExtension}] : []),
           ...(eligibleForHooks(input, sideWorker) ? [userHooks.extension()] : []),
           ...(!isolatedPlugin && input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath && !input.globalCoordinator ? [{
             name: "remote-workspace", hidden: true, replaceable: false,

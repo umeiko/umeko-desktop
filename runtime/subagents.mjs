@@ -333,7 +333,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
   function observe(session, options = {}, explicitId) {
     const invocation = calls.getStore();
     if (invocation?.batch && invocation.args.subagent_type === "Explore") {
-      session.setActiveToolsByName(session.getActiveToolNames().filter(name => ["read", "grep", "find", "ls"].includes(name)));
+      session.setActiveToolsByName(session.getActiveToolNames().filter(name => ["read", "grep", "find", "ls", "symbol_outline", "find_references"].includes(name)));
     }
     let id = explicitId || calls.getStore()?.agentId;
     if(id && sessions.get(id)?.session === session)return;

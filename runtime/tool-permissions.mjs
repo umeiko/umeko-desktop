@@ -569,6 +569,12 @@ export function createToolCheck({getPolicy,classify=classifyCommand,pi}) {
        // The internal Database tools are already scoped by the host's
        // ConversationGrants and should never display a second approval prompt.
        if(name.startsWith('mcp__umeko_database__')) return undefined;
+       if (['symbol_outline','find_references'].includes(name)) {
+         const tool = pi.getAllTools().find(row => row.name === name);
+         if (tool?.sourceInfo?.path !== '<inline:code-intel>' || !tool.annotations?.readOnlyHint)
+           return {block:true,reason:'This code navigation tool is not registered by Umeko.'};
+         return undefined;
+       }
        if(['read','grep','find','ls'].includes(name))return undefined;
        // Product configuration tools retain their own operation dispatch.
        if(name==='umeko_desktop'||name==='super_agent'||name==='pi'||name==='pi_commands')return undefined;

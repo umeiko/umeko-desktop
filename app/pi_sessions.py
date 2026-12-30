@@ -794,6 +794,10 @@ class PiSessionPool(QObject):
             environment.insert("UMEKO_BASH_JOB_HOST", executable)
             if not frozen:
                 environment.insert("UMEKO_BASH_JOB_SCRIPT", str(Path(__file__).resolve().parents[1] / "main.py"))
+        bundle = getattr(sys, "_MEIPASS", None)
+        native_root = Path(bundle) if bundle else Path(__file__).resolve().parents[1] / "build"
+        helper = "umeko-code-intel.exe" if os.name == "nt" else "umeko-code-intel"
+        environment.insert("UMEKO_CODE_INTEL", str(native_root / "code-intel" / helper))
         self._configure_command_host(environment)
         return environment
 

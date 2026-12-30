@@ -18,7 +18,7 @@ from app.storage import Store
 from app.transcripts import preview
 
 ROOT = Path(__file__).resolve().parents[1]
-FULL_TOOLS = {"read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "codemode", "tool_search"}
+FULL_TOOLS = {"read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "codemode", "tool_search", "symbol_outline", "find_references"}
 
 
 class PiTests(unittest.TestCase):
@@ -897,6 +897,27 @@ class PiTests(unittest.TestCase):
         self.payload["models"] = self.gateway.models()
         events = self.command({**self.payload, "sessionFile": state["session"]["file"]})
         self.assertTrue(any(e.get("message") == "MODEL_INPUT:text" for e in events), events)
+
+    def test_workspace_code_navigation_round_trip(self):
+        (self.path / "sample.py").write_text("def welcome(): pass\nwelcome()\n")
+        calls = [("symbol_outline", {"path": "sample.py"}),
+                 ("find_references", {"symbol": "welcome", "path": "sample.py"})]
+
+        def respond(model, messages, tools, max_tokens):
+            index = len(self.calls) - 1
+            if index < len(calls):
+                name, arguments = calls[index]
+                return Completion(tool_calls=[{"id": f"nav-{index}", "name": name, "arguments": arguments}])
+            return Completion("Done")
+
+        self.response_fn = respond
+        self.command({**self.payload, "piCapabilities": {"preset": "standard"}})
+        self.command({"type": "prompt", "text": "Find uses of welcome"})
+        results = [m for m in self.calls[-1][1] if m["role"] == "tool"]
+        self.assertEqual(len(results), 2)
+        self.assertIn("function", str(results[0]))
+        self.assertIn("definition", str(results[1]))
+        self.assertIn('"call"', str(results[1]))
 
     def test_all_native_tools_and_optional_extensions_reach_model_after_reload_and_resume(self):
         settings = self.path / "agent/settings.json"

@@ -15,6 +15,7 @@ PY
 .venv/bin/python scripts/webview_package.py --frontend build/webview-support
 if [[ "$(uname -s)" == Linux ]]; then .venv/bin/python scripts/build-input-method.py; fi
 .venv/bin/python scripts/bundle_node.py
+.venv/bin/python scripts/build-code-intel.py
 .venv/bin/python scripts/build-command-host.py
 .venv/bin/python scripts/build-system-snapshot.py
 .venv/bin/python scripts/build-local-capabilities.py --with-cua
@@ -52,6 +53,7 @@ fi
     --additional-hooks-dir scripts/pyinstaller-hooks \
     --add-data "build/local-capabilities/$cua_bundle:local-capabilities" \
     --add-binary 'build/local-capabilities/umeko-local-capabilities:local-capabilities' \
+    --add-binary 'build/code-intel/umeko-code-intel:code-intel' --add-data 'runtime/code-intel.mjs:runtime' \
     --add-binary 'build/system-snapshot/umeko-system-snapshot:system-snapshot' \
     --add-binary 'build/transcript-worker/umeko-transcript-worker:transcript-worker' \
     --distpath "$bundle_output" "${extra[@]}" --add-binary 'build/command-host/umeko-command-host:command-host' --collect-all keyring --collect-all pypinyin --collect-all tzdata --hidden-import zoneinfo --add-data 'bundled-skills:bundled-skills' --add-data 'cowork-skills:cowork-skills' \

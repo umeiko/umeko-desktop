@@ -36,6 +36,7 @@ runtime_files = (
     'async-compaction.mjs',
     'compaction-policy.mjs', 'context-recovery.mjs',
     'bridge.mjs',
+    'code-intel.mjs',
     'computer-use.mjs',
     'browser-use.mjs',
     'desktop-output.mjs',
@@ -111,6 +112,7 @@ if cua_bundle.is_file():
     datas.append((str(cua_bundle), "local-capabilities"))
 binaries = [
     (str(root / "build/notification-runtime/umeko_notifications.dll"), "notification-runtime"),
+    (str(root / "build/code-intel/umeko-code-intel.exe"), "code-intel"),
     (str(root / "build/command-host/umeko-command-host.exe"), "command-host"),
     (str(root / "build/system-snapshot/umeko-system-snapshot.exe"), "system-snapshot"),
     (str(root / "build/local-capabilities/umeko-data-launcher.exe"), "local-capabilities"),

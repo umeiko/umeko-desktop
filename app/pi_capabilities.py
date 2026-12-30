@@ -17,7 +17,7 @@ def without_remote_workspace_tools(resources):
 def from_legacy(value, blocked=()):
     return value or ({'preset':'custom','custom':{'base':'full','tools':{name:False for name in blocked},'plugins':{}}} if blocked else {})
 
-CORE = ('read','bash','powershell','edit','write','grep','find','ls')
+CORE = ('read','bash','powershell','edit','write','grep','find','ls','symbol_outline','find_references')
 MINIMAL = ('read','bash','edit','write')
 ARCHIVE_TOOLS = ('session_archive_grep','session_archive_expand')
 PRESETS = ('full','standard','minimal','custom')

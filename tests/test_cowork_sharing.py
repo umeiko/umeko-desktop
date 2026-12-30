@@ -9,7 +9,7 @@ from unittest.mock import patch
 from PySide6.QtCore import QCoreApplication
 
 from app.controller import Controller
-from app.cowork_sharing import MAX_SIZE
+from app.cowork_sharing import MAX_SIZE, PORTABLE_TOOLS
 from app.storage import Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +17,9 @@ EXAMPLE = ROOT / 'examples/coworkers/weekly.coworker.json'
 
 
 class CoworkSharingTests(unittest.TestCase):
+    def test_code_navigation_is_portable(self):
+        self.assertTrue({'symbol_outline', 'find_references'} <= PORTABLE_TOOLS)
+
     def setUp(self):
         self.app = QCoreApplication.instance() or QCoreApplication([])
         temp = tempfile.TemporaryDirectory()

@@ -14,6 +14,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Build dependency installation failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Native notification adapter build failed' }
 & '.venv/Scripts/python.exe' scripts/bundle_node.py
 if ($LASTEXITCODE -ne 0) { throw 'Bundled Node.js preparation failed' }
+& '.venv/Scripts/python.exe' scripts/build-code-intel.py
+if ($LASTEXITCODE -ne 0) { throw 'Code intelligence build failed' }
 & '.venv/Scripts/python.exe' scripts/build-command-host.py
 if ($LASTEXITCODE -ne 0) { throw 'Resident command host build failed' }
 & '.venv/Scripts/python.exe' scripts/build-system-snapshot.py

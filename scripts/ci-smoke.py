@@ -542,6 +542,21 @@ def main():
     (report_dir / "command-host.log").write_bytes(host_test.stdout + host_test.stderr)
     if host_test.returncode:
         raise RuntimeError("Packaged resident command host failed. See " + str(report_dir / "command-host.log"))
+    # Exercise the installed bridge's sibling-binary lookup, including frozen layouts.
+    navigation = """
+        import {pathToFileURL} from 'node:url';
+        const {codeIntelExtension} = await import(pathToFileURL(process.argv[1]));
+        const tools = {};
+        codeIntelExtension().factory({registerTool: t => { tools[t.name] = t; }});
+        const page = await tools.symbol_outline.execute('smoke', {path:'sample.py'},
+            undefined, undefined, {cwd:process.cwd()});
+        if (page.details.results[0]?.name !== 'sample') throw Error('Missing symbol');
+    """
+    with TemporaryDirectory() as workspace:
+        (Path(workspace) / "sample.py").write_text("def sample(): pass\n", encoding="utf-8")
+        subprocess.run([str(node.resolve()), "--input-type=module", "-e", navigation,
+                        str((runtime / "code-intel.mjs").resolve())],
+                       env=environment, cwd=workspace, timeout=15, check=True)
     snapshot = resources / "system-snapshot" / ("umeko-system-snapshot.exe" if os.name == "nt" else "umeko-system-snapshot")
     if not snapshot.is_file():
         raise RuntimeError("打包产物缺少系统信息采集程序")

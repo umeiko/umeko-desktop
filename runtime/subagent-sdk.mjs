@@ -2,6 +2,7 @@
 // session lifecycle and retry implementation, with Umeko's in-memory policy.
 export * from "./node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 import { SettingsManager as NativeSettingsManager, resizeImage } from "./node_modules/@earendil-works/pi-coding-agent/dist/index.js";
+import { codeIntelExtension } from "./code-intel.mjs";
 import { createAgentSession as nativeCreateAgentSession } from "./node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 import { DefaultResourceLoader as NativeResourceLoader } from "./node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 import { GATEWAY_HTTP_IDLE_TIMEOUT_MS, NETWORK_RETRY } from "./network-retry.mjs";
@@ -36,6 +37,8 @@ export class DefaultResourceLoader extends NativeResourceLoader {
       .filter(item => item?.name !== "umeko-session-archive");
     super({ ...options, ...scoped, extensionFactories: [
       ...factories,
+      ...(!remote && !factories.some(item => item.name === "code-intel" || item.name === "remote-workspace")
+        ? [codeIntelExtension()] : []),
       ...((profile || !remoteWorkspaceFactory()) &&
           !factories.some(item => item.name === "remote-workspace" || item.name === "umeko-edit") ?
         [{ name: "umeko-edit", hidden: true, replaceable: false,

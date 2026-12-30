@@ -38,7 +38,7 @@ class RuntimeResourcesTest(unittest.TestCase):
             'tool-spill.mjs', 'session-archive.mjs', 'session-fork.mjs',
             'http-retry-boundary.mjs', 'mcp-connection-pool.mjs', 'recent-images.mjs',
             'side-chat.mjs', 'system-prompt.mjs', 'windows-sandbox-mcp.mjs',
-            'read-text.mjs', 'subagent-sdk.mjs', 'batch.mjs', 'skills', 'shell-snapshot.mjs', 'session-scratch.mjs', 'command-process.mjs',
+            'read-text.mjs', 'code-intel.mjs', 'subagent-sdk.mjs', 'batch.mjs', 'skills', 'shell-snapshot.mjs', 'session-scratch.mjs', 'command-process.mjs',
             'umeko-docs', 'umeko-operations.json', 'user-hooks.mjs', 'webview-component.json',
             'remote-exec-assets.json', 'package.json',
             *(f'releases/{RELEASE_NAME}/node_modules/{name}/package.json' for name in ('parse5', 'entities')),
