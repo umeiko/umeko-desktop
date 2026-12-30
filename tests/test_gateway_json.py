@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 from unittest.mock import patch
 
-from app.gateway import Gateway, LocalServer
+from app.gateway import Gateway, LocalServer, safe_text
 from app.integration import UnconfiguredAdapter
 from app.request_diagnostics import RequestFailure
 from tests.test_gateway_compat import MESSAGES, OK, TOOLS
@@ -18,6 +18,21 @@ from umeko_provider_sdk.compatibility import compatible_open
 
 
 class GatewayJsonTests(unittest.TestCase):
+    def test_gateway_redacts_before_persistence(self):
+        message = ("Invalid token: 401 Unauthorized via https://api.example.test/v1?key=SECRET_QUERY_999 "
+                   "using sk-proj-secret.part_987654")
+        masked = safe_text(message)
+        self.assertEqual(masked, "Invalid token: 401 Unauthorized via https://api.example.test/v1?"
+                                 "key=[REDACTED] using [REDACTED]")
+        self.assertEqual(safe_text(masked), masked)
+        for name in ("api_key", "API-Key", "apikey", "key", "token", "access_token", "refresh_token", "secret"):
+            with self.subTest(name=name):
+                self.assertEqual(safe_text(f"?{name}=401&key=secret"), f"?{name}=[REDACTED]&key=[REDACTED]")
+        for word in ("403", "503", "expired", "missing", "invalid", "required", "unauthorized", "forbidden"):
+            self.assertEqual(safe_text(f"token: {word}"), f"token: {word}")
+        for value in ("401.abc.def", "expired-but-secret"):
+            self.assertEqual(safe_text(f"token: {value}"), "token: [REDACTED]")
+
     def gateway(self, reply, **provider_options):
         requests = []
         raw_requests = []
