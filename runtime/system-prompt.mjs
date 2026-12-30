@@ -155,14 +155,23 @@ class SystemPromptController {
     return this.refresh();
   }
 
+  setScratchGuide(text) {
+    if ((this.scratchGuide ?? '') === text) return;
+    this.scratchGuide = text;
+    this.appendSources = this.appendSources.filter(source => source.id !== 'session-scratch');
+    if (text) this.appendSources.push({ id: 'session-scratch', name: 'Temporary files', text });
+    this.updateAppendPrompt();
+    if (this.session) this.refresh();
+  }
+
   setWidgetPrompts(sources) {
     const next = normalizeWidgetPrompts(sources);
     if (JSON.stringify(next) === JSON.stringify(this.widgetPrompts)) return;
     this.widgetPrompts = next;
-    this.updateWidgetPrompt();
+    this.updateAppendPrompt();
   }
 
-  updateWidgetPrompt() {
+  updateAppendPrompt() {
     if (!this.session) return;
     // Pi's native prompt builder reads the same loader on reload/tool changes.
     // Update only the append section: keep tools, pending loadouts and history intact.
@@ -221,18 +230,19 @@ class SystemPromptController {
     this.session = session;
     this.loader = resourceLoader;
     const getAppend = resourceLoader.getAppendSystemPrompt.bind(resourceLoader);
-    let previous, prompts, combined;
+    let previous, prompts, guide, combined;
     resourceLoader.getAppendSystemPrompt = () => {
       const base = getAppend();
-      if (!this.widgetPrompts.length) return base;
-      if (base !== previous || prompts !== this.widgetPrompts) {
+      if (!this.widgetPrompts.length && !this.scratchGuide) return base;
+      if (base !== previous || prompts !== this.widgetPrompts || guide !== this.scratchGuide) {
         previous = base;
         prompts = this.widgetPrompts;
-        combined = [...base, ...prompts.map((source) => source.text)];
+        guide = this.scratchGuide;
+        combined = [...base, ...(guide ? [guide] : []), ...prompts.map((source) => source.text)];
       }
       return combined;
     };
-    if (this.widgetPrompts.length) this.updateWidgetPrompt();
+    if (this.widgetPrompts.length || this.scratchGuide) this.updateAppendPrompt();
     this.extensionsOverride(resourceLoader.getExtensions());
     const controller = this;
     const runner = session._extensionRunner;

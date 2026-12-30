@@ -61,6 +61,7 @@ test('real Pi bridge declares and runs apply_patch by default and respects expli
     const system = requests[0].messages.find(message => message.role === 'system').content;
     assert.match(system, /<tools>[\s\S]*- apply_patch:/);
     assert.match(system, /Prefer apply_patch for multi-file/);
+    assert.match(system, /temporary repro scripts.*\$UMEKO_SCRATCH_DIR/);
     assert.match(system, /Prefer read over cat, sed, Get-Content or type/);
     assert.match(system, /Current date: \d{4}-\d\d-\d\d/);
     assert.doesNotMatch(system, /Execute bash commands \(ls|Get-ChildItem for file lists/);

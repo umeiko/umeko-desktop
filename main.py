@@ -132,6 +132,13 @@ if "--umeko-plugin-worker" in sys.argv:
     runpy.run_path(str(_plugin_root / "plugin-runtime/worker.py"), run_name="__main__")
     sys.exit(0)
 
+_startup = None
+if __name__ == '__main__' and sys.platform == 'win32':
+    from app.preview_launch import profile_directory
+    from app.windows_startup import begin
+    _startup = begin(Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent)),
+                     profile_directory(), sys.argv, _PROCESS_START)
+
 from app.platform_support import configure_input_method, configure_qml_gc
 
 os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
@@ -336,7 +343,11 @@ if __name__ == "__main__":
             from app.windows_job import ensure_managed_job
             ensure_managed_job()
         app, engine, controller = create_application(data_location, owns_profile_lock=instance_lock is not None)
+        if _startup is not None:
+            _startup.attach(app, controller)
     except Exception as exc:
+        if _startup is not None:
+            _startup.finished.set()
         import traceback
         details = traceback.format_exc()
         diagnostic(details)

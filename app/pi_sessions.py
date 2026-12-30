@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -25,16 +26,127 @@ from .subagent_admission import SubagentAdmission
 from .batch import Batch
 
 
+_DEFAULTS = {
+    'SystemDrive': 'C:', 'SystemRoot': r'%SystemDrive%\Windows', 'WINDIR': '%SystemRoot%',
+    'ComSpec': r'%SystemRoot%\System32\cmd.exe', 'ProgramData': r'%SystemDrive%\ProgramData',
+    'USERPROFILE': r'%SystemDrive%\Users\Default', 'LOCALAPPDATA': r'%USERPROFILE%\AppData\Local',
+    'APPDATA': r'%USERPROFILE%\AppData\Roaming', 'TEMP': r'%LOCALAPPDATA%\Temp', 'TMP': '%TEMP%',
+}
+_CORE = {name.upper(): name for name in _DEFAULTS}
+_PATH_KEYS = set('PATH PATHEXT PSMODULEPATH PUBLIC ALLUSERSPROFILE COMMONPROGRAMFILES PROGRAMFILES '
+                 'PROGRAMFILES(X86) COMMONPROGRAMFILES(X86) HOMEPATH HOMEDRIVE'.split())
+_REFERENCE = re.compile(r'%([^%]+)%')
+_PRIVATE = re.compile(r'(?:API_KEY|TOKEN|PASSWORD|SECRET|_AK|_SK|_SECRET_KEY)$', re.I)
+
+
+def windows_environment(values, expandable=(), *, full=True, parent=None, resolved_base=()):
+    """Repair core paths before expanding typed registry values and known path keys."""
+    if parent is None:
+        parent = os.environ
+    base = {key.upper(): value for key, value in parent.items()}
+    rows = {key.upper(): (key, value) for key, value in values.items()}
+    merged = base | {key: value for key, (_, value) in rows.items()}
+    resolving = set()
+
+    remaining = 0
+
+    def inherited(key):
+        value = base.get(key, '')
+        if key not in resolved_base and _REFERENCE.search(value):
+            # Keep the override on the recursion stack while resolving its parent.
+            value = resolve((key,), value)
+            if _REFERENCE.search(value):
+                raise ValueError
+        if not value or len(value) > 32767:
+            raise ValueError
+        return value
+
+    def resolve(key, raw):
+        nonlocal remaining
+        remaining -= 1
+        if remaining < 0:
+            raise ValueError
+        if key in resolving or len(resolving) >= 16 or len(raw) > 32767:
+            raise ValueError
+        resolving.add(key)
+        try:
+            size = len(raw)
+
+            def replace(match):
+                nonlocal size
+                ref = match[1].upper()
+                if _PRIVATE.search(ref) or ref not in merged:
+                    return match[0]
+                if ref == key or (ref in resolved_base and ref not in rows):
+                    value = inherited(ref)
+                else:
+                    value = resolve(ref, merged[ref])
+                size += len(value) - len(match[0])
+                if size > 32767:
+                    raise ValueError
+                return value
+
+            return _REFERENCE.sub(replace, raw)
+        finally:
+            resolving.remove(key)
+
+    def expand(key, raw):
+        nonlocal remaining
+        remaining = 32767
+        try:
+            return resolve(key, raw)
+        except ValueError:
+            try:
+                resolving.add(key)
+                return inherited(key)
+            except ValueError:
+                return raw
+            finally:
+                resolving.discard(key)
+
+    short = {}
+    for key, name in _CORE.items():
+        pattern = (r'^[A-Za-z]:\Z' if key == 'SYSTEMDRIVE' else
+                   r'^(?:[A-Za-z]:[\\/]|\\\\[^\\/?:*"><|\r\n]+\\[^\\/?:*"><|\r\n]+(?:[\\/].*)?\Z)')
+        # Build a bounded chain independent of oversized profile and root paths.
+        short[key] = _REFERENCE.sub(lambda m: short[m[1].upper()], _DEFAULTS[name])
+        for raw in (merged.get(key, ''), base.get(key, ''), _DEFAULTS[name]):
+            value = expand(key, raw)
+            if re.match(pattern, value) and not _REFERENCE.search(value) and len(value) <= 32767:
+                merged[key] = value
+                break
+        else:
+            merged[key] = short[key]
+        if key == 'SYSTEMDRIVE':
+            short[key] = merged[key]
+        if full:
+            rows.setdefault(key, (name, merged.get(key, short[key])))
+
+    allowed = _PATH_KEYS.union(key.upper() for key in expandable)
+    return {_CORE.get(key, name): (expand(key, raw) if key not in _CORE and key in allowed
+                                   and not _PRIVATE.search(key) else merged[key])
+            for key, (name, raw) in rows.items()}
+
+
+def windows_process_environment(environment):
+    values = windows_environment({key: environment.value(key) for key in environment.keys()})
+    result = QProcessEnvironment()
+    for key, value in values.items():
+        result.insert(key, value)
+    return result
+
+
 def windows_registry_environment():
     """Mirror .NET Machine then User, retaining both PATH segments."""
     import winreg
 
-    values = {}
-    paths = []
+    layers = []
     try:
         for hive, key in ((winreg.HKEY_LOCAL_MACHINE,
                            r'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'),
                           (winreg.HKEY_CURRENT_USER, 'Environment')):
+            values, expandable = {}, set()
+            layers.append((values, expandable))
             with winreg.OpenKey(hive, key) as handle:
                 for i in range(winreg.QueryInfoKey(handle)[1]):
                     name, value, kind = winreg.EnumValue(handle, i)
@@ -43,14 +155,23 @@ def windows_registry_environment():
                             or name.upper().endswith(('API_KEY', 'ACCESS_TOKEN', '_AK', '_SK', '_SECRET_KEY', '_SECURITY_TOKEN'))):
                         continue
                     if kind == winreg.REG_EXPAND_SZ:
-                        value = winreg.ExpandEnvironmentStrings(value)
-                    if name.lower() == 'path':
-                        paths.append(value)
-                    else:
-                        values[name.lower()] = (name, value)
+                        expandable.add(name.upper())
+                    folded = name.upper()
+                    values[folded] = ('Path' if folded == 'PATH' else name, value)
     except OSError:
         return None  # Allow the bridge to use its original probe.
-    return dict(values.values(), Path=';'.join(paths))
+    (machine, machine_types), (user, user_types) = layers
+    # Machine folders can depend on user-only paths such as USERPROFILE.
+    context = dict(os.environ)
+    context.update({k: v for k, (_, v) in user.items() if k in _CORE and k not in machine})
+    resolved = windows_environment(dict(machine.values()), machine_types, parent=context, full=False)
+    prior = dict(os.environ)
+    prior.update({k.upper(): v for k, v in resolved.items()})
+    if resolved.get('Path') and 'PATH' in user and not re.search(r'%PATH%', user['PATH'][1], re.I):
+        user['PATH'] = ('Path', '%PATH%;' + user['PATH'][1])
+    overrides = windows_environment(dict(user.values()), user_types, parent=prior, full=False,
+                                    resolved_base=machine)
+    return {k: v for k, v in resolved.items() if k.upper() not in user} | overrides
 
 
 def clean_blocked_tools(value):
@@ -186,6 +307,8 @@ class SessionState:
     stop_detail: str = ""
     stop_token: str = ""
     terminal_completion: int = 0
+    terminal_acp_owner: object | None = None
+    terminal_assistant_error: str | None = None
     stop_requested_at: float = 0.0
     prompt_after_stop: tuple[str, bool] | tuple[str, bool, dict] | None = None
     pending_prompts: list = field(default_factory=list)
@@ -610,7 +733,8 @@ class PiSessionPool(QObject):
             host = QProcess(self)
             host_environment = QProcessEnvironment()
             if os.name == "nt":
-                host_environment.insert("SystemRoot", os.environ.get("SystemRoot", r"C:\Windows"))
+                root = windows_environment({'SystemRoot': os.environ.get('SystemRoot', '')})
+                host_environment.insert("SystemRoot", root.get('SystemRoot', r'C:\Windows'))
             host_environment.insert("UMEKO_COMMAND_HOST_AUTH", self._command_host_auth)
             host.setProcessEnvironment(host_environment)
             host.setStandardOutputFile(QProcess.nullDevice())
@@ -653,7 +777,8 @@ class PiSessionPool(QObject):
         environment = QProcessEnvironment.systemEnvironment()
         for key in environment.keys():
             if (key.upper() in ("NODE_OPTIONS", "NODE_PATH", "NODE_COMPILE_CACHE", "PI_OFFLINE",
-                                "UMEKO_PI_OUTPUT_DIR", "UMEKO_PI_OUTPUT_WAKE", "PI_SESSION_ID", "PI_SESSION_FILE")
+                                "UMEKO_PI_OUTPUT_DIR", "UMEKO_PI_OUTPUT_WAKE", "UMEKO_SCRATCH_DIR",
+                                "PI_SESSION_ID", "PI_SESSION_FILE")
                     or key.upper().startswith("UMEKO_COMMAND_HOST")
                     or key.upper().endswith(("API_KEY", "ACCESS_TOKEN", "_AK", "_SK", "_SECRET_KEY", "_SECURITY_TOKEN"))):
                 environment.remove(key)
@@ -663,6 +788,7 @@ class PiSessionPool(QObject):
             environment.insert(key, value)
         environment.insert("PATH", os.path.dirname(program) + os.pathsep + environment.value("PATH"))
         if os.name == "nt":
+            environment = windows_process_environment(environment)
             frozen = getattr(sys, "frozen", False)
             # Avoid the extra venv redirector process for the command host.
             executable = sys.executable if frozen else getattr(sys, "_base_executable", sys.executable)
@@ -708,6 +834,8 @@ class PiSessionPool(QObject):
                      "LANG", "TZ", "NODE_DISABLE_COMPILE_CACHE"):
             if name in os.environ:
                 environment.insert(name, os.environ[name])
+        if os.name == 'nt':
+            environment = windows_process_environment(environment)
         self._configure_process(process, program, bridge, environment, output, data_dir, standby=True)
         self._standby = _Standby(key, process, output)
         PiSessionPool._blank_process = ref(process)

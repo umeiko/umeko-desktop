@@ -358,6 +358,7 @@ def patch_shell_environment(release: Path, bridge_source: Path):
     if not path.is_file():
         return
     copy_runtime_file(bridge_source.parent / 'shell-snapshot.mjs', release / 'shell-snapshot.mjs')
+    copy_runtime_file(bridge_source.parent / 'session-scratch.mjs', release / 'session-scratch.mjs')
     text = path.read_text(encoding="utf-8")
     hook = 'const snapshotEnv = globalThis[Symbol.for("umeko:shell-environment")];'
     if hook in text:

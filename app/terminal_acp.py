@@ -4,14 +4,29 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from queue import Empty, Queue
+import re
 import sys
 import threading
 import time
+
+from umeko_provider_sdk.errors import TOKEN_SEPARATOR, redact_query_secrets
 
 from .project_info import VERSION
 from .terminal_client import TerminalClient
 
 MAX_REQUEST = 2 * 1024 * 1024
+
+
+def _redact_error(message):
+    text = re.sub(r"(?i)(https?://)(?!\[redacted\]@)[^\s/@]+@", r"\1[redacted]@", str(message))
+    text = redact_query_secrets(text, "[redacted]")
+    text = re.sub(r"""(?ix)
+        (\bbearer\s+|\b(?:x-api-key|api[_-]?key|(?:access[_-]?|refresh[_-]?)?token)
+        ["']?\s*
+        """ + TOKEN_SEPARATOR + r"""
+        \s*["']?)(?:(\[redacted\])|[^\s"'&,;}\]]+)
+    """, lambda m: m[0] if m[2] else m[1] + "[redacted]", text)
+    return re.sub(r"\bsk-(?:[A-Za-z0-9._-]{8,}|[\w-]+)", "[redacted]", text, flags=re.I)
 
 
 class ACP:
@@ -37,7 +52,7 @@ class ACP:
 
     def error(self, identifier, message, code=-32602):
         if identifier is not None:
-            self.write(id=identifier, error={"code": code, "message": message})
+            self.write(id=identifier, error={"code": code, "message": _redact_error(message)})
 
     def update(self, session, kind, **update):
         self.write(method="session/update", params={
@@ -194,6 +209,9 @@ class ACP:
                     self._start_prompt(session, identifier, text)
             elif method == "session/cancel":
                 session = params["sessionId"]
+                self.stop_barriers.pop(session, None)
+                for pending_id, _ in self.waiting.pop(session, []):
+                    self.respond(pending_id, {"stopReason": "cancelled"})
                 if session in self.turns:
                     self.turns[session]["cancelled"] = True
                     self.sessions[session].send("abort")
@@ -258,10 +276,12 @@ class ACP:
                 self.respond(turn["id"], {"stopReason": "cancelled"})
             elif turn.get("error") or kind == "exit":
                 self.error(turn["id"], turn.get("error") or "Umeko Pi runtime exited", -32603)
+            elif event.get("failed") or event.get("error"):
+                self.error(turn["id"], event.get("error") or "Umeko assistant failed", -32603)
             else:
                 self.respond(turn["id"], {"stopReason": "end_turn"})
         elif kind == "error":
-            turn["error"] = event.get("message", "Umeko Pi error")
+            turn["error"] = event.get("message") or "Umeko Pi error"
 
     def _poll_deletions(self):
         for session, (client, identifier, request) in tuple(self.deletions.items()):
@@ -304,6 +324,9 @@ class ACP:
                         if (not state.get("busy") and not state.get("stopping")
                                 and state.get("completion", -1) > self.stop_barriers[session]):
                             settled = True
+                    if (frame.get("event") == "settled"
+                            and frame["completion"] > self.stop_barriers.get(session, -1)):
+                        settled = True
                     if frame.get("event") == "runtime" and frame["value"]["type"] in ("done", "exit"):
                         settled = True
                     continue

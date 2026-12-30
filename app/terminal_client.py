@@ -86,10 +86,8 @@ class TerminalClient:
                     if "error" in frame:
                         raise ValueError(frame["error"])
                     return frame.get("result")
-                if "event" in frame:
-                    self.inbox.append(frame)
-                    if len(self.inbox) > 256:
-                        self.inbox.popleft()
+                # An earlier asynchronous send may be rejected during this call.
+                self.inbox.append(frame)
             self.socket.waitForReadyRead(70)
         raise OSError("Timed out waiting for Umeko Desktop")
 
