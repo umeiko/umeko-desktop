@@ -44,6 +44,7 @@ runtime_files = (
     'widget-messages.mjs',
     'background-jobs.mjs',
     'shell-snapshot.mjs',
+    'session-scratch.mjs',
     'command-process.mjs',
     'powershell-script.mjs',
     'command-output.mjs',
