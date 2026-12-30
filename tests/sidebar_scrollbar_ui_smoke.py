@@ -186,6 +186,7 @@ try:
         backend._sessions.append({"id": identifier, "title": f"会话 {index:03}", "workspace": last["path"],
                                   "file": str(path), "backend": "pi"})
     backend.chatChanged.emit()
+    backend.showMoreProjectSessions(last["id"])
     wait_for(lambda: listing.property("count") >= 270, "session fixture did not populate")
     assert QMetaObject.invokeMethod(listing, "positionViewAtIndex", Q_ARG(int, 195), Q_ARG(int, 0))
     QTest.qWait(250)

@@ -75,6 +75,7 @@ try:
     backend._sessions=[{'id':f'menu-session-{i}','title':f'Context menu fixture {i:02d}','file':'','workspace':workspace} for i in range(30)]
     backend.store.data['sessionMeta']['menu-session-0'] = {'lastTurn': {'state': 'finished'}, 'unread': True}
     backend._activate(backend._new_view(workspace))
+    backend.showMoreProjectSessions(project['id'])
     wait(lambda:find('sidebarRow_menu-session-0') is not None,'session row')
     session=window.findChild(QObject,'sessionContextMenu');project_menu=window.findChild(QObject,'projectContextMenu')
     assert session and project_menu

@@ -85,6 +85,9 @@ from .multimodal_settings import MULTIMODAL_APIS, is_embedding_plugin, is_genera
 from .user_hooks import UserHooks
 
 
+PROJECT_SESSION_LIMIT = 5
+
+
 GREETINGS = (
     "来啦？今天想先做点什么？",
     "先把今天的难题解决掉，再去吃点好吃的吧。",
@@ -748,6 +751,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._recent_history = RecentHistory(self)
         from .conversation_search import ConversationSearch
         self._chat_search = ConversationSearch(self)
+        self._chat_search.jumpReady.connect(self._reveal_search_session)
         self._session_files = SessionFiles(self)
         from .session_group import SessionGroup
         self._session_group = SessionGroup(self)
@@ -771,6 +775,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._view.tree = []
         self._view.attachments = []
         self._collapsed_projects = set()
+        self._expanded_projects = set()
+        self._project_session_ids = {}
         self._show_archived = False
         for session in self._sessions:
             if not isinstance(session, dict):
@@ -1378,7 +1384,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 if isinstance(meta.get("lastTurn"), dict):
                     saved[sid]["lastTurn"] = meta["lastTurn"].copy()
             metadata = saved
-        state = (self._collapsed_projects, data["removedProjects"], self._management_jobs,
+        state = (self._collapsed_projects, self._expanded_projects, data["removedProjects"], self._management_jobs,
                  self._session_files.pending, self._session_run_times)
         return (
             self._view.key, self._view.id, self._show_archived, data["activeProject"],
@@ -2355,12 +2361,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     def _project_rows(self):
         rows, grouped = [], set()
+        project_session_ids = {}
         raw_metadata = self.store.data.get("sessionMeta")
         metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
         visible_sessions = []
         by_workspace = {}
         valid_projects = [p for p in self.store.data.get("projects", []) if isinstance(p, dict) and isinstance(p.get("path"), str) and p["path"]]
         projects_by_key = {os.path.normcase(p['path']): p for p in valid_projects}
+        # An explicit expansion survives catalog reloads and temporary changes
+        # in child count, but a removed project must not retain it.
+        if self._expanded_projects:
+            project_ids = {p["id"] for p in valid_projects}
+            self._expanded_projects = {key for key in self._expanded_projects if key[0] in project_ids}
         for session in self._sessions:
             if not isinstance(session, dict) or not isinstance(session.get("id"), str) or not session["id"]:
                 continue
@@ -2435,10 +2447,21 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 if is_remote:
                     row["displayTitle"] = _remote_display_title(project)
                 rows.append(row)
-                for session in children:
-                    grouped.add(session["id"])
-                    if not collapsed:
-                        rows.append(session_row(session, project["id"]))
+                # Keep the full sorted membership for reordering and search, but
+                # only compute status (including timestamp scans) for visible rows.
+                pid = project["id"]
+                project_session_ids[pid] = [session["id"] for session in children]
+                grouped.update(project_session_ids[pid])
+                if collapsed:
+                    continue
+                limited = (len(children) > PROJECT_SESSION_LIMIT
+                           and (pid, self._show_archived) not in self._expanded_projects)
+                visible = children[:PROJECT_SESSION_LIMIT] if limited else children
+                rows.extend(session_row(session, pid) for session in visible)
+                if limited:
+                    # A projectId would make this a session transfer target.
+                    rows.append({"kind": "projectMore", "id": "project-more:" + pid,
+                                 "ownerId": pid, "title": "Show more", "selected": False})
         local_projects = [p for p in valid_projects if not (p.get("environment") and p.get("remotePath"))]
         remote_projects = [p for p in valid_projects if p.get("environment") and p.get("remotePath")]
         _append_project_group(local_projects)
@@ -2452,7 +2475,39 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if ungrouped:
             rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
             rows.extend(session_row(s, s["projectId"]) for s in ungrouped)
+        self._project_session_ids = project_session_ids
         return rows
+
+    @Slot(str)
+    def showMoreProjectSessions(self, project_id):
+        if self._cowork.active or project_id in self._collapsed_projects:
+            return
+        if len(self._project_session_ids.get(project_id, ())) <= PROJECT_SESSION_LIMIT:
+            return
+        self._expanded_projects.add((project_id, self._show_archived))
+        self._refresh_sidebar()
+
+    def _reveal_search_session(self, row, _entry_id):
+        if row < 0 or self._cowork.active:
+            return
+        data, sid = self.store.data, self._view.id
+        pid = data["activeProject"]
+        project = next((p for p in data["projects"] if p["id"] == pid), None)
+        if not project:
+            return
+        # Search spans both the active and archived lists.
+        archived = bool(project.get("archived") or data["sessionMeta"].get(sid, {}).get("archived"))
+        if archived != self._show_archived:
+            self.toggleArchived()
+        if any(item["kind"] == "session" and item["selected"] for item in self.projectRows):
+            return
+        ids = self._project_session_ids.get(pid, ())
+        if sid not in ids:
+            return
+        self._collapsed_projects.discard(pid)
+        if sid not in ids[:PROJECT_SESSION_LIMIT]:
+            self._expanded_projects.add((pid, self._show_archived))
+        self._refresh_sidebar()
 
     @Property(bool, notify=chatChanged)
     def showArchived(self):
@@ -2755,9 +2810,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         target = next((row for row in siblings if row["id"] == target_id), None)
         if target is None:
             return False
-        order = [row["id"] for row in siblings if row["pinned"] == target["pinned"]]
-        if session_id not in order:
+        if not any(row["id"] == session_id and row["pinned"] == target["pinned"] for row in siblings):
             return False
+        # Unranked sessions precede manually ranked ones. Rank the hidden tail
+        # too, or the sixth session would jump above the reordered rows.
+        metadata = self.store.data["sessionMeta"]
+        order = [sid for sid in self._project_session_ids[project_id]
+                 if bool(metadata.get(sid, {}).get("pinned")) == target["pinned"]]
         reordered = order.copy()
         reordered.remove(session_id)
         reordered.insert(reordered.index(target_id) + int(after), session_id)
@@ -2796,6 +2855,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._collapsed_projects.remove(project_id)
         else:
             self._collapsed_projects.add(project_id)
+            self._expanded_projects.discard((project_id, self._show_archived))
         self.chatChanged.emit()
 
     @Slot(str, result=bool)

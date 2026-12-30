@@ -120,6 +120,30 @@ class SidebarStreamTests(unittest.TestCase):
         c.close()
         self.assertIsNone(c._sidebar_inputs)
 
+    def test_show_more_reveals_live_status_without_rescanning_hidden_history(self):
+        c = self.c
+        c._sessions.extend(dict(id=sid, title=sid, workspace=self.project["path"]) for sid in "cdef")
+        c._sessions[-1].update(history=[{"role": "user"}], file="hidden.jsonl")
+        other = c._new_view()
+        other.id, other.phase = "f", "running"
+        c._pool.touch(other)
+        c._publish_stream()
+        self.assertEqual([r["id"] for r in self.sessions()], list("abcde"))
+        self.assertNotIn("f", c._session_run_time_queue)
+        resets = QSignalSpy(c.projectModel.modelReset)
+        c.showMoreProjectSessions(self.project["id"])
+        self.assertEqual([r["id"] for r in self.sessions()], list("abcdef"))
+        self.assertTrue(self.sessions()[-1]["running"])
+        with patch.object(c, "_project_rows", wraps=c._project_rows) as build:
+            c._publish_stream()
+            build.assert_not_called()
+        other.phase = "idle"
+        self.meta["f"] = {"unread": True}
+        c._publish_stream()
+        self.assertFalse(self.sessions()[-1]["running"])
+        self.assertTrue(self.sessions()[-1]["unread"])
+        self.assertEqual(resets.count(), 0)
+
     def test_remote_group_and_terminal_status_during_stream(self):
         c = self.c
         remote = c._ensure_project(str(Path(c._view.workspace) / "remote"), reopen=True)
