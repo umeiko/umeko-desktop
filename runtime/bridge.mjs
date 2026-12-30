@@ -1552,10 +1552,23 @@ function exposeNativeTools(session) {
 
 function outputContinuationExtension(pi) {
   let attempts = 0;
+  let runId;
+  let sawToolResult = false;
+  let continuedEmptyStop = false;
   const streamedWrites = new Map();
   pi.on("message_start", event => {
-    if (event.message.role === "user") attempts = 0;
-    if (event.message.role === "user" || event.message.role === "assistant") streamedWrites.clear();
+    // Pi may restart the agent within one run. An independent background
+    // delivery gets a new run even when the generation ID is absent or reused.
+    const { role, customType } = event.message;
+    const resumesTask = role === "custom" &&
+      (customType === "umeko-model-resume" || customType === "umeko-staged-continue");
+    if (role === "user" || (runId !== currentRun?.id && !resumesTask)) {
+      sawToolResult = false;
+      continuedEmptyStop = false;
+    }
+    runId = currentRun?.id;
+    if (role === "user") attempts = 0;
+    if (role === "user" || role === "assistant") streamedWrites.clear();
   });
   pi.on("message_update", event => {
     const update = event.assistantMessageEvent ?? {};
@@ -1583,14 +1596,28 @@ function outputContinuationExtension(pi) {
     streamedWrites.set(contentIndex, entry);
   });
   pi.on("turn_end", (event, ctx) => {
-    if (event.message.role !== "assistant" || event.message.stopReason !== "length" ||
-        closing || ctx.signal?.aborted || ctx.hasPendingMessages()) return;
+    const { role, stopReason, content = [] } = event.message;
+    // Pi synthesizes error results for truncated calls without executing them.
+    if (stopReason !== "length" && event.toolResults?.some(result => result.role === "toolResult")) {
+      sawToolResult = true;
+    }
+    if (role !== "assistant" || closing || ctx.signal?.aborted || ctx.hasPendingMessages()) return;
+    if (stopReason === "stop") {
+      if (!sawToolResult || continuedEmptyStop || currentRun?.cancelled || currentRun?.turnAbort?.signal.aborted ||
+          inputQueue.hasPending() || textOf(content).trim() ||
+          (Array.isArray(content) && content.some(block => block.type === "toolCall"))) return;
+      continuedEmptyStop = true;
+      return { continue: true, entries: [{ type: "custom_message",
+        customType: "umeko-empty-stop-continuation", display: false,
+        content: "Continue the original task from the tool result without repeating completed work. If finished, provide a clear final answer.",
+        details: { version: 1, attempt: 1, maxAttempts: 1 } }] };
+    }
+    if (stopReason !== "length") return;
     if (attempts >= 5) {
       ctx.ui.notify("已自动接续5次，仍达到输出上限；已暂停，可点击继续生成", "warning");
       ctx.abort();
       return;
     }
-    const content = event.message.content || [];
     if (!textOf(content).trim() && !thinkingOf(content).trim() && !content.some(block => block.type === "toolCall")) {
       ctx.ui.notify("模型达到输出上限，但没有返回可接续的内容", "warning");
       return;

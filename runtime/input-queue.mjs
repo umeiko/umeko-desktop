@@ -9,6 +9,7 @@ const literalSlash = text => text.startsWith("/");
 export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false,onQueue=()=>{},onEdited=()=>{},onReturned=()=>{},beforeInterrupt=()=>{},
   canQueueNative=()=>true,onNativeDelivery=()=>{}}) {
   let chain=Promise.resolve(), items=[], adding, interrupts=[], deferred=[], epoch=0;
+  let pendingSubmissions=0;
   function sync(steering,followUp) {
     const previous=items.filter(item=>!item.deferred);
     // Pi removes one native row immediately before message_start. Consume the
@@ -66,9 +67,14 @@ export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false
     const pending=[...take(),...interrupts.splice(0)];
     if (pending.length) onReturned(pending);
   }
-  function cancel() { epoch++; returnQueue(); }
+  function cancel() { epoch++; pendingSubmissions=0; returnQueue(); }
+  function hasPending() {
+    return pendingSubmissions>0 || items.length>0 || interrupts.length>0 || deferred.length>0;
+  }
   function submit(input) {
     const token=epoch;
+    // Cover both the wait behind earlier submissions and Pi's async input handlers.
+    pendingSubmissions++;
     const work=chain.then(async()=>{
       if (token!==epoch) throw new Error("当前任务已停止，请重新发送这条消息");
       const session=getSession();
@@ -130,6 +136,8 @@ export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false
           databaseOrdinaryFiles:input.databaseOrdinaryFiles,databaseIndexedDocuments:input.databaseIndexedDocuments,databaseDocumentUsages:input.databaseDocumentUsages,databaseTargetSource:input.databaseTargetSource,
           model:input.model,reasoningEffort:input.reasoningEffort, hold:input.hold, literalSlash: input.type === "terminal-follow-up" && literalSlash(input.text), terminalCommand: input.type === "terminal-follow-up" && terminalCommand(input.text)},input.type==="native-steer" ? "steering" : "followUp");
       } else throw new Error("未知的排队操作");
+    }).finally(()=>{
+      if (token===epoch) pendingSubmissions--;
     });
     chain=work.catch(()=>{});
     return work;
@@ -149,7 +157,7 @@ export function createInputQueue({getSession,isRunning,preparingPrompt=()=>false
     if (next) publish();
     return next;
   }
-  return {sync,publish,submit,run,returnQueue,cancel,
+  return {sync,publish,submit,run,returnQueue,cancel,hasPending,
     get chain(){return chain;}, get items(){return items;},
     get hasInterrupts(){return interrupts.length>0 || deferred.length>0;}, shiftInterrupt:shiftNext};
 }
