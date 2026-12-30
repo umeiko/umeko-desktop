@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import functools
 import io
 import logging
 import os
@@ -181,8 +182,29 @@ def assign_process_id(pid):
         close_handle(process_handle)
 
 
+_managed_children = weakref.WeakSet()
+
+
+def _popen_class():
+    cls = subprocess.Popen
+    while isinstance(cls, functools.partial):
+        cls = cls.func
+    return cls if isinstance(cls, type) else None
+
+
+_popen_type = _popen_class()
+
+
+def managed_children():
+    return list(_managed_children)
+
+
 def assign_subprocess(process):
     """Assign a managed subprocess.Popen instance to the desktop Job."""
+    # A temporary wrapper may have hidden the real class during lazy import.
+    popen_type = _popen_type or _popen_class()
+    if popen_type is not None and isinstance(process, popen_type):
+        _managed_children.add(process)
     if os.name != "nt" or process is None:
         return False
     handle_value = getattr(process, "_handle", None)
@@ -360,6 +382,7 @@ def detach_subprocess(process):
     popen_type = subprocess.Popen
     if not isinstance(popen_type, type) or not isinstance(process, popen_type):
         return
+    _managed_children.discard(process)
     if process.poll() is not None:
         return
     if os.name == "nt":

@@ -16,6 +16,79 @@ from app.pi_runtime import node_executable
 APP = QCoreApplication.instance() or QCoreApplication([])
 
 class UpdateTests(unittest.TestCase):
+    def test_macos_managed_snapshot_batches_all_workers(self):
+        from app.update import _managed_processes
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        children = []
+        for _ in range(3):
+            child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], creationflags=flags)
+            self.addCleanup(child.wait, 5)
+            self.addCleanup(child.terminate)
+            children.append(child)
+        pids = [child.pid for child in children]
+        with (patch('app.windows_job.managed_children', return_value=children),
+              patch('app.update.subprocess.check_output', wraps=subprocess.check_output) as ps):
+            if sys.platform != 'darwin':
+                # Replay the macOS C-locale ps layout on hosts without BSD ps.
+                ps.return_value = ''.join(f' {pid} Wed Dec  2 09:01:02 2026 /Applications/Umeko Test/python\n'
+                                          for pid in pids)
+            with patch.object(sys, 'platform', 'darwin'):
+                rows = _managed_processes(None)
+        ps.assert_called_once()
+        self.assertEqual(ps.call_args.args[0], ['/bin/ps', '-ww', '-p', ','.join(map(str, pids)),
+                                                '-o', 'pid=,lstart=,comm='])
+        self.assertLessEqual(ps.call_args.kwargs['timeout'], 0.25)
+        self.assertEqual([row['pid'] for row in rows], pids)
+        self.assertTrue(all(len(row['start']) == 24 and row['image'] for row in rows))
+
+    def test_snapshot_precedes_spawn_and_final_alive_check_immediately_precedes_commit(self):
+        from app import update
+        with tempfile.TemporaryDirectory() as temp:
+            host, updater, _ = self.setup_updater(Path(temp))
+            host.persist_shutdown_recovery = Mock()
+            host.hideForUpdate = Mock()
+            code = ('import sys,os,pathlib,json,time; '
+                    'pathlib.Path(sys.argv[-1]+".ready").write_text(json.dumps(dict(pid=os.getpid()))); '
+                    'time.sleep(30)')
+            updater.job_file.write_text(json.dumps(dict(helperExe=sys._base_executable, helperArgs=['-c', code])))
+            events = Mock()
+            with (patch('app.update._managed_processes', wraps=update._managed_processes) as snapshot,
+                  patch('app.update.subprocess.Popen', wraps=subprocess.Popen) as spawn,
+                  patch('app.update._installer_alive', wraps=_installer_alive) as alive,
+                  patch('app.update.save_job', wraps=update.save_job) as save,
+                  patch('app.update.detach_subprocess'), patch('app.task_recovery.close_controller_with_reason'),
+                  patch('app.update.QGuiApplication.instance')):
+                for method, name in [(snapshot,'snapshot'), (spawn,'spawn'), (alive,'alive'), (save,'save')]:
+                    events.attach_mock(method, name)
+                self.assertTrue(updater.launch_installer())
+                child = updater._installer
+                try:
+                    with (patch.object(child, 'wait', side_effect=AssertionError('blocking wait')),
+                          patch('subprocess.check_output', side_effect=AssertionError('late subprocess'))):
+                        self.wait(lambda: host.hideForUpdate.called)
+                    names = [call[0] for call in events.mock_calls]
+                    self.assertEqual(names[:2], ['snapshot', 'spawn'])
+                    self.assertEqual(names[-2:], ['alive', 'save'])
+                    snapshot.assert_called_once()
+                    spawn.assert_called_once()
+                    self.assertIn('managedProcesses', json.loads(Path(temp, 'job.json.commit').read_text()))
+                finally:
+                    child.terminate()
+                    child.wait(timeout=5)
+
+    def test_installer_logs_discovery_and_stderr(self):
+        with tempfile.TemporaryDirectory() as temp:
+            installer = UpdateInstaller(Path(temp), Path(temp, 'job.json'))
+            with self.assertLogs(level='WARNING') as logs:
+                installer.process.start(node_executable(), ['-e',
+                    'console.error("procfs EACCES https://example.org/?token=private-value");'
+                    'console.log(JSON.stringify({state:"cleaning",'
+                    'discoveryIncomplete:true,inaccessibleCount:2}));process.exitCode=1'])
+                self.assertTrue(installer.process.waitForFinished(5000))
+            self.assertIn('procfs EACCES', ' '.join(logs.output))
+            self.assertNotIn('private-value', ' '.join(logs.output))
+            self.assertIn('discoveryIncomplete=True inaccessibleCount=2', ' '.join(logs.output))
+
     def test_msi_install_refuses_zip_even_if_previously_downloaded(self):
         with tempfile.TemporaryDirectory() as temp:
             host, updater, _ = self.setup_updater(Path(temp))
@@ -108,7 +181,7 @@ runpy.run_path('main.py', run_name='__main__')
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             job = root / 'job.json'
-            job.write_text('{"autoLaunch":false}')
+            job.write_text(json.dumps(dict(autoLaunch=False, profileDir=str(root))))
             (root / 'runtime').mkdir()
             (root / 'runtime/update-engine.mjs').write_text('process.exit(1)')
             for missing in (True, False):
@@ -122,6 +195,9 @@ runpy.run_path('main.py', run_name='__main__')
                     installer.begin()
                 self.wait(lambda: installer.status['state'] == 'error')
                 installer.windowRendered()
+                saved = json.loads(job.read_text())
+                self.assertEqual(saved['installerPid'], os.getpid())
+                self.assertEqual(saved['profileDir'], str(root))
                 self.assertFalse(Path(str(job) + '.ready').exists())
                 self.assertTrue(json.loads(failed.read_text())['message'])
 

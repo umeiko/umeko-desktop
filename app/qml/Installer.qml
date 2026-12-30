@@ -51,6 +51,7 @@ ApplicationWindow {
         case "error": return translated(installer.status.message, english ? "Installation failed" : "安装失败")
         case "stopping": return translated(installer.status.message, english ? "Stopping programs…" : "正在停止占用程序…")
         case "preparing": return english ? "Preparing update…" : "正在准备更新…"
+        case "cleaning": return english ? "Stopping background Umeko processes…" : "正在清理后台 Umeko 及相关进程…"
         case "waiting": return english ? "Waiting for Umeko to save and exit…" : "正在等待主程序保存并退出…"
         case "scanning": return english ? "Scanning data…" : "正在读取目录…"
         case "copying": return english ? "Copying data…" : "正在迁移数据…"

@@ -46,7 +46,7 @@ def run_case(bad_hash, blocked=False, exit_action='launch', delete_archive=True,
         job = dict(installDir=str(target),executable=str(executable),archive=str(archive),
                    sha256='0'*64 if bad_hash else hashlib.sha256(archive.read_bytes()).hexdigest(),
                    version='v0.3.0',payloadRelative='Umeko',resourceRelative='_internal',parentPid=child.pid,
-                   autoLaunch=auto_launch,autoLaunchDelayMs=120)
+                   matchUmekoNames=False,autoLaunch=auto_launch,autoLaunchDelayMs=120)
         job_file = base / 'job.json'; job_file.write_text(json.dumps(job))
         ready = Path(str(job_file)+'.ready')
         commit = Path(str(job_file)+'.commit')
@@ -89,6 +89,7 @@ def run_case(bad_hash, blocked=False, exit_action='launch', delete_archive=True,
         initial = installer._status
         for state, zh, en in (
             ('preparing', '正在准备更新…', 'Preparing update…'),
+            ('cleaning', '正在清理后台 Umeko 及相关进程…', 'Stopping background Umeko processes…'),
             ('waiting', '正在等待主程序保存并退出…', 'Waiting for Umeko to save and exit…'),
             ('verifying', '正在校验安装包…', 'Verifying the package…'),
             ('extracting', '正在解压安装包…', 'Extracting the package…'),
@@ -166,6 +167,9 @@ def run_case(bad_hash, blocked=False, exit_action='launch', delete_archive=True,
             wait_for('blocked', 'error')
             assert installer.status['state'] == 'blocked', installer.status
             assert retry.isVisible() and find('finishInstallationButton').isVisible()
+            if os.name == 'nt':
+                stop = find('stopBlockersButton')
+                assert stop.isVisible() and stop.property('text') == '停止这些程序'
             assert executable.read_bytes() == b'old app'
             held.unlink()
             QTest.qWait(50)

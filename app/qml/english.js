@@ -4147,6 +4147,7 @@ var strings = {
   "正在准备更新…": "Preparing update…",
   "正在启动安装器…": "Starting installer…",
   "独立安装器已准备就绪": "Installer ready",
+  "正在清理后台 Umeko 及相关进程…": "Stopping background Umeko processes…",
   "正在等待主程序保存并退出…": "Waiting for Umeko to save and exit…",
   "正在校验安装包…": "Verifying the package…",
   "正在解压安装包…": "Extracting the package…",

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import {constants} from 'node:fs';
+import nativeFs, {constants, realpathSync} from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {createHash, randomUUID} from 'node:crypto';
@@ -11,7 +11,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {selectAsset, download, install, prepare, platformKey, safeName, windowsProcessGuard, renameRetry, verifyMacAppSignature} from '../runtime/update-engine.mjs';
+import {selectAsset, download, install, prepare, platformKey, safeName, windowsProcessGuard, renameRetry, verifyMacAppSignature, posixCleanupTargets, stopPosix, psProcesses, linuxProcesses} from '../runtime/update-engine.mjs';
 import {acquireUpdateLock, cleanupStartup} from '../runtime/update-cleanup.mjs';
 
 const sha = b => createHash('sha256').update(b).digest('hex');
@@ -80,7 +80,8 @@ async function fixture(t, bytes, suffix='.zip') {
   const installDir=path.join(base,'installed'); await fs.mkdir(installDir); await fs.writeFile(path.join(installDir,exe),'old app');
   const archive=path.join(base,'update'+suffix);await fs.writeFile(archive,bytes);
   const child=spawn(process.execPath,['-e','']); await once(child,'exit');
-  const job={installDir,executable:path.join(installDir,exe),archive,sha256:sha(bytes),version,payloadRelative:'UmekoCpp',resourceRelative:'',parentPid:child.pid};
+  // Never close a developer’s installed copy when exercising a temporary bundle.
+  const job={installDir,matchUmekoNames:false,executable:path.join(installDir,exe),archive,sha256:sha(bytes),version,payloadRelative:'UmekoCpp',resourceRelative:'',parentPid:child.pid};
   const jobFile=path.join(base,'job.json');await fs.writeFile(jobFile,JSON.stringify(job));await fs.writeFile(jobFile+'.commit','{}');return {base,job,jobFile};
 }
 
@@ -402,11 +403,364 @@ test('Windows parent handle remains unsignaled after exit code is set; timeout l
     const message=language==='en' ? 'The previous version has not fully exited. Restart your computer before updating again.' :
       '旧版本进程没有完全退出，请重启电脑后再更新。';
     await assert.rejects(install(job,jobFile,{guard}), error=>error.message===message);
-    assert.ok(waited>119000 && waited<=120000);
+    assert.equal(waited,8000);
     assert.equal(closed,true);
     assert.equal(await fs.readFile(job.executable,'utf8'),'old app');
     assert.deepEqual(await fs.readdir(base),before);
     console.log(`parent-timeout (${language}): ${message}; installation unchanged`);
+  }
+});
+
+test('cleanup protects the installer, stops the hung parent and clears a late worker before swap',async t=>{
+  const {job,jobFile,base}=await fixture(t,zip(entries()));
+  const workers=[];
+  const code="process.on('SIGTERM',()=>{});console.log('ready');setInterval(()=>{},1000)";
+  const bridge=path.join(job.installDir,'bridge.mjs');
+  await fs.writeFile(bridge,code);
+  async function launch(executable,cwd) {
+    const child=spawn(executable,executable===worker?[bridge]:['-e',code],
+      {cwd,windowsHide:true});
+    workers.push(child);
+    await once(child.stdout,'data');
+    return child;
+  }
+  const worker=path.join(job.installDir,path.basename(process.execPath));
+  await fs.copyFile(process.execPath,worker);
+  try {
+    const parent=await launch(process.execPath,base);
+    const installer=await launch(process.execPath,base);
+    Object.assign(job,{parentPid:parent.pid,parentGraceMs:200,installerPid:installer.pid});
+    const first=await launch(worker,job.installDir);
+    if (process.platform!=='win32') {
+      // The installer runs separately so these workers are not its own children.
+      const unrelated=await launch(process.execPath,base);
+      await fs.writeFile(jobFile,JSON.stringify(job));
+      // Deny only the unrelated process's exe link. Keep real discovery,
+      // identity checks, signals, archive replacement and logging intact.
+      const preload=`import fs from 'node:fs';
+        const readlink=fs.readlinkSync;
+        fs.readlinkSync=(file,...args)=>{
+          if(file==='/proc/${unrelated.pid}/exe') throw Object.assign(Error('denied'),{code:'EACCES'});
+          return readlink(file,...args);
+        };`;
+      const args=process.platform==='linux'?['--import','data:text/javascript,'+encodeURIComponent(preload)]:[];
+      const engine=spawn(process.execPath,[...args,fileURLToPath(new URL('../runtime/update-engine.mjs',import.meta.url)),
+        'install',jobFile],{windowsHide:true});
+      workers.push(engine);
+      let output='';
+      engine.stdout.on('data',data=>{output+=data;});
+      assert.deepEqual(await once(engine,'exit'),[0,null],output);
+      assert.doesNotMatch(output,/"blocked"/);
+      assert.doesNotMatch(output,/workerImage is not defined/);
+      if (process.platform==='linux') {
+        for (const text of [output,await fs.readFile(jobFile+'.log','utf8')]) {
+          const event=text.trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.discoveryIncomplete);
+          assert.equal(event?.state,'cleaning');
+          assert.ok(event.inaccessibleCount>=1);
+          assert.ok(event.denied.includes(unrelated.pid));
+        }
+      }
+      assert.equal(unrelated.exitCode,null);
+      assert.equal(unrelated.signalCode,null);
+      assert.equal(parent.signalCode,'SIGKILL');
+      assert.equal(first.signalCode,'SIGKILL');
+      assert.equal(installer.signalCode,null);
+      assert.equal(await fs.readFile(job.executable,'utf8'),'new app');
+      return;
+    }
+    let late;
+    const read=fs.readFile;
+    t.mock.method(fs,'readFile',async (file,...args)=>{
+      if(path.basename(file)==='build-info.json' && !late) {
+        assert.notEqual(first.exitCode ?? first.signalCode,null);
+        late=await launch(worker,job.installDir);
+      }
+      return read(file,...args);
+    });
+    await install(job,jobFile,{onBlocked(){assert.fail('automatic cleanup must precede rename');}});
+    assert.notEqual(parent.exitCode ?? parent.signalCode,null);
+    assert.notEqual(late.exitCode ?? late.signalCode,null);
+    assert.equal(installer.exitCode,null);
+    assert.equal(installer.signalCode,null);
+    assert.equal(await fs.readFile(job.executable,'utf8'),'new app');
+  } finally {
+    for(const child of workers) if(child.exitCode===null && child.signalCode===null) {
+      const exit=once(child,'exit');child.kill('SIGKILL');await exit;
+    }
+  }
+});
+
+test('bundled interpreters require a direct entry, registration or verified Umeko ancestry',async()=>{
+  const image='/apps/Umeko/runtime/node';
+  const rows=[
+    {pid:401,ppid:1,start:'10',image,script:'/home/user/my-script.js'},
+    {pid:402,ppid:1,start:'11',image,script:'/apps/Umeko/runtime/bridge.mjs'},
+    {pid:403,ppid:1,start:'12',image},
+    {pid:404,ppid:1,start:'13',image:'/apps/Umeko/Umeko'},
+    {pid:405,ppid:404,start:'14',image},
+    {pid:406,ppid:405,start:'15',image},
+    {pid:407,ppid:404,start:'9',image},
+    ...['python3.12','java','pwsh','powershell','cmd','bash','sh'].map((name,i)=>({
+      pid:410+i,ppid:1,start:'16',image:'/apps/Umeko/runtime/'+name,script:'/home/user/script'})),
+  ];
+  const signals=[];
+  const outcome=await stopPosix({installDir:'/apps/Umeko',managedProcesses:[rows[2]]},null,{
+    discover:()=>rows,identity:pid=>rows.find(row=>row.pid===pid),
+    signal:(...args)=>signals.push(args),isAlive:()=>false});
+  assert.deepEqual(signals,[402,403,404,405,406].map(pid=>[pid,'SIGTERM']));
+  assert.deepEqual(outcome.stopped,[402,403,404,405,406]);
+});
+
+function ubuntuInterpreterLinks(t) {
+  const realpath = realpathSync.native;
+  const links = new Map([['/usr/bin/python3','/usr/bin/python3.10'],['/bin/sh','/usr/bin/dash']]);
+  t.mock.method(realpathSync,'native',(file,...args)=>links.get(file) ?? realpath(file,...args));
+}
+
+test('macOS orphan cleanup uses only the script operand of flattened ps args',async t=>{
+  ubuntuInterpreterLinks(t);
+  const start='Mon Jan  1 00:00:00 2024';
+  const external='/Users/me/my-tool.js';
+  const stat=nativeFs.statSync;
+  const files=new Set([external]);
+  // Model the macOS file namespace even when the test host has no /Applications.
+  t.mock.method(nativeFs,'statSync',(file,options)=>
+    files.has(file) ? stat(fileURLToPath(import.meta.url)) : stat(file,options));
+  for(const app of ['Umeko.app','My Umeko.app']) {
+    const installDir='/Applications/'+app;
+    const runtime=installDir+'/Contents/Resources/runtime';
+    const script=runtime+'/session-files.mjs';
+    const worker=installDir+'/Contents/Resources/app/worker.py';
+    files.add(script);
+    files.add(worker);
+    const args=[
+      ['/usr/bin/node','node '+script+' --list-sessions '+(app.includes(' ')?'/tmp/work dir':'/some/dir')],
+      ['/usr/bin/node','node '+external+' --input '+script],
+      [runtime+'/node',runtime+'/node '+external+' --flag '+script],
+      [runtime+'/node',runtime+'/node --experimental-modules "'+script+'" --list-sessions /tmp'],
+      ['/usr/bin/python3','python3 -u '+worker+' --port 1234'],
+      ['/usr/bin/node','node -e '+script],
+    ];
+    const run=(_,columns)=>({status:0,stdout:args.map(([image,command],i)=>
+      (431+i)+(columns.at(-1).endsWith('comm=')?' 1 '+start+' '+image:' '+start+' '+command)
+    ).join('\n')});
+    const rows=psProcesses(undefined,run,{},'darwin');
+    const signals=[];
+    const outcome=await stopPosix({installDir},null,{
+      discover:()=>rows,identity:pid=>rows.find(row=>row.pid===pid),
+      signal:(...args)=>signals.push(args),isAlive:()=>false});
+    assert.deepEqual(signals,[431,434,435].map(pid=>[pid,'SIGTERM']));
+    assert.deepEqual(outcome.stopped,[431,434,435]);
+    assert.deepEqual(rows.map(row=>row.script),[script,external,external,script,worker,undefined]);
+  }
+});
+
+test('macOS args ps failures retain comm records and emit redacted partial diagnostics',async t=>{
+  const log=t.mock.method(console,'error',()=>{});
+  for(const [failure,reason] of [
+    [{error:Object.assign(Error('private argument'),{code:'ETIMEDOUT'})},'ETIMEDOUT'],
+    [{status:2},'exit 2'],[{signal:'SIGKILL'},'SIGKILL'],[Error('private argument'),'spawn error'],
+  ]) {
+    const run=(_file,args)=>{
+      if(args.at(-1).endsWith('comm='))
+        return {status:0,stdout:'421 1 Mon Jan  1 00:00:00 2024 /apps/Umeko/Umeko'};
+      if(failure instanceof Error) throw failure;
+      return {...failure,stderr:'private argument'};
+    };
+    const signals=[];
+    const outcome=await stopPosix({installDir:'/apps/Umeko'},null,{
+      discover:(_,diagnostics)=>psProcesses(undefined,run,diagnostics,'darwin'),
+      identity:pid=>psProcesses(pid,run)[0],signal:pid=>signals.push(pid),isAlive:()=>false});
+    assert.deepEqual(signals,[421]);
+    assert.equal(outcome.discoveryFailed,false);
+    assert.equal(outcome.discoveryIncomplete,true);
+    assert.equal(outcome.discoveryError,'ps args: '+reason);
+    assert.deepEqual(JSON.parse(log.mock.calls.at(-1).arguments[1]),outcome);
+    assert.doesNotMatch(JSON.stringify(outcome),/private argument/);
+  }
+  assert.equal(log.mock.callCount(),4);
+});
+
+test('POSIX cleanup limits matches to executable paths and protects the installer tree',()=>{
+  const job={installDir:'/apps/Umeko',installerPid:42,cache:'/apps/Umeko/cache',profileDir:'/user/profile'};
+  const rows=[
+    [1,0,'/apps/Umeko/app'],[42,41,'/apps/Umeko/app'],[43,42,'/apps/Umeko/node'],
+    [44,1,'/apps/Umeko/cache/node'],[45,1,'/apps/Umeko/node'],[46,1,'/apps/Umeko2/node'],
+    [47,1,'/user/profile/provider-plugins/tool'],[48,1,'/usr/bin/editor'],[41,1,'/apps/Umeko/app'],
+  ].map(([pid,ppid,image])=>({pid,ppid,image}));
+  rows[4].script = '/apps/Umeko/bridge.mjs';
+  rows.push({pid:49,ppid:1,image:'/usr/bin/node',script:'/apps/Umeko/tool.js'},
+    {pid:50,ppid:1,image:'/usr/bin/node',script:'/apps/Umeko/cache/installer.js'},
+    {pid:51,ppid:1,image:'/usr/bin/node',script:'/apps/Umeko/../editor.js'});
+  assert.deepEqual(posixCleanupTargets(job,rows).map(row=>row.pid),[45,47,49]);
+  assert.deepEqual(posixCleanupTargets(job,[]),[]);
+  for(const installDir of ['','/','relative']) assert.deepEqual(posixCleanupTargets({...job,installDir},rows),[]);
+});
+
+test('POSIX cleanup follows workers across installations but cuts off browsers and openers',t=>{
+  ubuntuInterpreterLinks(t);
+  const job={installDir:'/apps/Umeko',parentPid:101,installerPid:102};
+  const rows=[
+    [101,1,'/apps/Umeko/Umeko'],[102,101,'/cache/Umeko'],[103,102,'/apps/Umeko/node'],
+    [104,101,'/usr/bin/python3'],[105,104,'/usr/bin/node'],[106,101,'/usr/bin/chrome'],
+    [107,106,'/apps/Umeko/node'],[108,106,'/usr/bin/python'],[109,101,'/usr/bin/xdg-open'],
+    [110,109,'/usr/bin/node'],[111,1,'/other/Umeko'],[112,111,'/bin/sh'],
+    [113,1,'/other/umeko-command-host'],[114,113,'/usr/bin/python3.12'],
+    [115,104,'/usr/bin/editor'],[116,115,'/apps/Umeko/tool'],
+  ].map(([pid,ppid,image])=>({pid,ppid,image,start:'100'}));
+  rows[4].script = '/apps/Umeko/runtime/worker.mjs';
+  rows[13].script = '/apps/Umeko/runtime/service.py';
+  job.managedProcesses = [rows[3],rows[11]];
+  assert.deepEqual(posixCleanupTargets(job,rows,rows[0]).map(row=>row.pid),[101,104,105,111,112,113,114]);
+});
+
+test('POSIX cleanup matches symlinked parent and worker identities before signaling',async t=>{
+  ubuntuInterpreterLinks(t);
+  const parent={pid:811,ppid:1,start:'10',image:'/usr/bin/python3'};
+  const worker={pid:812,ppid:811,start:'11',image:'/bin/sh'};
+  const job={installDir:'/apps/Umeko',parentPid:811,managedProcesses:[worker]};
+  const rows=[{...parent,image:'/usr/bin/python3.10'},{...worker,image:'/usr/bin/dash'}];
+  const signals=[];
+  const outcome=await stopPosix(job,parent,{discover:()=>rows,
+    identity:pid=>pid===811?parent:worker,signal:(...args)=>signals.push(args),isAlive:()=>false});
+  assert.deepEqual(signals,[[811,'SIGTERM'],[812,'SIGTERM']]);
+  assert.deepEqual(outcome.stopped,[811,812]);
+});
+
+test('external interpreter branches survive while registered workers survive reparenting as targets',async t=>{
+  ubuntuInterpreterLinks(t);
+  const parent={pid:201,ppid:1,start:'1',image:'/apps/Umeko/Umeko'};
+  const server={pid:202,ppid:201,start:'2',image:'/usr/bin/python3'};
+  const tool={pid:203,ppid:202,start:'3',image:'/usr/bin/node',script:'/apps/Umeko/runtime/tool.js'};
+  const job={installDir:'/apps/Umeko',parentPid:201,managedProcesses:[server],protectedProcesses:new Map()};
+  const rows=[parent,server,tool,
+    {pid:204,ppid:201,start:'4',image:'/usr/bin/python3',script:'-m'},
+    {pid:205,ppid:204,start:'5',image:'/apps/Umeko/node'},
+    {pid:206,ppid:201,start:'6',image:'/usr/bin/java',script:'-jar'},
+    {pid:207,ppid:206,start:'7',image:'/usr/bin/node'}];
+  assert.deepEqual(posixCleanupTargets(job,rows,parent).map(r=>r.pid),[201,202,203]);
+  assert.deepEqual(posixCleanupTargets(job,[{...rows[4],ppid:1}],parent),[]);
+  const orphan={...server,ppid:1};
+  for (const change of [{start:'7'},{image:'/usr/bin/java'}])
+    assert.deepEqual(posixCleanupTargets(job,[{...orphan,...change},{...tool,script:undefined}],parent),[]);
+  const signals=[];
+  const outcome=await stopPosix(job,parent,{discover:()=>[orphan,tool],
+    identity:pid=>pid===202?orphan:tool,signal:(...args)=>signals.push(args),isAlive:()=>false});
+  assert.deepEqual(signals,[[202,'SIGTERM'],[203,'SIGTERM']]);
+  assert.deepEqual(outcome.stopped,[202,203]);
+});
+
+test('a registered service cannot authorize external Python, Java or Node children',async()=>{
+  const service={pid:220,ppid:1,image:'/usr/bin/node',start:'1'};
+  const rows=[service,
+    {pid:221,ppid:220,image:'/usr/bin/python3',start:'2',script:'-m',args:['-m','idlelib']},
+    {pid:222,ppid:220,image:'/usr/bin/java',start:'3',script:'-jar',args:['-jar','Editor.jar']},
+    {pid:223,ppid:220,image:'/usr/bin/node',start:'4',script:'/outside/editor.js'},
+    {pid:224,ppid:221,image:'/usr/bin/python3',start:'5'}];
+  const signals=[];
+  const outcome=await stopPosix({installDir:'/apps/Umeko',managedProcesses:[service]},null,{
+    discover:()=>rows,identity:pid=>rows.find(row=>row.pid===pid),
+    signal:(...args)=>signals.push(args),isAlive:()=>false});
+  assert.deepEqual(signals,[[220,'SIGTERM']]);
+  assert.deepEqual(outcome.stopped,[220]);
+});
+
+test('partial procfs denial counts unrelated processes and identifies inaccessible workers',async t=>{
+  t.mock.method(nativeFs,'readdirSync',()=>['301','302','303']);
+  t.mock.method(nativeFs,'readFileSync',()=>'(proc) S 1 '+'0 '.repeat(17)+'100');
+  t.mock.method(nativeFs,'readlinkSync',file=>{
+    if (file==='/proc/301/exe') return '/usr/bin/editor';
+    throw Object.assign(Error('denied'),{code:'EACCES'});
+  });
+  const job={installDir:'/apps/Umeko',managedProcesses:[{pid:302,start:'100',image:'/usr/bin/node'}]};
+  const outcome=await stopPosix(job,null,{discover:linuxProcesses,signal:()=>assert.fail()});
+  assert.equal(outcome.discoveryIncomplete,true);
+  assert.equal(outcome.inaccessibleCount,2);
+  assert.deepEqual(outcome.denied,[302,303]);
+  assert.deepEqual(outcome.remaining,[302]);
+});
+
+test('unknown procfs denials reach installer diagnostics even without targets',async t=>{
+  const log=t.mock.method(console,'error',()=>{});
+  const codes=['EPERM','EACCES','ENOENT','ESRCH'];
+  const entries=['310','311','312','313','314','315','316','317','310'];
+  t.mock.method(nativeFs,'readdirSync',()=>entries);
+  function deny(file) {
+    throw Object.assign(Error('unreadable'),{code:codes[(Number(file.split('/')[2])-310)%4]});
+  }
+  t.mock.method(nativeFs,'readlinkSync',file=>Number(file.split('/')[2])<314?deny(file):'/usr/bin/node');
+  t.mock.method(nativeFs,'readFileSync',file=>file.endsWith('/stat')?'(proc) S 1 '+'0 '.repeat(17)+'100':deny(file));
+  const outcome=await stopPosix({installDir:'/apps/Umeko'},null,{discover:linuxProcesses,signal:()=>assert.fail()});
+  assert.equal(outcome.discoveryFailed,false);
+  assert.equal(outcome.discoveryIncomplete,true);
+  assert.equal(outcome.inaccessibleCount,4);
+  assert.deepEqual(outcome.denied,[310,311,314,315]);
+  assert.deepEqual(outcome.remaining,[]);
+  assert.equal(log.mock.callCount(),1);
+  assert.deepEqual(JSON.parse(log.mock.calls[0].arguments[1]),outcome);
+});
+
+test('POSIX cleanup resolves directory aliases for installs, plugins, images and exclusions',async t=>{
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'cleanup-alias-'));
+  t.after(()=>fs.rm(base,{recursive:true,force:true}));
+  const real=path.join(base,'real'), alias=path.join(base,'alias');
+  await fs.mkdir(real);
+  await fs.symlink(real,alias,process.platform==='win32'?'junction':'dir');
+  const files=['app/helper','app/cache/helper','app/runtime/helper','profile/desktop-plugins/tool'];
+  for (const file of files) {
+    await fs.mkdir(path.dirname(path.join(real,file)),{recursive:true});
+    await fs.writeFile(path.join(real,file),'');
+  }
+  // Present the current drive as a POSIX volume while resolving actual junctions.
+  const posix=file=>file.slice(path.parse(file).root.length-1).split(path.sep).join('/');
+  if (process.platform==='win32') {
+    const native=realpathSync.native;
+    t.mock.method(realpathSync,'native',file=>posix(native(file)));
+  }
+  const job={installDir:posix(alias)+'/app',cache:posix(alias)+'/app/cache',
+    runtimeDir:posix(alias)+'/app/runtime',profileDir:posix(alias)+'/profile'};
+  const rows=files.map((file,i)=>({pid:101+i,ppid:1,image:posix(real)+'/'+file}));
+  rows.push({pid:105,ppid:1,image:posix(alias)+'/app/helper'});
+  assert.deepEqual(posixCleanupTargets(job,rows).map(row=>row.pid),[101,104,105]);
+});
+
+test('POSIX cleanup skips reused PIDs before the first signal and records permission failures',async()=>{
+  const job={installDir:'/apps/Umeko'};
+  const row={pid:321,ppid:1,start:'100',image:'/apps/Umeko/node',script:'/apps/Umeko/bridge.mjs'};
+  const signals=[];
+  for (const change of [{start:'101'},{image:'/usr/bin/editor'}]) {
+    const outcome=await stopPosix(job,null,{discover:()=>[row],identity:()=>({...row,...change}),
+      signal:(...args)=>signals.push(args)});
+    assert.deepEqual(signals,[]);
+    assert.deepEqual(outcome.stopped,[]);
+  }
+  const outcome=await stopPosix(job,null,{discover:()=>[row],identity:()=>row,
+    signal:(...args)=>{signals.push(args);throw Object.assign(Error('denied'),{code:'EPERM'});}});
+  assert.deepEqual(signals,[[321,'SIGTERM']]);
+  assert.deepEqual(outcome,{discoveryFailed:false,discoveryError:null,stopped:[],denied:[321],failed:[],remaining:[321]});
+});
+
+test('POSIX escalation skips a PID reused after SIGTERM',async()=>{
+  const row={pid:321,ppid:1,start:'100',image:'/apps/Umeko/node',script:'/apps/Umeko/bridge.mjs'};
+  const signals=[];
+  const outcome=await stopPosix({installDir:'/apps/Umeko'},null,{
+    discover:()=>[row],identity:()=>signals.length ? {...row,start:'101'} : row,
+    signal:(...args)=>signals.push(args),isAlive:()=>true,
+  });
+  assert.deepEqual(signals,[[321,'SIGTERM']]);
+  assert.deepEqual(outcome.remaining,[]);
+});
+
+test('POSIX discovery reports ps errors, signals and timeouts even with partial output',async()=>{
+  for (const [result,reason] of [[{status:2},'ps exited with 2'],[{signal:'SIGKILL'},'ps exited with SIGKILL'],
+      [{error:Object.assign(Error('timeout'),{code:'ETIMEDOUT'})},'ETIMEDOUT']]) {
+    const outcome=await stopPosix({installDir:'/apps/Umeko'},null,{
+      discover:()=>psProcesses(undefined,()=>({...result,stdout:'321 1 Mon Jan 1 00:00:00 2024 /apps/Umeko/node'})),
+      signal:()=>assert.fail('must discard partial discovery'),
+    });
+    assert.equal(outcome.discoveryFailed,true);
+    assert.equal(outcome.discoveryError,reason);
+    assert.deepEqual(outcome.stopped,[]);
   }
 });
 
@@ -470,6 +824,8 @@ test('Windows guard stopBlockers terminates locking process so rename succeeds w
   t.after(()=>guard.close());
   try {
     assert.equal(await guard.wait(0),true);
+    await guard.stopUmekoProcesses();
+    assert.equal(holder.exitCode,null);
     const target=path.join(base,'renamed-after-stop');
     let stoppedViaCallback=false;
     await renameRetry(job.installDir,target,{

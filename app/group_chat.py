@@ -38,7 +38,25 @@ def open_attachment(path):
     browser = Path(buffer.value)
     if not browser.is_absolute() or browser.suffix.lower() != '.exe':
         return False
-    subprocess.Popen([str(browser), bytes(url.toEncoded()).decode('ascii')])
+    # Keep the user's browser independent of the desktop's console and job.
+    from .windows_job import detach_subprocess
+
+    flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+             | subprocess.CREATE_BREAKAWAY_FROM_JOB)
+    target = bytes(url.toEncoded()).decode('ascii')
+    try:
+        try:
+            process = subprocess.Popen([str(browser), target], creationflags=flags, cwd=str(browser.parent))
+        except PermissionError as error:
+            if getattr(error, 'winerror', None) != 5:
+                raise
+            # A restrictive outer job can forbid breakaway. Use the shell to
+            # launch the selected browser, preserving the HTTPS association.
+            os.startfile(str(browser), 'open', target, str(browser.parent))
+        else:
+            detach_subprocess(process)
+    except OSError:
+        return False
     return True
 
 

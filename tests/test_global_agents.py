@@ -38,16 +38,27 @@ class GlobalAgentTests(unittest.TestCase):
 
         with (patch('app.group_chat.sys.platform', 'win32'),
               patch('ctypes.WinDLL', create=True) as win_dll,
+              patch('app.group_chat.subprocess.DETACHED_PROCESS', 8, create=True),
+              patch('app.group_chat.subprocess.CREATE_NEW_PROCESS_GROUP', 0x200, create=True),
+              patch('app.group_chat.subprocess.CREATE_BREAKAWAY_FROM_JOB', 0x1000000, create=True),
               patch('app.group_chat.subprocess.Popen') as launch):
             query = win_dll.return_value.AssocQueryStringW
             query.side_effect = association
             self.assertTrue(open_attachment(attachment))
             url = bytes(QUrl.fromLocalFile(str(attachment)).toEncoded()).decode('ascii')
-            launch.assert_called_once_with([str(browser), url])
+            launch.assert_called_once_with([str(browser), url], creationflags=0x1000208, cwd=str(browser.parent))
             query.side_effect = None
             query.return_value = 1
             self.assertFalse(open_attachment(attachment))
             launch.assert_called_once()
+            query.return_value = 0
+            query.side_effect = association
+            denied = PermissionError()
+            denied.winerror = 5
+            launch.side_effect = denied
+            with patch('app.group_chat.os.startfile', create=True) as shell:
+                self.assertTrue(open_attachment(attachment))
+                shell.assert_called_once_with(str(browser), 'open', url, str(browser.parent))
 
     def test_automatic_worktrees_never_use_a_cowork_folder(self):
         self.b.store.data['agent'] = {'automaticWorktrees': True}
