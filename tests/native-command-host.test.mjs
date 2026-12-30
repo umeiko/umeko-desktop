@@ -35,6 +35,7 @@ test("standalone Windows commands discover the packaged sibling host without ove
   for (const dir of [release, runtime]) {
     const module = join(dir, "command-process.mjs");
     await copyFile(new URL("../runtime/command-process.mjs", import.meta.url), module);
+    await copyFile(new URL("../runtime/shell-snapshot.mjs", import.meta.url), join(dir, "shell-snapshot.mjs"));
     const { launchCommand, closeCommandHost } = await import(pathToFileURL(module));
     const logPath = join(dir, "stdout.log"), errPath = join(dir, "stderr.log");
     try {

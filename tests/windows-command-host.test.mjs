@@ -153,6 +153,10 @@ test("Windows command host isolates environment and unicode cwd and supports ind
   }
 
   const { stdout: gitExecPath } = await execute("git.exe", ["--exec-path"], { windowsHide: true });
+  const expanded = start(cwd, "expanded", 'import os; print(os.environ["PROGRAMDATA"])',
+    { env: { ...env, PROGRAMDATA: "old", ProgramData: "%SystemDrive%\\ProgramData" } });
+  assert.equal((await expanded.exit).code, 0);
+  assert.equal((await read(expanded)).trim(), process.env.SystemDrive + "\\ProgramData");
   const cat = resolve(gitExecPath.trim(), "../../../usr/bin/cat.exe");
   const eof = start(cwd, "no-stdin", "", { file: cat, fileArgs: [] });
   await assert.rejects(eof.write("refused\n"), /input is closed/);
