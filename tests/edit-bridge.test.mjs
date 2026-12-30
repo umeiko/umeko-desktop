@@ -18,6 +18,7 @@ test('the main and general-purpose subagent requests use the encoding-aware edit
   const parentFile = join(workspace, 'parent.txt');
   const childFile = join(workspace, 'child.txt');
   writeFileSync(parentFile, 'old\r\nold\r\n');
+  writeFileSync(join(workspace, 'rewrite.txt'), '\ufeffold\r\n');
   writeFileSync(childFile, '\ufeff\told\r\nkeep\n');
   const captured = new Map();
   const failures = [];
@@ -40,7 +41,7 @@ test('the main and general-purpose subagent requests use the encoding-aware edit
           : previous.length === 1
             ? ['subagent', {prompt: 'Edit the child fixture', description: 'Edit child file',
               subagent_type: 'general-purpose', run_in_background: false}]
-            : undefined;
+            : previous.length === 2 ? ['write', {path: 'rewrite.txt', content: 'updated\n'}] : undefined;
       const delta = action ? {role: 'assistant', tool_calls: [{index: 0, id: key + previous.length,
         type: 'function', function: {name: action[0], arguments: JSON.stringify(action[1])}}]}
         : {role: 'assistant', content: 'Done'};
@@ -88,5 +89,6 @@ test('the main and general-purpose subagent requests use the encoding-aware edit
   assert.equal(captured.get('parent')?.type, 'boolean');
   assert.equal(captured.get('child')?.type, 'boolean');
   assert.equal(readFileSync(parentFile, 'utf8'), 'new\r\nnew\r\n');
+  assert.equal(readFileSync(join(workspace, 'rewrite.txt'), 'utf8'), '\ufeffupdated\r\n');
   assert.equal(readFileSync(childFile, 'utf8'), '\ufeff\tnew\r\nkeep\n');
 });

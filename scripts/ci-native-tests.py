@@ -37,6 +37,7 @@ COMMON = [
 ]
 
 WINDOWS = [
+    'tests.test_windows_registry_environment',
     'tests.test_acp_http_faults',
     # Unique disposable Run value, guarded again by GITHUB_ACTIONS in the test.
     'tests.test_login_startup.WindowsCIRegistryTests',
@@ -153,6 +154,11 @@ NODE_WINDOWS = [
     ('windows-command-host', 'Windows command host forgets a stopped command after its deadline and still goes idle'),
     ('windows-command-host', 'Windows command host does not hold an idle Node child open'),
     ('shell-snapshot', 'Windows PATH puts a real executable before a conflicting Store alias'),
+    ('shell-snapshot', 'Windows PowerShell receives expanded core paths in a clean working directory'),
+    ('shell-snapshot', 'real Windows PowerShell registry reads preserve raw ExpandString and merge both hives'),
+    ('write-tool', 'explicit ACP 936 preserves GBK and rejects unrepresentable emoji'),
+    ('write-tool', 'ACP 936 preserves GB18030 four-byte characters'),
+    ('write-tool', 'write respects the system ANSI policy and rejects lossy GBK rewrites'),
     ('background-jobs', 'Windows command pages preserve a complete GB18030 character on both streams'),
     ('background-jobs', 'Windows command output keeps UTF-8 fallback and honors explicit GBK'),
     ('command-sessions', 'background commands keep interactive stdin while foreground commands start at EOF'),

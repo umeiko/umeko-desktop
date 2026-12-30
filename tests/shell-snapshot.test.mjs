@@ -1,10 +1,83 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { cleanupSessionResources, registerSessionResourceCleanup } from "../runtime/node_modules/@earendil-works/pi-ai/dist/index.js";
-import { createShellSnapshots, parseCapturedEnvironment, preferRealExecutables } from "../runtime/shell-snapshot.mjs";
+import { createShellSnapshots, parseCapturedEnvironment, preferRealExecutables, mergeWindowsRegistry, readWindowsRegistry, windowsEnvironment } from "../runtime/shell-snapshot.mjs";
+
+test("self-reference expands the inherited path first", () => {
+  const env = windowsEnvironment({PATH: "%PATH%;C:\\Tools"}, {Path: "%SystemRoot%\\System32", SystemRoot: "C:\\Windows"});
+  assert.equal(env.PATH, "C:\\Windows\\System32;C:\\Tools");
+});
+
+test("redirected profile paths survive validation", () => {
+  const paths = {APPDATA: "\\\\fileserver\\profiles\\roaming", USERPROFILE: "\\\\fileserver\\users\\alice"};
+  const env = windowsEnvironment(paths, {});
+  for (const [key, value] of Object.entries(paths)) assert.equal(env[key], value);
+});
+
+test("profile too long for derived paths uses short defaults", () => {
+  for (const values of [{APPDATA: "%MISSING%"}, {}]) {
+    const env = windowsEnvironment(values, {USERPROFILE: "C:\\" + "a".repeat(32764)});
+    assert.equal(env.APPDATA, "C:\\Users\\Default\\AppData\\Roaming");
+    assert.ok(!Object.values(env).includes("%MISSING%"));
+  }
+});
+
+test("user self-reference preserves machine literal", () => {
+  const machine = [{name: "REVIEW_VAR", value: "%SystemDrive%\\Literal", kind: "REG_SZ"}];
+  const user = [{name: "REVIEW_VAR", value: "%REVIEW_VAR%\\Extra", kind: "REG_EXPAND_SZ"}];
+  assert.equal(mergeWindowsRegistry({machine, user}, {SystemDrive: "C:"}).REVIEW_VAR, "%SystemDrive%\\Literal\\Extra");
+});
+
+test("Windows overlays resolve nested references without changing unrelated percent signs", () => {
+  const env = windowsEnvironment({
+    PROGRAMDATA: "old", ProgramData: "%data%", data: "%SystemDrive%\\ProgramData",
+    Path: "%systemroot%\\System32", SystemRoot: "%systemdrive%\\Windows",
+    A: "%B%", B: "%a%", TEMP: "%a%", TMP: "%missing%", label: "50% off %unknown%",
+  }, {SYSTEMDRIVE: "D:", Temp: "D:\\Temp", TMP: "D:\\Tmp"});
+  assert.equal(env.ProgramData, "D:\\ProgramData");
+  assert.equal(env.PROGRAMDATA, undefined);
+  assert.equal(env.Path, "D:\\Windows\\System32");
+  assert.equal(env.TEMP, "D:\\Temp");
+  assert.equal(env.TMP, "D:\\Tmp");
+  assert.equal(env.label, "50% off %unknown%");
+  const inherited = {SystemDrive: "D:", ProgramData: "%missing%", PASSWORD: "%SystemDrive%"};
+  const clean = windowsEnvironment(inherited, inherited);
+  assert.equal(clean.ProgramData, "D:\\ProgramData");
+  assert.equal(clean.PASSWORD, "%SystemDrive%");
+});
+
+test("Windows PowerShell receives expanded core paths in a clean working directory", {
+  skip: process.platform !== "win32",
+}, async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "shell-paths-"));
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  const shell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const snapshots = createShellSnapshots({
+    cwd, getShellConfig: () => null, getPowerShellConfig: () => ({shell}),
+    readRegistry: () => ({
+      PROGRAMDATA: "old", ProgramData: "%SystemDrive%\\ProgramData", Path: "%SystemRoot%\\System32",
+      LOCALAPPDATA: "%USERPROFILE%\\AppData\\Local", TEMP: "%A%", A: "%B%", B: "%A%",
+    }),
+  });
+  assert.equal((await snapshots.refresh("paths")).powershell, "captured");
+  const env = await snapshots.environment("powershell", "paths");
+  const keys = ["SystemDrive", "SystemRoot", "WINDIR", "ProgramData", "LOCALAPPDATA", "APPDATA",
+    "USERPROFILE", "TEMP", "TMP", "ComSpec"];
+  for (const key of keys) {
+    assert.deepEqual(Object.keys(env).filter(k => k.toUpperCase() === key.toUpperCase()), [key]);
+    assert.doesNotMatch(env[key], /%[^%]+%/);
+  }
+  assert.equal(env.ProgramData, process.env.SystemDrive + "\\ProgramData");
+  assert.equal(env.LOCALAPPDATA, process.env.USERPROFILE + "\\AppData\\Local");
+  const check = keys.map(key => "if (!(Test-Path -LiteralPath $env:" + key + ")) { exit 1 }").join("; ");
+  execFileSync(shell, ["-NoProfile", "-NonInteractive", "-Command", check], {cwd, env, windowsHide: true});
+  assert.equal(existsSync(join(cwd, "%SystemDrive%")), false);
+});
 
 test("a shell snapshot reads exported values and does not retain secrets or mutable shell state", () => {
   const output = "profile banner\n\0UMEKO_SHELL_ENV\0PATH=a\0VALUE=one=two\nthree\0TEST_API_KEY=secret\0PWD=old\0PI_SESSION_ID=other\0";
@@ -240,4 +313,54 @@ test("the runtime's bundled Node directory is only a shell fallback", async () =
   } finally {
     process.env[pathKey] = original;
   }
+});
+
+test("Windows references use prior values once and abandon cycles and oversized expansions", () => {
+  const values = {Path: "%PATH%;C:\\Tools", A: "%B%", B: "%A%", SELF: "%SELF%;x"};
+  const env = windowsEnvironment(values, {PATH: "D:\\Base"}, {expandable: new Set(["A", "B", "SELF"])});
+  assert.equal(env.Path, "D:\\Base;C:\\Tools");
+  for (const key of ["A", "B", "SELF"]) assert.equal(env[key], values[key]);
+  assert.equal(windowsEnvironment(values, {}).Path, values.Path);
+  assert.equal(windowsEnvironment({Path: "%PATH%".repeat(10000)}, {Path: "C:\\Base"}).Path, "C:\\Base");
+});
+
+test("Windows fills missing core paths in dependency order and rejects relative parents", () => {
+  const env = windowsEnvironment({USERPROFILE: "%bad%", APPDATA: "%USERPROFILE%\\Roaming",
+    LOCALAPPDATA: "%USERPROFILE%\\Local"}, {SystemDrive: "D:", SystemRoot: "relative", ComSpec: "invalid"});
+  assert.equal(env.ComSpec, "D:\\Windows\\System32\\cmd.exe");
+  assert.equal(env.LOCALAPPDATA, env.USERPROFILE + "\\Local");
+  assert.equal(env.APPDATA, env.USERPROFILE + "\\Roaming");
+  assert.equal(Object.keys(env).length, 10);
+  for (const [key, value] of Object.entries(env)) {
+    assert.match(value, key === "SystemDrive" ? /^D:$/ : /^D:\\/);
+    assert.ok(!value.includes("%"));
+  }
+});
+
+test("Windows registry expansion follows winning type and preserves custom literals", () => {
+  const literals = {TEMPLATE: "%USERNAME%", DISPLAY_PATTERN: "%TEMP%/report", PASSPHRASE: "%SystemDrive%",
+    CUSTOMPATH: "%TEMP%", FMT: "%s", RATE: "100%"};
+  const machine = [{name: "Path", value: "%SystemDrive%\\Base", kind: "REG_EXPAND_SZ"},
+    {name: "TEMPLATE", value: "%TEMP%", kind: "REG_EXPAND_SZ"}];
+  const user = [{name: "PATH", value: "%Path%;C:\\Tools", kind: "REG_EXPAND_SZ"},
+    {name: "Expanded", value: "%TEMP%/report", kind: "REG_EXPAND_SZ"},
+    ...Object.entries(literals).map(([name, value]) => ({name, value, kind: "REG_SZ"}))];
+  assert.deepEqual(mergeWindowsRegistry({machine, user}, {SystemDrive: "D:", TEMP: "D:\\Tmp", USERNAME: "user"}),
+    {...literals, Path: "D:\\Base;C:\\Tools", Expanded: "D:\\Tmp/report"});
+});
+
+test("real Windows PowerShell registry reads preserve raw ExpandString and merge both hives", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const shell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const {machine, user} = await readWindowsRegistry(shell, process.env, tmpdir());
+  assert.ok(machine.some(row => row.kind === "REG_EXPAND_SZ" && /%[^%]+%/.test(row.value)));
+  assert.ok(user.length > 0);
+  const path = rows => rows.find(row => /^path$/i.test(row.name))?.value;
+  assert.ok(path(machine));
+  const merged = mergeWindowsRegistry({machine, user}, process.env);
+  const base = windowsEnvironment({Path: path(machine)}, process.env).Path;
+  const extra = path(user);
+  const expected = extra ? windowsEnvironment({Path: extra}, {...process.env, PATH: base}).Path : "";
+  assert.equal(merged.Path, extra && /%PATH%/i.test(extra) ? expected : [base, expected].filter(Boolean).join(";"));
 });
