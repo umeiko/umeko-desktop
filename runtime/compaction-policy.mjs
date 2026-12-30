@@ -409,8 +409,15 @@ export function registerPolicy(session, {api, config, beforeCompact, summaryMode
     const window=model.contextWindow;
     if (reason!=="manual" && session.autoCompactionEnabled===false) throw Error("Automatic compaction disabled");
     const replacement = await beforeCompact?.(session, {preparation, reason, customInstructions, signal});
-    if (replacement) return replacement;
     const branch=branchEntries ?? manager.getBranch();
+    // The model summary and transient working-state excerpts can both omit steps.
+    const edited = new Set(branch.filter(e => e.type === "context_edit").map(e => e.targetId));
+    const latestPlan = branch.findLast(e => e.type === "message" && !edited.has(e.id) &&
+      e.message.role === "toolResult" && e.message.toolName === "update_plan" &&
+      !e.message.isError && Array.isArray(e.message.details?.plan));
+    const planSuffix = latestPlan ? "\n\nupdate_plan\n" + JSON.stringify(latestPlan.message.details) : "";
+    if (replacement) return {...replacement, summary:replacement.summary + planSuffix};
+
     const current=snapshot;
     const cwd=manager.getCwd();
     const valid=current && current.model===model.id && branch.some(e=>e.id===current.leaf);
@@ -502,7 +509,7 @@ export function registerPolicy(session, {api, config, beforeCompact, summaryMode
     let summary=value.details ? value.summary : value.summary+api.formatFileOperations(lists.readFiles,lists.modifiedFiles);
     const archiveHint="Earlier turns and archived tool outputs remain searchable. Use session_archive_grep to locate them and session_archive_expand to retrieve exact passages.";
     if (archiveIsAvailable() && !summary.includes(archiveHint)) summary += `\n\n${archiveHint}`;
-    return {...value,summary,firstKeptEntryId:prep.firstKeptEntryId,tokensBefore:prep.tokensBefore,
+    return {...value,summary:summary + planSuffix,firstKeptEntryId:prep.firstKeptEntryId,tokensBefore:prep.tokensBefore,
       details:{...lists,...value.details,desktopNotes:[...notes]}};
   }
 

@@ -479,7 +479,7 @@ globalThis[Symbol.for("umeko:search-command")] = (file, args, cwd, workspace, si
     policy: windowsSandbox, bundledBin, signal });
 const umekoControl = createUmekoControl({
   emit,
-  canManageHooks: () => eligibleForHooks(config, sideWorker) && currentRun?.hooks,
+  canManageHooks: () => !config?.terminalOwned && eligibleForHooks(config, sideWorker) && currentRun?.hooks,
   isQuickOcr: () => !!config?.auxiliaryVision?.ocrFallback,
   getSandbox: () => windowsSandbox,
   refreshShellEnvironment: ctx => shellSnapshots.refresh(ctx.sessionManager.getSessionId()),
@@ -823,6 +823,32 @@ const currentToolPolicy = () => ({ ...permissionPolicy,
   generation: generationTaskContext.getStore()?.config.generation ?? permissionPolicy.generation,
   powerShellEnabled: powerShellEnabled() });
 const permissionExtension = createToolPermissionExtension({ getPolicy: currentToolPolicy, suggestPrefixes: true });
+const planExtension = {
+  name: "umeko-plan", hidden: true, replaceable: false,
+  factory: pi => pi.registerTool({
+    name: "update_plan", label: "Update plan", exposure: "direct",
+    description: "Replace the task plan. At most one step may be in progress.",
+    annotations: {readOnlyHint: true, destructiveHint: false},
+    parameters: Type.Object({
+      plan: Type.Array(Type.Object({
+        step: Type.String(), status: Type.String({enum: ["pending", "in_progress", "completed"]}),
+      })),
+      explanation: Type.Optional(Type.String({maxLength: 500})),
+    }),
+    prepareArguments(args) {
+      if (!Array.isArray(args?.plan) || !args.plan.length) throw Error("Provide a non-empty plan array.");
+      return args;
+    },
+    async execute(_id, {plan, explanation}) {
+      if (plan.some(item => !item.step.trim())) throw Error("Plan steps must have non-empty text.");
+      if (plan.filter(item => item.status === "in_progress").length > 1)
+        throw Error("Only one step may be in_progress.");
+      const details = {plan, explanation};
+      return {content: [{type: "text", text: JSON.stringify(details)}], details};
+    },
+  }),
+};
+
 const userHooks = createUserHooks({
   getConfig: () => eligibleForHooks(config, sideWorker) ? config.userHooks : undefined,
   getRun: () => currentRun, getPolicy: () => ({...currentToolPolicy(), windowsSandbox}), emit,
@@ -2049,6 +2075,7 @@ async function init(input, testExtensions = []) {
           compactionExtension,
           desktopPromptExtension(process.platform === "win32" && !isRemoteWorkspace ? getPowerShellConfig : undefined),
           ...(archive ? [createArchiveExtension(archive, Type)] : []),
+          ...(!sideWorker && !isolatedPlugin ? [planExtension] : []),
           ...testExtensions,
           ...(sideWorker ? [{name: "side-chat", hidden: true, replaceable: false, factory: pi => pi.registerTool({
             name: SPEC_MAIN_CHAT, label: "Inspect main chat", parameters: Type.Object({}),
@@ -3348,7 +3375,8 @@ async function executeInContext(input, replay) {
   // Background jobs can finish after another input has reopened the session.
   generationTaskContext.getStore().turnSignal = run.abortController.signal;
   run.generationContextId = typeof input.generationContextId === "string" ? input.generationContextId : "";
-  run.hooks = (run.desktopPrompt && !input.trackTask) || input.type === "compact";
+  const terminalPrompt = input.type === "prompt" && (config ?? input).userHooks?.terminal === true;
+  run.hooks = ((run.desktopPrompt || terminalPrompt) && !input.trackTask) || input.type === "compact";
   currentRun = run;
   adoptedRun = input.type === "agent-run" || input.promotedFromQueue === true ||
     (input.type === "background-job-results" && !blockedSessions.has(runtime?.session) && !!runtime?.session.model);

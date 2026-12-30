@@ -55,7 +55,7 @@ function decision(result) {
 }
 
 export function eligibleForHooks(config, sideWorker) {
-  return Boolean(config?.userHooks && !sideWorker && !config.externalPi && !config.terminalOwned &&
+  return Boolean(config?.userHooks && !sideWorker && !config.externalPi && (!config.terminalOwned || config.userHooks.terminal === true) &&
     !config.pluginSessionPolicy && !config.imChannel && !config.globalCoordinator &&
     !config.sessionGroup && !config.remoteWorkspace && !config.agent?.safeMode && !process.env.UMEKO_HOOK_DEPTH);
 }
@@ -76,6 +76,7 @@ export function createUserHooks({getConfig, getPolicy, getRun, shellPath, emit, 
       async function fire(name, ctx, fields = {}, signal = ctx.signal) {
         const config = getConfig();
         const output = {feedback:''};
+        if (config?.terminal && (subagent || !['PostToolUse', 'Stop'].includes(name))) return output;
         if (!config?.sources.length || (!active() && name !== 'SessionEnd' && name !== 'PreCompact')) return output;
         const {workspace, executable, sources} = config;
         if (resolve(ctx.cwd) !== resolve(workspace)) return output;

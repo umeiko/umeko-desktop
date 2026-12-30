@@ -558,6 +558,12 @@ export function createToolCheck({getPolicy,classify=classifyCommand,pi}) {
          return {block:true,reason:'This tool is outside the desktop plugin session profile.'};
        const denied = privateDataBlock(policy,name,event.input,ctx.cwd);
        if (denied) return denied;
+       if (name === 'update_plan') {
+         const tool = pi.getAllTools().find(row => row.name === event.toolName);
+         if (tool?.sourceInfo?.path === '<inline:umeko-plan>' && tool.annotations?.readOnlyHint === true)
+           return undefined;
+         return {block:true,reason:'This plan tool is not registered by Umeko.'};
+       }
        // Archive tools are read-only, but only the bridge-owned extension may
        // use their names. This prevents a third-party tool from bypassing ask
        // mode merely by claiming readOnlyHint.

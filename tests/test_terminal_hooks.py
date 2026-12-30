@@ -1,0 +1,167 @@
+"""Exercise ACP stdio, local IPC, Pi and the native hook host together."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from PySide6.QtCore import QEventLoop, QTimer
+from app.controller import Controller
+from app.pi_runtime import CREATE_NO_WINDOW
+from app.storage import Store
+from app.terminal_client import parser
+from app.terminal_host import TerminalHost
+from tests.test_preview_channel import qt_application
+
+ROOT = Path(__file__).resolve().parents[1]
+FEEDBACK = "Verify tests before finishing"
+
+
+class TerminalHooks(unittest.TestCase):
+    def test_cli_opt_in(self):
+        for args in (["chat"], ["session", "resume", "id"], ["acp"]):
+            with patch.dict(os.environ, UMEKO_ENABLE_HOOKS="0"):
+                self.assertFalse(parser().parse_args(args).enable_hooks)
+                self.assertTrue(parser().parse_args([*args, "--enable-hooks"]).enable_hooks)
+            with patch.dict(os.environ, UMEKO_ENABLE_HOOKS="1"):
+                self.assertTrue(parser().parse_args(args).enable_hooks)
+
+    def test_acp_verification(self):
+        # Native CI can already have a QCoreApplication in the discovery process.
+        subprocess.run([sys.executable, "-m", "tests.test_terminal_hooks"], cwd=ROOT,
+                       env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software",
+                            "UMEKO_PET_TEST_MUTE": "1"}, check=True, timeout=120, creationflags=CREATE_NO_WINDOW)
+
+    def run_host(self):
+        calls = []
+
+        class Provider(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                calls.append(body)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                delta = {"role": "assistant"}
+                if len(calls) == 1:
+                    delta["tool_calls"] = [{"index": 0, "id": "plan1", "type": "function", "function": {
+                        "name": "update_plan", "arguments": json.dumps({"plan": [
+                            {"step": "Inspect", "status": "completed"}]})}}]
+                else:
+                    delta["content"] = "Verified" if FEEDBACK in json.dumps(body["messages"]) else "Finished"
+                reason = "tool_calls" if "tool_calls" in delta else "stop"
+                for data, finish in ((delta, None), ({}, reason)):
+                    chunk = {"id": "response", "object": "chat.completion.chunk", "model": body["model"],
+                             "choices": [{"index": 0, "delta": data, "finish_reason": finish}]}
+                    self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+                self.wfile.write(b"data: [DONE]\n\n")
+
+        app = qt_application()
+        with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
+            root = Path(folder)
+            workspace = root / "project"
+            scripts = workspace / ".umeko"
+            scripts.mkdir(parents=True)
+            profile = root / "profile"
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            with patch.dict(os.environ, UMEKO_DATA_DIR=str(profile), PI_CODING_AGENT_DIR=str(root / "agent")):
+                os.environ.pop("UMEKO_ENABLE_HOOKS", None)
+                seed = Store()
+                seed.data["desktop"].update(autoTitleEnabled=False, composerSuggestions=False)
+                seed.data["agent"].update(agentDir=str(root / "agent"), toolPermissionMode="auto")
+                seed.data["providers"] = [{"id": "local", "name": "Local", "api": "openai",
+                    "baseUrl": f"http://127.0.0.1:{server.server_port}/v1", "key": "test",
+                    "models": [{"alias": "local-model", "upstream": "local-model"}]}]
+                seed.data.update(selectedProvider="local", selectedModel="local-model")
+                seed.save()
+                # Always request continuation, so a second Stop would repeat indefinitely.
+                (scripts / "verify.sh").write_text(
+                    'echo "$UMEKO_HOOK_EVENT" >> events\n'
+                    'echo \'{"continue":true,"feedback":"' + FEEDBACK + '"}\'\n', encoding="utf-8", newline="\n")
+                for path, hooks in (
+                    (profile, [("PostToolUse", "echo user >> events")]),
+                    (scripts, [("PostToolUse", "cat > tool.json && echo workspace >> events"), ("Stop", "bash .umeko/verify.sh"),
+                               ("SessionStart", "echo unexpected >> events")]),
+                ):
+                    rows = [{"id": name, "event": name, "type": "command", "command": command,
+                             **({"scripts": ["verify.sh"]} if name == "Stop" else {})} for name, command in hooks]
+                    (path / "hooks.json").write_text(json.dumps({"version": 1, "hooks": rows}), encoding="utf-8")
+                controller = Controller(ROOT)
+                host = TerminalHost(controller)
+                try:
+                    engine = controller.user_hooks
+                    approved = engine.inspect(workspace)["hooks"]
+                    self.assertEqual(len(approved), 4)
+                    for row in approved:
+                        self.assertEqual(engine.manage("enable", row["source"], row["id"], row["digest"], workspace), "")
+                    for enabled in (False, True):
+                        calls.clear()
+                        replies = self.prompt(workspace, enabled)
+                        self.assertEqual(replies[-1].get("result"), {"stopReason": "end_turn"}, replies)
+                        self.assertEqual(len(calls), 3 if enabled else 2, replies)
+                        self.assertIn("Inspect", json.dumps(calls[1]["messages"]))
+                        events = workspace / "events"
+                        if enabled:
+                            self.assertCountEqual(events.read_text().splitlines(), ["user", "workspace", "Stop"])
+                            event = json.loads((workspace / "tool.json").read_text(encoding="utf-8"))
+                            self.assertEqual(event["toolName"], "update_plan")
+                            self.assertFalse(event["isError"])
+                            self.assertIn(FEEDBACK, json.dumps(calls[2]["messages"]))
+                            self.assertIn("Verified", json.dumps(replies[:-1]))
+                        else:
+                            self.assertFalse(events.exists())
+                finally:
+                    host.close()
+                    controller.close()
+                    server.shutdown()
+                    app.processEvents()
+
+    def prompt(self, workspace, enabled):
+        loop = QEventLoop()
+        replies = []
+        command = [sys.executable, "main.py", "--umeko-cli", "acp", "--connect-only"]
+        if enabled:
+            command.append("--enable-hooks")
+        with subprocess.Popen(command, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True, encoding="utf-8", creationflags=CREATE_NO_WINDOW) as child:
+            def exchange():
+                try:
+                    for index, method in enumerate(("initialize", "session/new", "session/prompt"), 1):
+                        params = {"cwd": str(workspace)} if index == 2 else {}
+                        if index == 3:
+                            params = {"sessionId": replies[-1]["result"]["sessionId"],
+                                      "prompt": [{"type": "text", "text": "Inspect the project"}]}
+                        child.stdin.write(json.dumps({"jsonrpc": "2.0", "id": index, "method": method,
+                                                      "params": params}) + "\n")
+                        child.stdin.flush()
+                        for line in child.stdout:
+                            replies.append(json.loads(line))
+                            if "error" in replies[-1]:
+                                return
+                            if replies[-1].get("id") == index:
+                                break
+                finally:
+                    child.stdin.close()
+                    loop.quit()
+
+            worker = threading.Thread(target=exchange)
+            timer = QTimer(singleShot=True)
+            timer.timeout.connect(loop.quit)
+            timer.start(45000)
+            worker.start()
+            loop.exec()
+            if not timer.isActive():
+                child.kill()
+                self.fail(f"ACP timeout: {replies}")
+            worker.join()
+            self.assertEqual(child.wait(timeout=10), 0)
+        return replies
+
+
+if __name__ == "__main__":
+    TerminalHooks().run_host()

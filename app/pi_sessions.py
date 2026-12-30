@@ -97,6 +97,7 @@ def can_receive_during_turn(record):
 class SessionState:
     search_leaf: str = ""
     terminal_owned: bool = False
+    terminal_hooks: bool = False
     acp_session: bool = False
     terminal_clients: int = 0
     global_agent: str = ""

@@ -48,6 +48,7 @@ class TerminalHost(QObject):
         self.peers = {}
         self.protocol_peers = set()
         self.tui_peers = set()
+        self.hook_peers = set()
         self.transcripts = {}
         self.dirty = set()
         self.loading = set()
@@ -87,6 +88,7 @@ class TerminalHost(QObject):
             socket.bytesWritten.connect(lambda _size, sock=socket: self._pump_transcript(sock))
 
     def _disconnect(self, socket):
+        self.hook_peers.discard(socket)
         self.protocol_peers.discard(socket)
         self.tui_peers.discard(socket)
         self.transcripts.pop(socket, None)
@@ -535,7 +537,12 @@ class TerminalHost(QObject):
         if operation == "ping":
             return True
         if operation == "attach":
-            return self._attach(socket, request.get("cwd", ""), request.get("session", ""), request.get("protocol"))
+            protocol = request.get("protocol")
+            state = self._attach(socket, request.get("cwd", ""), request.get("session", ""), protocol)
+            self.hook_peers.discard(socket)
+            if protocol in ("acp", "tui") and request.get("enableHooks") is True:
+                self.hook_peers.add(socket)
+            return state
         if operation == "sessions":
             return [{key: row.get(key, "") for key in ("id", "title", "workspace", "model")}
                     for row in c._sessions if not is_history_only(row)
@@ -598,13 +605,14 @@ class TerminalHost(QObject):
             if record is c._view:
                 c.reasoningChanged.emit()
         elif operation in ("send", "steer", "compact"):
-            self._input(record, operation, request.get("text", ""), bool(request.get("hold")), acp=socket in self.protocol_peers)
+            self._input(record, operation, request.get("text", ""), bool(request.get("hold")),
+                        acp=socket in self.protocol_peers, hooks=socket in self.hook_peers)
         else:
             raise ValueError("Unknown terminal operation")
         self._dirty(record)
         return True
 
-    def _input(self, record, operation, text, hold, *, acp=False):
+    def _input(self, record, operation, text, hold, *, acp=False, hooks=False):
         text = text.strip()
         if len(text) > 32_000:
             raise ValueError("Input is too large")
@@ -613,6 +621,12 @@ class TerminalHost(QObject):
         if record.approval:
             raise ValueError("Answer the pending request first")
         queue = self.pending.get(record.key, [])
+        # Consent belongs to the client, never to a saved session or a previous peer.
+        if record.terminal_hooks != hooks:
+            if record.busy or record.subagents_active or record.background_jobs_active or queue or record.queue:
+                raise ValueError("Wait for the session to finish before changing hook permissions")
+            record.terminal_hooks = hooks
+            record.stale = bool(record.process)
         compact_queued = any(item["mode"] == "compact" for item in queue)
         if operation == "compact" and (compact_queued or (record.busy and record.action == "compact")):
             raise ValueError("A /compact is already running or queued.")

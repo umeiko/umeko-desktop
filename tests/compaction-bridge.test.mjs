@@ -12,7 +12,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const release = join(root,"runtime/releases/coding-1.5.2");
 const profile = process.env.UMEKO_COMPACTION_TEST_ROOT || "C:/UmekoTests/pr3-direction-20261029";
 
-async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryError=false, limits=null}={}) {
+async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryError=false, plans=[], limits=null}={}) {
   mkdirSync(profile,{recursive:true});
   const temp = mkdtempSync(join(profile,"bridge-"));
   const agentDir = join(temp,"agent");
@@ -49,6 +49,16 @@ async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryE
       }
     }
     if(summary&&summaryError){res.writeHead(400,{"Content-Type":"application/json"});res.end(JSON.stringify({error:{message:"fixture compaction failure",type:"invalid_request_error"}}));return;}
+    if (!summary && plans.length) {
+      const args = plans.shift();
+      const delta = {role:"assistant",tool_calls:[{index:0,id:"call_"+calls.length,type:"function",
+        function:{name:"update_plan",arguments:JSON.stringify(args)}}]};
+      res.writeHead(200,{"Content-Type":"text/event-stream"});
+      for (const choice of [{delta,finish_reason:null},{delta:{},finish_reason:"tool_calls"}])
+        res.write("data: "+JSON.stringify({id:"plan",model:body.model,choices:[{index:0,...choice}]})+"\n\n");
+      res.end("data: [DONE]\n\n");
+      return;
+    }
     const content = summary ? "NATIVE_SUMMARY_FIXTURE" : "fixture answer";
     const input = summary ? 100 : body.model === "small" ? 50000 : 1800;
     const common = {id:"fixture",object:"chat.completion.chunk",created:1,model:body.model};
@@ -296,4 +306,26 @@ test("emergency recovery leaves original projection intact if verification fails
   limits.rejectProbe=false;
   await f.command({type:"prompt",text:"still here?"});
   assert.match(JSON.stringify(f.calls.at(-1).messages),/remember-original-history/);
+});
+
+test("native update_plan preserves the last successful plan across manual compaction", async t => {
+  const plan = [{step:"Inspect",status:"completed"},{step:"Implement",status:"in_progress"},
+    {step:"Verify",status:"pending"}];
+  const latest = {plan,explanation:"Ready for review"};
+  const f = await fixture(t,{plans:[{plan:[plan[0]]}, latest, {plan:[plan[1],plan[1]]},
+    {plan:[{step:" ",status:"pending"}]}, {plan:[]}, {plan:"bad"}, {plan:[{step:"Check",status:"unknown"}]}]});
+  await f.command({...f.init,permissionMode:"ask"});
+  await f.command({type:"prompt",text:"Plan the task. ".repeat(500)});
+  const results = f.calls.at(-1).messages.filter(m => m.role === "tool");
+  assert.equal(results.length,7);
+  assert.deepEqual(JSON.parse(results[1].content),latest);
+  assert.match(results[2].content,/Only one step/);
+  assert.match(results[3].content,/non-empty text/);
+  assert.match(results[4].content,/non-empty plan/);
+  assert.match(results[5].content,/array/i);
+  assert.match(results[6].content,/Validation failed.*update_plan/i);
+  await f.command({type:"prompt",text:"Keep the current plan. ".repeat(80)});
+  const output = await f.command({type:"compact"});
+  const [,result] = lifecycle(output,"manual","success");
+  assert.deepEqual(JSON.parse(result.summary.split("\nupdate_plan\n").at(-1).split("\n")[0]), latest);
 });

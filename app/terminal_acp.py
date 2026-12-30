@@ -15,7 +15,8 @@ MAX_REQUEST = 2 * 1024 * 1024
 
 
 class ACP:
-    def __init__(self, *, connect_only=False):
+    def __init__(self, *, connect_only=False, enable_hooks=False):
+        self.enable_hooks = enable_hooks
         self.connect_only = connect_only
         self.sessions = {}
         self.turns = {}
@@ -64,7 +65,8 @@ class ACP:
             raise ValueError("The session already has an active ACP prompt")
         client = TerminalClient(start=not self.connect_only)
         try:
-            state = client.call("attach", cwd=params["cwd"], session=identifier, protocol="acp")
+            state = client.call("attach", cwd=params["cwd"], session=identifier, protocol="acp",
+                                enableHooks=self.enable_hooks)
             if load and Path(state["cwd"]).resolve() != Path(params["cwd"]).resolve():
                 raise ValueError("cwd does not match the saved Umeko session")
             if load:
@@ -322,7 +324,7 @@ class ACP:
                 self._advance(session)
 
 
-def run_acp(*, connect_only=False):
+def run_acp(*, connect_only=False, enable_hooks=False):
     requests = Queue(maxsize=32)
 
     def read():
@@ -333,7 +335,7 @@ def run_acp(*, connect_only=False):
         requests.put(None)
 
     threading.Thread(target=read, daemon=True).start()
-    acp = ACP(connect_only=connect_only)
+    acp = ACP(connect_only=connect_only, enable_hooks=enable_hooks)
     try:
         while True:
             try:

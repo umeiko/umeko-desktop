@@ -47,6 +47,9 @@ test('no hooks in unattended, group, terminal, remote or side sessions', () => {
   assert.ok(eligibleForHooks({userHooks:{},cowork:{}}));
   for (const field of ['globalCoordinator','externalPi','terminalOwned','pluginSessionPolicy','sessionGroup','imChannel','remoteWorkspace'])
     assert.ok(!eligibleForHooks({userHooks:{}, [field]:true}));
+  const terminal = {terminalOwned:true, userHooks:{terminal:true}};
+  assert.ok(eligibleForHooks(terminal));
+  assert.ok(!eligibleForHooks({...terminal, remoteWorkspace:{}}));
   assert.ok(!eligibleForHooks({userHooks:{}}, true));
   assert.ok(!eligibleForHooks({userHooks:{},agent:{safeMode:true}}));
 });

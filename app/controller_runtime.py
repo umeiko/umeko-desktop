@@ -771,8 +771,11 @@ class PiControllerMixin:
 
     def _hook_context(self, record):
         workspace = record.workspace or str(self.store.default_workspace)
-        return {'workspace': workspace, 'executable': str(self.user_hooks.executable),
-                'sources': self.user_hooks.sources(workspace)}
+        sources = self.user_hooks.sources(workspace)
+        if record.terminal_owned:
+            sources = [row for row in sources if row['source'] in ('user', 'workspace')]
+        return {'workspace': workspace, 'executable': str(self.user_hooks.executable), 'sources': sources,
+                'terminal': record.terminal_owned}
 
     def _refresh_user_hooks(self):
         for record in self._pool.records.values():
@@ -1070,11 +1073,12 @@ class PiControllerMixin:
             # ACP must start from the selected desktop session to register browser_use.
             # The desktop still owns consent and every write confirmation.
             payload.update(acpBrowserVisible=bool(record.acp_session and record is self._view))
-            payload.update(terminalOwned=True, acpSession=record.acp_session, mcpEnv={}, initialSessionId=record.id if not record.id.startswith("pending-") else "")
+            payload.update(terminalOwned=True, acpSession=record.acp_session, mcpEnv={},
+                           initialSessionId=record.id if not record.id.startswith("pending-") else "")
         if getattr(self, '_session_group', None):
             payload.update(self._session_group.runtime_config(record))
         if (hasattr(self, 'user_hooks') and not (remote_workspace or plugin_policy or record.global_agent
-                or record.terminal_owned or record.task_attempt or record.prepared_task
+                or (record.terminal_owned and not record.terminal_hooks) or record.task_attempt or record.prepared_task
                 or payload.get('imChannel') or 'sessionGroup' in payload)):
             record.hooks_available = True
             payload['userHooks'] = self._hook_context(record)
@@ -1637,6 +1641,7 @@ class PiControllerMixin:
             if (not record.subagents_active and not record.background_jobs_active and
                     terminal_record is None and record.terminal_owned and not record.terminal_clients):
                 record.terminal_owned = False
+                record.terminal_hooks = False
                 record.acp_session = False
                 record.stale = bool(record.process)
             # Changing terminal protocols must rebuild the tool set before this turn.

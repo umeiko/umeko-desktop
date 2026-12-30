@@ -132,6 +132,9 @@ def parser():
     provider.add_parser("save").add_argument("file", metavar="CONFIG.json")
     acp = sub.add_parser("acp", help="Start the experimental ACP stdio adapter")
     acp.add_argument("--connect-only", action="store_true", help="Only connect to an already running Umeko Desktop")
+    for command in (chat, resume, acp):
+        command.add_argument("--enable-hooks", action="store_true", default=os.getenv("UMEKO_ENABLE_HOOKS") == "1",
+                             help="Run approved local PostToolUse and Stop hooks for trusted workspaces")
     return result
 
 
@@ -169,7 +172,7 @@ def _provider_command(client, args):
 
 
 def main(argv):
-    chat_options = {"--cwd", "--resume", "--model", "--effort"}
+    chat_options = {"--cwd", "--resume", "--model", "--effort", "--enable-hooks"}
     if not argv or argv[0].split("=", 1)[0] in chat_options:
         argv = ["chat", *argv]
     args = parser().parse_args(argv)
@@ -180,14 +183,15 @@ def main(argv):
                 stream.reconfigure(encoding="utf-8")
         if args.command == "acp":
             from .terminal_acp import run_acp
-            return run_acp(connect_only=args.connect_only)
+            return run_acp(connect_only=args.connect_only, enable_hooks=args.enable_hooks)
         interactive = args.command == "chat" or (args.command == "session" and args.action == "resume")
         if interactive and not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise ValueError("umeko chat needs an interactive terminal")
         client = TerminalClient(start=args.command != "models")
         try:
             if interactive:
-                state = client.call("attach", cwd=getattr(args, "cwd", os.getcwd()), session=getattr(args, "resume", None), protocol="tui")
+                state = client.call("attach", cwd=getattr(args, "cwd", os.getcwd()), session=getattr(args, "resume", None),
+                                    protocol="tui", enableHooks=getattr(args, "enable_hooks", False))
                 if getattr(args, "model", None):
                     client.call("model", model=args.model)
                 if getattr(args, "effort", None):

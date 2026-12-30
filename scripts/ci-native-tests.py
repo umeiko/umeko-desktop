@@ -26,6 +26,7 @@ COMMON = [
     'tests.test_data_location',
     'tests.test_pi_spool',
     'tests.test_terminal_widget',
+    'tests.test_terminal_hooks',
     'tests.test_skill_import',
     'tests.test_update',
     'tests.test_update_windows',
