@@ -63,9 +63,14 @@ class StartupTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'win32', 'Win32 event')
     def test_real_entry_wakes_pending_primary_without_qt(self):
         import _winapi
-        handle = self.real_claim(self.directory, True)
+        from app.data_location import resolve_data_location
+
+        # Windows CI can spell TEMP with a short name (RUNNER~1). Model the
+        # primary exactly like main.py, leaving the raw path for the children.
+        profile = resolve_data_location(self.directory).directory
+        handle = self.real_claim(profile, True)
         self.addCleanup(_winapi.CloseHandle, handle)
-        other = self.real_claim(self.directory / 'other', True)
+        other = self.real_claim(profile / 'other', True)
         self.assertIsNotNone(other)
         self.addCleanup(_winapi.CloseHandle, other)
         env = dict(os.environ, UMEKO_DATA_DIR=str(self.directory))
