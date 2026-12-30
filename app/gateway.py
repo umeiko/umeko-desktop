@@ -1359,7 +1359,9 @@ class LocalServer:
         self.httpd = GatewayHttpServer((host, port), Handler)
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
-        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        # The private listener closes synchronously on the UI thread.
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True,
+                                       kwargs={'poll_interval': 0.01} if private else {})
         self.thread.start()
 
     def close(self):

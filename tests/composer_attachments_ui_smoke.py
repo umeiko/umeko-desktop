@@ -338,9 +338,32 @@ def check_uploading(label, row_name, items, notify, can_send):
          f"{label}: a finished upload still says 上传中")
 
 
+def check_changed_chip():
+    from app.draft_attachments import capture_attachment_metadata, restore_attachments
+    path = profile / "修改记录.txt"
+    path.write_text("original", encoding="utf8")
+    ref = capture_attachment_metadata(dict(id="changed", kind="file", localFile=True,
+                                           path=str(path), name=path.name))
+    path.write_text("changed", encoding="utf8")
+    items, missing = restore_attachments([ref])
+    assert not missing and items[0]["unavailable"]
+    backend._view.attachments = items
+    backend.attachmentsChanged.emit()
+    wait(lambda: find("removeComposerAttachment"), "changed attachment missing")
+    chip = find("removeComposerAttachment").parentItem()
+    assert evaluate(chip, "border.width === 2 && border.color === Theme.danger")
+    assert path.name in evaluate(chip, "attachmentName.text")
+    assert "发生变化" in evaluate(chip, "Accessible.name")
+    assert "发生变化" in evaluate(chip, "warning")
+    assert not backend.send("keep")
+    backend.removeAttachment("changed")
+    assert not backend._view.attachments
+
+
 results = []
 try:
     QTest.qWait(300)
+    check_changed_chip()
     for width in (1320, 1060):
         window.setWidth(width)
         window.setHeight(860)
@@ -426,11 +449,12 @@ try:
         backend.desktopPlugins.closePage()
         QTest.qWait(300)
 
-    errors = [warning for warning in warnings if "ComposerAttachments" in warning]
-    assert not errors, errors
+    assert not warnings, warnings
     for surface, width, heights in results:
         print(surface, width, {count: (round(h), rows) for count, (h, rows) in heights.items()})
     print("COMPOSER_ATTACHMENTS_UI_OK")
 finally:
     backend.close()
+    import shiboken6
+    shiboken6.delete(engine)
     app.quit()

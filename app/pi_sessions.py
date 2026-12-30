@@ -155,6 +155,10 @@ class SessionState:
     deferred_approvals: list = field(default_factory=list)
     approval_notices: list = field(default_factory=list)
     draft: str = ""
+    draft_scope: object = None
+    draft_loaded: bool = False
+    draft_read_failed: bool = False
+    draft_deleted: bool = False
     greeting: str = ""
     phase: str = "idle"
     action: str = ""

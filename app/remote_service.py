@@ -10,6 +10,7 @@ import re
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import uuid
 from pathlib import Path
@@ -155,6 +156,18 @@ class RemoteServiceClient:
                 done.set()
 
     def call(self, method: str, params: dict | None = None, *, timeout: float = 120.0) -> dict:
+        if method == 'workspaceOp' and params and params.get('op') == 'upload' and 'verifiedData' in params:
+            # The transfer protocol requires a path. Keep the private snapshot
+            # alive through the synchronous RPC and never reopen the source.
+            transfer = dict(params)
+            with tempfile.TemporaryDirectory() as directory:
+                snapshot = Path(directory) / 'upload'
+                snapshot.write_bytes(transfer.pop('verifiedData'))
+                transfer['localPath'] = str(snapshot)
+                return self._call(method, transfer, timeout=timeout)
+        return self._call(method, params, timeout=timeout)
+
+    def _call(self, method, params, *, timeout):
         process = self._ensure_started()
         req_id = uuid.uuid4().hex
         done = threading.Event()

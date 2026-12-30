@@ -30,8 +30,15 @@ Rectangle {
         call("setModel", {id:selected, model:alias, reasoningEffort:effort})
     }
     property var drafts: ({})
+    property double editorRevision: 0
+    property double backendRevision: 0
+    property var deferredRestore: null
     property var pendingSends: ({})
     property var stagedAttachments: ({})
+    property bool restoringDraft: false
+    property string pendingAgent: ""
+    property string pendingAgentSection: "agents"
+    property bool pendingAgentRequested: false
     readonly property var currentAttachments: stagedAttachments[selected] || []
     property string clearHistoryId: ""
     property string clearHistoryError: ""
@@ -40,6 +47,86 @@ Rectangle {
         if (items.length) next[id] = items
         else delete next[id]
         stagedAttachments = next
+        if (id && id === selected && !restoringDraft) captureDraft(id)
+    }
+    property var savedFileIds: []
+    function mergeDraftFiles(id, live) {
+        if (id !== selected || !Number.isInteger(live.attachmentBaseRevision)
+                || live.attachmentBaseRevision > backendRevision || live.revision <= backendRevision)
+            return false
+        // Keep local additions/removals, and never apply a text snapshot for
+        // a prune, fingerprint or availability change.
+        const files = Array.from(live.attachments || [])
+        const byId = new Map(files.map(item => [item.id, item]))
+        const merged = currentAttachments.filter(item => !savedFileIds.includes(item.id) || byId.has(item.id))
+                                         .map(item => byId.get(item.id) || item)
+        backendRevision = live.revision
+        savedFileIds = files.map(item => item.id)
+        restoringDraft = true
+        setAttachments(id, merged)
+        restoringDraft = false
+        return true
+    }
+    function captureDraft(id, passive) {
+        if (!id || restoringDraft) return false
+        // Focus, cursor and navigation snapshots can arrive after backend consumption.
+        if (Object.values(pendingSends).some(sent => sent.agent === id
+                && sent.editorRevision === editorRevision && (passive ||
+                    (input.text === sent.value && currentAttachments.length === sent.files.length
+                     && currentAttachments.every((item, index) => item.id === sent.files[index]))))) return false
+        if (deferredRestore) return false
+        const live = sdk.globalAgentDraft(id) || ({})
+        // Only a full restore should supersede local editor state.
+        if ((live.revision || 0) > backendRevision && !mergeDraftFiles(id, live)) {
+            syncRestoredDraft(id, drafts[id] || "")
+            return false
+        }
+        if (!passive) ++editorRevision
+        const snapshot = {text: String(input.text || ""), attachments: (stagedAttachments[id] || [])}
+        Object.assign(snapshot, input.captureDraft())
+        const saved = sdk.saveGlobalAgentDraft(id, snapshot)
+        if (saved) {
+            const updated = sdk.globalAgentDraft(id)
+            savedFileIds = snapshot.attachments.map(item => item.id)
+            if (!mergeDraftFiles(id, updated)) backendRevision = updated.revision || 0
+        }
+        const next = Object.assign({}, drafts, {[id]: snapshot.text})
+        drafts = next
+        return saved
+    }
+    function syncRestoredDraft(id, before) {
+        if (!id || id !== selected) return
+        if (input.editor.inputMethodComposing || String(input.editor.preeditText || "").length) {
+            if (!deferredRestore) deferredRestore = {id: id, before: before}
+            return
+        }
+        const committed = deferredRestore ? String(input.text || "") : before
+        deferredRestore = null
+        restoreDraft(id)
+        if (committed !== before && input.text.startsWith(before)) {
+            const suffix = input.text.slice(before.length)
+            input.text = committed + (!before && committed && suffix ? "\n\n" : "") + suffix
+        }
+    }
+    function restoreDraft(id) {
+        if (!id) return
+        ++editorRevision
+        const saved = sdk.globalAgentDraft(id) || ({})
+        backendRevision = saved.revision || 0
+        const files = Array.from(saved.attachments || [])
+        savedFileIds = files.map(item => item.id)
+        restoringDraft = true
+        const text = typeof saved.text === "string" ? saved.text : ""
+        drafts = Object.assign({}, drafts, {[id]: text})
+        input.applyDraft(Object.assign({}, saved, {scopeKey: id}))
+        setAttachments(id, files)
+        // Only rebind an unchanged submission that the backend has yet to consume.
+        const sent = Object.values(pendingSends).find(entry => entry.agent === id)
+        if (sent && Number.isInteger(sent.revision) && sent.revision === saved.revision
+                && sent.value === text && currentAttachments.length === sent.files.length
+                && currentAttachments.every((item, index) => item.id === sent.files[index]))
+            sent.editorRevision = editorRevision
+        restoringDraft = false
     }
     function acceptChatFiles(urls) {
         if (!selected) return false
@@ -48,7 +135,7 @@ Rectangle {
         const paths = new Map(currentAttachments.map(item => [item.path, item]))
         for (const item of added) if (!paths.has(item.path) && paths.size < 20) paths.set(item.path, item)
         setAttachments(selected, Array.from(paths.values()))
-        input.focusInput(true)
+        input.focusInput(true, true)
         return true
     }
     property string section: "agents"
@@ -129,15 +216,43 @@ Rectangle {
         polling = !!call("snapshot", args)
     }
     property string returnSection: "agents"
-    function openAgent(id, fromSection) {
+    function openAgentNow(id, fromSection) {
+        captureDraft(selected, true)
+        sdk.flushGlobalAgentDrafts()
         if (!sdk.openConversation(id)) return
         chatModelPopup.close()
-        if (selected) drafts[selected] = input.text
         if (id) returnSection = fromSection || "agents"
         selected = id
-        input.text = drafts[id] || ""
+        restoreDraft(id)
         section = id ? "agents" : returnSection
         refresh()
+    }
+    function notifyGlobalComposition() {
+        sdk.setPaneComposing("global_agent", !!input.editor.inputMethodComposing
+                             || String(input.editor.preeditText || "").length > 0)
+    }
+    function openAgent(id, fromSection) {
+        if (input.editor.inputMethodComposing || String(input.editor.preeditText || "").length > 0) {
+            pendingAgent = id
+            pendingAgentSection = fromSection || "agents"
+            pendingAgentRequested = true
+            if (typeof input.prepareForNavigation === "function") input.prepareForNavigation()
+            notifyGlobalComposition()
+            return
+        }
+        openAgentNow(id, fromSection)
+    }
+    function finishPendingAgent() {
+        if (deferredRestore) syncRestoredDraft(deferredRestore.id, deferredRestore.before)
+        if (!pendingAgentRequested) return
+        if (input.editor.inputMethodComposing || String(input.editor.preeditText || "").length > 0) return
+        const id = pendingAgent
+        const fromSection = pendingAgentSection
+        pendingAgent = ""
+        pendingAgentSection = "agents"
+        pendingAgentRequested = false
+        if (typeof input.prepareForNavigation === "function") input.navigationPending = false
+        openAgentNow(id, fromSection)
     }
     function showPetAssistantSettings() {
         const id = sdk.petAssistantSettingsTarget
@@ -179,11 +294,35 @@ Rectangle {
     }
     function send(value, priority) {
         if (!selected || Object.values(pendingSends).some(send => send.agent === selected)) return
+        const revision = captureDraft(selected) ? sdk.globalAgentDraft(selected).revision : undefined
         const files = currentAttachments
-        const request = call("send", {id:selected, text:value, priority:priority, attachments:files.map(item => item.url)})
-        if (request) pendingSends = Object.assign({}, pendingSends, {[request]: {agent:selected, value:value, files:files.map(item => item.id)}})
+        const request = call("send", {id:selected, text:value, draftRevision:revision, priority:priority, attachments:files.map(item => item.url)})
+        if (request) pendingSends = Object.assign({}, pendingSends, {[request]: {
+            agent:selected, value:value, revision:revision, editorRevision:editorRevision, files:files.map(item => item.id)
+        }})
+    }
+    function persistDraft() {
+        if (!sdk || typeof sdk.saveGlobalAgentDraft !== "function") return
+        captureDraft(selected, true)
+        sdk.flushGlobalAgentDrafts()
     }
     Component.onCompleted: refresh()
+    Component.onDestruction: persistDraft()
+    Connections {
+        target: input.editor
+        function onInputMethodComposingChanged() { root.notifyGlobalComposition(); if (!input.editor.inputMethodComposing) Qt.callLater(root.finishPendingAgent) }
+        function onPreeditTextChanged() { root.notifyGlobalComposition(); if (!String(input.editor.preeditText || "").length) Qt.callLater(root.finishPendingAgent) }
+    }
+    Connections {
+        target: root.sdk
+        ignoreUnknownSignals: true
+        function onEvent(topic, data) {
+            if (topic === "globalAgentDraftFilesChanged" && data.id === root.selected)
+                root.mergeDraftFiles(data.id, root.sdk.globalAgentDraft(data.id))
+            if (topic === "globalAgentDraftRestored") root.syncRestoredDraft(data.id, root.drafts[data.id] || "")
+        }
+        function onActiveChanged() { if (!root.sdk.active) root.persistDraft() }
+    }
     Timer {interval:650;repeat:true;running:root.sdk.active;onTriggered:root.refresh()}
     Connections {
         target:root.sdk
@@ -242,9 +381,17 @@ Rectangle {
                 if(method==="create"){root.openAgent(value.result.id);root.section="agents";createDialog.close()}
                 if(method==="update" || method==="setModel")createDialog.close()
                 if (sent) {
-                    if (root.selected === sent.agent && input.text === sent.value) input.text = ""
-                    if (root.drafts[sent.agent] === sent.value) delete root.drafts[sent.agent]
-                    root.setAttachments(sent.agent, (root.stagedAttachments[sent.agent] || []).filter(item => !sent.files.includes(item.id)))
+                    if (Number.isInteger(sent.revision) && root.selected === sent.agent && root.editorRevision === sent.editorRevision) {
+                        input.text = ""
+                        if (root.drafts[sent.agent] === sent.value) {
+                            const nextDrafts = Object.assign({}, root.drafts)
+                            delete nextDrafts[sent.agent]
+                            root.drafts = nextDrafts
+                        }
+                        root.setAttachments(sent.agent, (root.stagedAttachments[sent.agent] || [])
+                            .filter(item => !sent.files.includes(item.id)))
+                        root.captureDraft(sent.agent)
+                    }
                 }
                 if (method === "clearHistory") clearHistoryDialog.close()
                 if(method==="delete"){root.openAgent("");deleteDialog.close()}
@@ -403,6 +550,11 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredHeight: implicitHeight
                         inputObjectName: "globalAgentInput"
+                        imeToken: "global_agent"
+                        onDraftSnapshotEdited: snapshot => {
+                            if (!root.restoringDraft && snapshot.scopeKey === root.selected)
+                                root.captureDraft(root.selected)
+                        }
                         attachObjectName: "attachGlobalAgentFilesButton"
                         sendObjectName: "sendGlobalAgentButton"
                         usageObjectName: "globalAgentContextUsage"

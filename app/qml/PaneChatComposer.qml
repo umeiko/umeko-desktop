@@ -6,6 +6,8 @@ Rectangle {
     id: root
     property alias text: input.text
     readonly property alias inputFocused: input.activeFocus
+    readonly property alias inputMethodComposing: input.inputMethodComposing
+    readonly property alias preeditText: input.preeditText
     property string inputObjectName
     property string attachObjectName
     property string sendObjectName
@@ -24,6 +26,22 @@ Rectangle {
     property var selectedModel: null
     property bool modelChooserVisible: false
     property var attachments: []
+    property string imeToken: ""
+    property alias editor: input
+    // Programmatic restoration must be silent so an old pane cannot publish
+    // its snapshot into the newly selected scope.
+    property bool restoringDraft: false
+    property bool navigationPending: false
+    property bool canClaimFocus: true
+    property bool focusWhenVisible: false
+    onVisibleChanged: {
+        if (visible && focusWhenVisible) {
+            focusWhenVisible = false
+            focusInput(false, true)
+        }
+    }
+    property string boundScopeKey: ""
+    signal draftSnapshotEdited(var snapshot)
     signal sendRequested(string value, bool priority)
     signal stopRequested()
     signal filesRequested(var urls)
@@ -46,12 +64,50 @@ Rectangle {
     color: Theme.bg
     border.color: input.activeFocus ? Qt.alpha(Theme.accent, 0.5) : Theme.line
 
-    function focusInput(atEnd) {
-        input.forceActiveFocus()
-        if (atEnd) input.cursorPosition = input.text.length
+    // Session promotion changes only the identity of this editor. Keep the
+    // live text, selection and IME composition untouched while updating both
+    // the wrapper and the DraftEditor used by VoiceInputButton.
+    function rebindScopeKey(newKey) {
+        const next = newKey === undefined || newKey === null ? "" : String(newKey)
+        root.boundScopeKey = next
+        input.rebindScopeKey(next)
+    }
+
+    function focusInput(atEnd, userIntent) {
+        if (userIntent !== true || !root.canClaimFocus) return
+        if (!visible) { focusWhenVisible = true; return }
+        input.canClaimFocus = true
+        if (input.claimFocus(Qt.OtherFocusReason) && atEnd) input.cursorPosition = input.text.length
+    }
+    function restoreDraftSnapshot(snapshot) {
+        if (!snapshot || input.inputMethodComposing || input.preeditText.length) return
+        root.restoringDraft = true
+        root.boundScopeKey = snapshot.scopeKey || ""
+        const text = snapshot.text ?? snapshot.draft ?? ""
+        const cursor = snapshot.cursorPosition >= 0 ? snapshot.cursorPosition : text.length
+        const start = snapshot.selectionStart >= 0 ? snapshot.selectionStart : cursor
+        const end = snapshot.selectionEnd >= 0 ? snapshot.selectionEnd : cursor
+        input.applySnapshot({text: text, loadFailed: snapshot.loadFailed === true, scopeKey: root.boundScopeKey,
+            generation: snapshot.generation || 0, cursor: cursor,
+            anchor: start === cursor ? end : start, scrollY: snapshot.composerScrollY || 0})
+        root.restoringDraft = false
+    }
+    function captureDraft() {
+        const value = input.snapshot()
+        return { text: input.text, cursorPosition: input.cursorPosition,
+            selectionStart: input.selectionStart, selectionEnd: input.selectionEnd,
+            composerScrollY: value.scrollY, scopeKey: root.boundScopeKey }
+    }
+    function applyDraft(snapshot) {
+        restoreDraftSnapshot(snapshot || ({}))
+    }
+    function prepareForNavigation() {
+        root.navigationPending = true
+        input.cancelComposition()
+        if (!root.restoringDraft) root.draftSnapshotEdited(root.captureDraft())
     }
     function submit(priority) {
-        if ((canSubmit || (priority && canPrioritizeQueued)) && !input.inputMethodComposing
+        if ((canSubmit || (priority && canPrioritizeQueued)) && !input.inputMethodComposing && !input.preeditText.length
                 && !voiceButton.deferSend(priority))
             sendRequested(input.text, !!priority)
     }
@@ -76,6 +132,7 @@ Rectangle {
         onRemoveRequested: id => root.removeAttachmentRequested(id)
     }
     ScrollView {
+        id: editorScroll
         x: 14; y: 11 + root.attachmentHeight; width: parent.width - 28
         height: Theme.control(118) - 58
         contentWidth: availableWidth
@@ -83,6 +140,7 @@ Rectangle {
         ChatInput {
             id: input
             objectName: root.inputObjectName
+            scrollView: editorScroll
             pasteFiles: () => {
                 const paste = backend.pastePaneAttachments()
                 if (paste.urls.length) root.filesRequested(paste.urls)
@@ -101,7 +159,28 @@ Rectangle {
             background: null
             padding: 0
             onSubmitted: root.submit(false)
+            onTextChanged: if (!root.restoringDraft) root.draftSnapshotEdited(root.captureDraft())
+            onCursorPositionChanged: if (!root.restoringDraft) root.draftSnapshotEdited(root.captureDraft())
+            onSelectionStartChanged: if (!root.restoringDraft) root.draftSnapshotEdited(root.captureDraft())
+            onSelectionEndChanged: if (!root.restoringDraft) root.draftSnapshotEdited(root.captureDraft())
         }
+    }
+    Connections {
+        target: editorScroll.contentItem
+        function onContentYChanged() {
+            if (!root.restoringDraft && !input.applyingScroll && input.visible)
+                root.draftSnapshotEdited(root.captureDraft())
+        }
+    }
+    Connections {
+        target: input
+        function notifyPaneComposition() {
+            if (root.imeToken && typeof backend !== "undefined" && backend
+                    && typeof backend.setPaneComposing === "function")
+                backend.setPaneComposing(root.imeToken, !!input.inputMethodComposing || !!input.preeditText.length)
+        }
+        function onInputMethodComposingChanged() { notifyPaneComposition() }
+        function onPreeditTextChanged() { notifyPaneComposition() }
     }
     Row {
         id: sendControls

@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import json
 from typing import Literal
+from collections.abc import Mapping
 
 
 @dataclass(frozen=True, slots=True)
@@ -13,6 +14,19 @@ class ScopeKey:
 
     def encode(self):
         return json.dumps([self.kind, self.owner, self.child, self.runtime], separators=(',', ':'))
+
+    def workspace_parent(self):
+        if self.kind == 'workspace_draft':
+            return self
+        if self.kind in ('side', 'subagent') and self.owner.startswith('['):
+            try:
+                parent = ScopeKey(*json.loads(self.owner))
+            except (TypeError, ValueError):
+                return None
+            if (parent.kind == 'workspace_draft' and parent.runtime == self.runtime
+                    and isinstance(parent.owner, str) and isinstance(parent.child, str)):
+                return parent
+        return None
 
     @classmethod
     def session(cls, record, kind='session', child=''):
@@ -30,6 +44,60 @@ class ScopeKey:
     def workspace(cls, identity, draft_id, runtime='builtin', environment='', remote_path=''):
         owner = json.dumps([identity, environment, remote_path], separators=(',', ':'))
         return cls('workspace_draft', owner, draft_id, runtime)
+
+
+@dataclass(frozen=True, slots=True)
+class DraftAttachment:
+    """Small, JSON-safe attachment reference kept with an editor draft."""
+
+    id: str = ''
+    kind: str = ''
+    source: str = 'local'
+    path: str = ''
+    name: str = ''
+    size: int = 0
+    mtime_ns: str = ''
+    mime: str = ''
+    environment: str = ''
+    remote_path: str = ''
+
+
+@dataclass(frozen=True, slots=True)
+class DraftSnapshot:
+    """Persistable composer state.  Qt objects and image bytes are excluded."""
+
+    text: str = ''
+    attachments: tuple = ()
+    cursor_position: int = 0
+    selection_start: int = 0
+    selection_end: int = 0
+    composer_scroll_y: float = 0.0
+    updated_at: int = 0
+    revision: int = 0
+
+    def as_dict(self):
+        return {
+            'version': 1,
+            'text': self.text,
+            'attachments': [dict(item) if isinstance(item, Mapping) else item for item in self.attachments],
+            'cursorPosition': self.cursor_position,
+            'selectionStart': self.selection_start,
+            'selectionEnd': self.selection_end,
+            'composerScrollY': self.composer_scroll_y,
+            'updatedAt': self.updated_at,
+            'revision': self.revision,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class DraftSubmission:
+    scope: ScopeKey
+    revision: int
+    request_id: str = ''
+    attachment_ids: tuple[str, ...] = ()
+    text: str = ''
+    attachments: tuple = ()
+    prompt: str = ''
 
 
 @dataclass(frozen=True, slots=True)

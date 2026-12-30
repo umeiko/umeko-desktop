@@ -134,6 +134,7 @@ FocusScope {
         if (count) select(tabs[(currentIndex + delta + count) % count])
     }
     onOpenedChanged: {
+        channel.setOpened(opened)
         if (opened) return
         blankTabFocus.stop()
         address.focus = false

@@ -340,6 +340,7 @@ ApplicationWindow {
             else window.page = "chat"
             return
         }
+        backend.cancelDraftComposition()
         sidebarToken++
         pendingSidebarKind = row.kind; pendingSidebarTitle = row.title; pendingSidebarId = row.id
         pendingSidebarProject = row.kind === "project" ? row : null
@@ -2835,6 +2836,14 @@ ApplicationWindow {
                 id: composer; objectName: "composer"
                 visible: !backend.historyOnly
                 enabled: visible && !chatCover.visible
+                focusAllowed: window.active && window.page === "chat" && !window.searchVisible
+                    // The popup stays visible during exit, but typing resumes on dismissal.
+                    && !sidebarMenus.modalOpen && !workspacePicker.visible && !modelPopup.desiredOpen
+                    && !attachmentDialog.visible && !window.mediaOverlayActive
+                    && !window.localCapabilitiesVisible && !window.wallpaperDialogVisible
+                    && !webPane.sideInputFocused && !webPane.subagentInputFocused && !webPane.pluginInputFocused
+                    && backend.pendingApproval.id === undefined && backend.sideChat.pendingApproval.id === undefined
+                    && backend.desktopPlugins.hostServices.pendingApproval.id === undefined
                 onConfigureProvider: window.settings(0)
                 onSetupVoiceInput: window.openLocalCapabilities("speech-input")
                 x: chatWidth.composerLeft; anchors.bottom: parent.bottom
@@ -2862,7 +2871,7 @@ ApplicationWindow {
                 id: chatCover; anchors.fill: parent; z: 50; view: conversation
                 // The first live message has no outgoing transcript to shield.
                 contentHeld: !conversationHost.initialDraft && conversationHost.revealPending
-                onRevealed: if (window.page === "chat") composer.focusInput()
+                // Revealing a pane must not steal focus from another editor or popup.
             }
             DesktopPluginMenu {
                 id: desktopPluginMenu

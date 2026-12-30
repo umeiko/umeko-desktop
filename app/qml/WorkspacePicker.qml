@@ -158,17 +158,17 @@ Popup {
     }
 
     function finishSelection() {
-        if (root.newConversation) backend.newSession()
         root.close()
         root.workspaceSelected()
     }
 
     function chooseLocalUrl(url) {
-        if (backend.setWorkspace(url)) {
-            if (root.newConversation && root.useExternalPi && backend.externalPiReady)
-                backend.newExternalPiSession()
+        if (backend.openWorkspaceConversation(url.toString(), selectedRuntime(), root.newConversation))
             finishSelection()
-        }
+    }
+
+    function selectedRuntime() {
+        return root.newConversation && root.useExternalPi && backend.externalPiReady ? "external_pi" : "builtin"
     }
 
     function localProjectText(code) {
@@ -191,11 +191,8 @@ Popup {
         const value = localPathInput.text.trim()
         if (!value) return
         if (create && value !== pendingLocalProjectPath) return
-        const result = backend.selectLocalProjectDirectory(value, create, root.newConversation)
+        const result = backend.selectLocalProjectDirectory(value, create, root.newConversation, selectedRuntime())
         if (result === "selected") {
-            if (root.newConversation && root.useExternalPi && backend.externalPiReady) {
-                backend.newExternalPiSessionIn(value)
-            }
             root.finishSelection()
             return
         }
@@ -640,7 +637,7 @@ Popup {
         const chosen = effectiveSelectedPath
         if (!chosen) return
         ensureReadyThen(function(envName) {
-            if (root.allowRemote && backend.setRemoteWorkspace(envName, chosen)) root.finishSelection()
+            if (root.allowRemote && backend.setRemoteWorkspace(envName, chosen, root.newConversation)) root.finishSelection()
         })
     }
 
@@ -998,6 +995,24 @@ Popup {
                 Layout.fillWidth: true
                 visible: root.activeTab === "local"
                 spacing: 12
+
+                Picker {
+                    id: welcomeDrafts
+                    objectName: "workspaceWelcomeDrafts"
+                    Layout.fillWidth: true
+                    plainText: true
+                    readonly property var drafts: root.visible && backend && typeof backend.workspaceDrafts === "function"
+                                                  ? backend.workspaceDrafts("") : []
+                    visible: drafts.length > 0
+                    model: [I18n.t("未发送草稿")].concat(drafts.map(row =>
+                        (row.runtime === "external_pi" ? "Pi · " : "") + row.title))
+                    currentIndex: 0
+                    onActivated: index => {
+                        const row = drafts[index - 1]
+                        currentIndex = 0
+                        if (row && backend.openDraft("", row.id, row.runtime)) root.finishSelection()
+                    }
+                }
 
                 Picker {
                     id: recentLocalFolders

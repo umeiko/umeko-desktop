@@ -465,10 +465,14 @@ anchors.bottom: parent.bottom; anchors.bottomMargin: 20 } }''' % qml_dir).encode
         return result
     finally:
         state["capturing"] = False
+        # Let the focus observer detach from the live QML tree before teardown.
+        window.contentItem().forceActiveFocus()
+        app.processEvents()
+        prompt = None
         backend.close()
         for extra in reversed(extra_windows):
             extra.close(); delete(extra)
-        delete(window); delete(engine)
+        delete(engine)
         app.processEvents()
         patches.close()
         sandbox.cleanup()

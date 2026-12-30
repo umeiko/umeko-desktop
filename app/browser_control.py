@@ -139,6 +139,10 @@ class BrowserSessions(QObject):
             self._channels[key] = BrowserControl(self, record)
         return self._channels[key]
 
+    def has_open_browser(self, record):
+        channel = self._channels.get(record.key)
+        return channel is not None and channel.opened
+
     def handle(self, record, event):
         if self._backend._pool.records.get(record.key) is not record:
             return
@@ -195,6 +199,7 @@ class BrowserControl(QObject):
         super().__init__(sessions)
         self._backend = sessions._backend
         self.record = record
+        self.opened = False
         self._capture = None
         self._saved.connect(self._capture_done)
         self._owner = None
@@ -207,6 +212,10 @@ class BrowserControl(QObject):
     @Property(str, constant=True)
     def sessionKey(self):
         return self.record.key
+
+    @Slot(bool)
+    def setOpened(self, opened):
+        self.opened = opened
 
     @Property(bool, notify=activeChanged)
     def active(self):

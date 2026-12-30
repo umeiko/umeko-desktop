@@ -18,6 +18,12 @@ from .pi_runtime import node_executable
 from .webview import configuration as webview_configuration
 from .transcripts import tool_view, compaction_view, compaction_status, subagent_status, patch_files
 from .message_attachments import attachment_prompt, split_attachments
+from .chat_state import DraftSubmission, ScopeKey
+from .draft_attachments import (prepare_attachments_for_send, remote_dispatch_ready,
+                                restored_reference_unavailable, unavailable_attachment_message)
+from .draft_coordinator import fits_draft, recovery_chunks
+from .chat_state_store import RECOVERY_PREFIX
+from .remote_attachments import service as remote_attachment_service, uploading as remote_attachments_uploading
 from .database import SELECTORS as DATABASE_SELECTORS, TABLE_SUFFIXES, check_tables
 from .database_knowledge import DOCUMENT_SUFFIXES
 from .model_reasoning import reconcile_effort
@@ -522,21 +528,36 @@ class PiControllerMixin:
         return {}
 
     def _record_info(self, record, info):
-        if record.global_agent:
-            record.id=info["id"]; record.file=info.get("file") or record.file
+        new_id = info.get("id")
+        if (not isinstance(new_id, str) or not new_id or new_id.strip() != new_id
+                or not new_id.isprintable()):
             return
-        new_id = info.get("id") or ""
         pool = getattr(self, "_pool", None)
         live_records = tuple(pool.records.values()) if pool is not None else ()
         fork_source_id = getattr(record, "fork_source_id", "")
-        if record.action == "fork":
-            other_live = next(
-                (r for r in live_records if r is not record and r.id and r.id == new_id),
-                None,
-            )
-            if not new_id or (fork_source_id and new_id == fork_source_id) or other_live is not None:
-                return
         old_id = record.id
+        if record.action == "fork" and new_id == fork_source_id:
+            return
+        if new_id != old_id:
+            if any(r is not record and r.id == new_id for r in live_records):
+                return
+            # The native index can announce this very file before its state event.
+            native = os.path.normcase(info.get("file") or "")
+            if any(row.get("id") == new_id and
+                   (not native or os.path.normcase(row.get("file") or "") != native)
+                   for row in getattr(self, "_sessions", ())):
+                return
+            cache = getattr(self, "_draft_cache", None)
+            if cache is not None and cache.has_session(new_id):
+                return
+        if record.global_agent:
+            record.id = new_id
+            record.file = info.get("file") or record.file
+            return
+        # Keep the draft scope captured by the controller before the runtime
+        # announces its real UUID.  The store migration below is atomic and
+        # therefore also covers text entered while the pending runtime starts.
+        old_draft_scope = getattr(record, 'draft_scope', None)
         # An in-process switch away from a saved file must leave its row and
         # metadata in place. Only a draft (or the same file) is promoted.
         switched = bool(old_id and old_id != new_id and record.file
@@ -556,6 +577,15 @@ class PiControllerMixin:
         if old_id and old_id != new_id and not old_owned_by_other:
             old_metadata = self.store.data["sessionMeta"].pop(old_id, {})
         record.id = new_id
+        migrate_draft = getattr(self, '_migrate_draft', None)
+        if (not old_owned_by_other and old_id != new_id and new_id
+                and (not old_id or old_id.startswith('pending-')) and callable(migrate_draft)):
+            try:
+                migrate_draft(record, old_draft_scope)
+            except (OSError, RuntimeError, TypeError, ValueError):
+                # The in-memory draft remains authoritative if the profile is
+                # temporarily read-only.  The next draft flush retries it.
+                log.warning("Could not migrate composer draft")
         metadata = self.store.data["sessionMeta"].setdefault(record.id, {})
         if old_metadata:
             metadata.update(old_metadata)
@@ -718,6 +748,7 @@ class PiControllerMixin:
 
     def _pi_start_failed(self, record, error, plugin_policy):
         record.phase, record.failed = "idle", True
+        self._restore_unaccepted_submission(record)
         if record.action == "fork":
             record.fork_source_id = ""
         if self._tracks_task_recovery(record, record.action, plugin_policy):
@@ -1188,6 +1219,7 @@ class PiControllerMixin:
         snapshot = [dict(item) for item in record.attachments]
         batch = [dict(item) for item in documents]
         draft = record.draft
+        generation = getattr(self, '_composer_generation', 0)
         record._database_upload_lock = True
         self.attachmentsChanged.emit()
 
@@ -1200,7 +1232,8 @@ class PiControllerMixin:
                 return
             # A successful upload alone is not consent to send a different
             # draft or leave library entries behind after a cancelled turn.
-            if (record is self._view and record.draft == draft and record.attachments == snapshot
+            if (record is self._view and getattr(self, '_composer_generation', 0) == generation
+                    and record.draft == draft and record.attachments == snapshot
                     and record.workspace == original_workspace and database._key(record) == key
                     and not record.busy and not record.stop_token and database.enabled_for(record)):
                 fields, _ = self._database_send_fields(record, text, snapshot)
@@ -1247,22 +1280,55 @@ class PiControllerMixin:
                 legacy_items.append({'text': entry['displayText'], **entry['database_fields']})
                 continue
             raw_text = entry.get('text', '')
+            paths = {item.get('path') for item in record.attachments}
+            additions = []
+            for item in saved_attachments:
+                path = item.get('path')
+                if path and path in paths:
+                    continue
+                paths.add(path)
+                restored = dict(item)
+                restored.setdefault('id', uuid.uuid4().hex)
+                additions.append(restored)
+            combined = "\n\n".join([*drafts, raw_text]) if raw_text else "\n\n".join(drafts)
+            merged = fits_draft(combined, record.attachments + additions)
+            cache = getattr(self, '_draft_cache', None)
+            if merged and cache is not None and record.draft_loaded and not record.draft_deleted and not record.cowork:
+                scope = self._draft_scope(record)
+                cache.flush()
+                revision = cache.update(scope, text=combined, attachments=record.attachments + additions,
+                                        immediate=True)
+                cache.flush(wait=True)
+                merged = bool(revision) and not cache.pending(scope)
+            if not merged:
+                cache = self._draft_cache
+                recovered = True
+                group = RECOVERY_PREFIX + uuid.uuid4().hex
+                for index, part in enumerate(recovery_chunks(raw_text)):
+                    scope = ScopeKey.for_workspace(self, record.workspace, f'{group}-{index}',
+                                                   'external_pi' if record.external_pi else 'builtin')
+                    files = saved_attachments if index == 0 else []
+                    revision = cache.update(scope, text=part, attachments=files, recovery_save=True)
+                    cache.flush(wait=True)
+                    saved = cache.get(scope)
+                    if (not revision or cache.pending(scope) or saved.get('text') != part
+                            or len(saved.get('attachments', ())) != len(files)):
+                        recovered = False
+                if recovered:
+                    self.toast.emit('草稿超限，未发送的消息和附件已另存到工作区草稿')
+                else:
+                    self.toast.emit('未能保存工作区草稿，请在退出前复制未发送的内容')
+                continue
             if raw_text:
                 drafts.append(raw_text)
-            for item in saved_attachments:
-                if len(record.attachments) >= 20:
-                    break
-                path = item.get('path')
-                if not path or not any(existing.get('path') == path for existing in record.attachments):
-                    restored = dict(item)
-                    restored.setdefault('id', uuid.uuid4().hex)
-                    record.attachments.append(restored)
+            record.attachments.extend(additions)
         record.draft = "\n\n".join(drafts)
         if legacy_items:
             self._restore_queued(record, legacy_items)
         elif record is self._view:
             self.attachmentsChanged.emit()
             self.editorText.emit(record.draft)
+        self._restore_composer_after_failed_send(record)
 
     def _flush_pending_prompts(self, record, *, allow_steering=True):
         pending = getattr(record, 'pending_prompts', None)
@@ -1337,6 +1403,64 @@ class PiControllerMixin:
                 self.chatChanged.emit()
         QTimer.singleShot(0, self, dispatch)
 
+    def _consume_composer_snapshot(self, record, submitted_text, submitted_attachments):
+        """Consume only the composer revision that this send submitted."""
+        if record is None:
+            return False
+        current_text = str(getattr(record, 'draft', '') or '')
+        current_items = list(getattr(record, 'attachments', ()) or ())
+
+        def identity(items):
+            return [(str(item.get('id', '')),
+                     str(item.get('path', item.get('url', ''))))
+                    for item in items if isinstance(item, dict)]
+
+        if identity(current_items) != identity(submitted_attachments):
+            return False
+        # Some internal callers provide the prompt text separately from the
+        # editor text.  Their attachment turn is still consumed, while an
+        # unrelated editor draft remains available to the user.
+        if current_text.strip() == str(submitted_text or '').strip():
+            record.draft = ''
+        record._queued_edit = None
+        record.attachments = []
+        from .remote_attachments import cancel_removed
+        cancel_removed(self)
+        if record is getattr(self, '_view', None):
+            self.attachmentsChanged.emit()
+            self.editorText.emit(record.draft)
+        save_draft = getattr(self, '_save_draft', None)
+        if callable(save_draft):
+            try:
+                save_draft(record)
+                cache = getattr(self, '_draft_cache', None)
+                if cache is not None:
+                    cache.flush()
+            except (OSError, RuntimeError, TypeError, ValueError):
+                log.warning("Could not persist consumed composer draft")
+        return True
+
+    def _restore_unaccepted_submission(self, record):
+        pending = getattr(record, '_composer_submission', None)
+        if not pending:
+            return False
+        record._composer_submission = None
+        if record.draft_deleted or pending.scope != self._draft_scope(record):
+            return False
+        self._restore_pending_prompts(record, [{'text': pending.text, 'attachments': pending.attachments}])
+        return True
+
+    def _restore_composer_after_failed_send(self, record):
+        save_draft = getattr(self, '_save_draft', None)
+        if callable(save_draft):
+            try:
+                save_draft(record)
+                cache = getattr(self, '_draft_cache', None)
+                if cache is not None:
+                    cache.flush()
+            except (OSError, RuntimeError, TypeError, ValueError):
+                log.warning("Could not persist rejected composer draft")
+
     def _send(self, text, steering=False, *, terminal_record=None, acp=False, workflow_record=None, hold=False, use_composer=True, native_steer=False, _database_fields=None, _database_documents_ready=False, _auto_resume=False, _message_id=None, _attachments=None, _target_record=None, _desktop_composer=False):
         targeted = terminal_record or workflow_record
         record = targeted or _target_record or self._view
@@ -1347,15 +1471,50 @@ class PiControllerMixin:
         if use_composer and is_batch_prompt(text):
             if record.busy or not any(row["id"] == "batch" for row in self.slashCommands.entries):
                 self.toast.emit("请在空闲的本地项目会话中使用 /batch。 / Use /batch in an idle local project chat.")
+                self._restore_composer_after_failed_send(record)
                 return False
         attachments = list(_attachments) if _attachments is not None else (record.attachments if use_composer else [])
+        submitted_text = text if use_composer else ''
+        queued_edit = getattr(record, '_queued_edit', None) if use_composer else None
+        consumed_text = submitted_text
+        if (queued_edit and queued_edit.scope == self._draft_scope(record)
+                and queued_edit.text == record.draft
+                and queued_edit.revision == self._draft_cache.get(queued_edit.scope).get('revision')):
+            consumed_text = queued_edit.text
+        submitted_attachments = [dict(item) for item in attachments if isinstance(item, dict)] if use_composer else []
+        # A local reference restored into a remote workspace needs a fresh
+        # upload after restart.  Stage it before prompt construction and keep
+        # the draft intact while the worker is in flight.
+        if use_composer and any(restored_reference_unavailable(self, record, item) for item in submitted_attachments):
+            self.toast.emit(unavailable_attachment_message(submitted_attachments))
+            return False
+        if use_composer and getattr(record, 'workspace', ''):
+            try:
+                remote = self._remote_project_for_workspace(record.workspace)
+            except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+                remote = None
+            if remote and any(isinstance(item, dict) and item.get('localFile') for item in attachments):
+                remote_service = remote_attachment_service(self)
+                remote_service.restore(record, lambda: record.attachments,
+                                       lambda: self._attachment_upload_changed(record))
+                if len(record.attachments) != len(submitted_attachments):
+                    return False
+                if remote_attachments_uploading(record.attachments):
+                    self._last_send_error = "附件正在上传到服务器，上传完成后再发送"
+                    self.toast.emit(self._last_send_error)
+                    self._restore_composer_after_failed_send(record)
+                    return False
+                attachments = list(record.attachments)
+                submitted_attachments = [dict(item) for item in attachments if isinstance(item, dict)]
         if use_composer and getattr(record, '_database_upload_lock', False) and not _database_documents_ready:
+            self._restore_composer_after_failed_send(record)
             return False
         for item in attachments:
             if isinstance(item, dict) and item.get('databaseUsage') == 'existing':
                 if not self.database.enabled_for(record) or not self.database.existing_document(item['path']):
                     self._last_send_error = "资料库中的文档已变更或不可用，请重新选择附件用途。"
                     self.toast.emit(self._last_send_error)
+                    self._restore_composer_after_failed_send(record)
                     return False
         pending_documents = [item for item in attachments
                              if isinstance(item, dict)
@@ -1371,6 +1530,7 @@ class PiControllerMixin:
                 if errors:
                     self._last_send_error = errors[0]
                     self.toast.emit(self._last_send_error)
+                    self._restore_composer_after_failed_send(record)
                     return False
             else:
                 # The switch can change after staging. Mark this turn, without rewriting the
@@ -1383,16 +1543,24 @@ class PiControllerMixin:
         if getattr(record, "history_only", False):
             self._last_send_error = "这段历史仅供查看。请新建会话继续聊天。"
             self.toast.emit(self._last_send_error)
+            self._restore_composer_after_failed_send(record)
             return False
         if self._kernel_busy:
             self._last_send_error = "Pi 内核检查或更新正在进行；完成后即可再次发送消息。"
             self.toast.emit(self._last_send_error)
             self.changed.emit()
+            self._restore_composer_after_failed_send(record)
             return False
         if not text and not attachments:
+            self._restore_composer_after_failed_send(record)
             return False
         if any(item.get("uploading") for item in attachments):
             self._last_send_error = "附件正在上传到服务器，上传完成后再发送"
+            self.toast.emit(self._last_send_error)
+            self._restore_composer_after_failed_send(record)
+            return False
+        if not remote_dispatch_ready(self, record, attachments):
+            self._last_send_error = unavailable_attachment_message(attachments)
             self.toast.emit(self._last_send_error)
             return False
         # The welcome composer can start the first chat without opening the picker.
@@ -1405,12 +1573,14 @@ class PiControllerMixin:
                 self._last_send_error = ("The default workspace is unavailable. Please choose a folder."
                                          if self.language == 'en' else "默认工作目录不可用，请选择工作目录后重试。")
                 self.toast.emit(self._last_send_error)
+                self._restore_composer_after_failed_send(record)
                 return False
         locked = getattr(self.desktopPlugins, 'checkpoint_locked', None)
         if callable(locked) and locked(workspace):
             self._last_send_error = "该工作目录正在恢复代码检查点，完成后即可发送消息。"
             self.toast.emit(self._last_send_error)
             self.changed.emit()
+            self._restore_composer_after_failed_send(record)
             return False
         # Stage reference documents only after every synchronous send guard has
         # passed. A rejected mixed attachment turn must not mutate the library.
@@ -1459,9 +1629,7 @@ class PiControllerMixin:
                 record.prompt_after_stop = self._pending_prompt_to_legacy(entry)
             self._consume_database_starter(record, had_starter_target)
             if use_composer:
-                record.attachments, record.draft = [], ""
-                self.attachmentsChanged.emit()
-                self.editorText.emit("")
+                self._consume_composer_snapshot(record, consumed_text, submitted_attachments)
             if record is self._view:
                 self.chatChanged.emit()
             return True
@@ -1479,10 +1647,13 @@ class PiControllerMixin:
                     record.stale = bool(record.process)
             self._apply_pending_selection(record)
         paths_only = self._cowork.image_paths_only(record)
-        images = [] if paths_only else [
-            {"type": "image", "data": item["data"], "mimeType": item["mime"]}
-            for item in attachments if item["kind"] == "image"
-        ]
+        attachments, images, attachment_error = prepare_attachments_for_send(
+            attachments, image_paths_only=paths_only)
+        if attachment_error:
+            self._last_send_error = attachment_error
+            self.toast.emit(attachment_error)
+            self._restore_composer_after_failed_send(record)
+            return False
         self._repair_model_group_selection(record)
         if record.external_pi:
             provider, model = record.pending_selection or (record.provider, record.model)
@@ -1561,13 +1732,13 @@ class PiControllerMixin:
                 self._sync_recovery_queue(record)
             self._consume_database_starter(record, had_starter_target)
             if use_composer:
-                record.attachments, record.draft = [], ""
-                self.attachmentsChanged.emit()
-                self.editorText.emit("")
+                self._consume_composer_snapshot(record, consumed_text, submitted_attachments)
             return True
         if record.prepared_task and not self._task_records.start(record, attachments):
+            self._restore_composer_after_failed_send(record)
             return False
         if terminal_record is not None and not model:
+            self._restore_composer_after_failed_send(record)
             return False
         record.model, record.provider = model, provider
         from .conversation_titles import eligible, title_input_for_turn
@@ -1640,14 +1811,21 @@ class PiControllerMixin:
             tracking["externalModel"] = model
         # Only a new clarification result can extend the reference for another turn.
         record.database_clarification = ''
+        submission = None
+        if use_composer and not _auto_resume and getattr(self, '_draft_cache', None):
+            scope = self._draft_scope(record)
+            submission = DraftSubmission(
+                scope, self._draft_cache.get(scope)['revision'], uuid.uuid4().hex,
+                attachment_ids=tuple(item.get('id', '') for item in submitted_attachments),
+                text=record.draft if record.draft.strip() == submitted_text else submitted_text,
+                attachments=tuple(dict(a) for a in record.attachments), prompt=text,
+            )
         if self._command_pi("prompt", record=record, text=text, images=images, _auto_resume=_auto_resume, **turn_input, **tracking):
             self._consume_database_starter(record, had_starter_target)
             if want_title:
                 self._titles.start(record, title_text)
-            if use_composer:
-                record.attachments, record.draft = [], ""
-                self.attachmentsChanged.emit()
-                self.editorText.emit("")
+            if use_composer and self._consume_composer_snapshot(record, consumed_text, submitted_attachments):
+                record._composer_submission = submission
             self._save_session()
             self.transcriptChanged.emit()
             return True
@@ -1679,6 +1857,8 @@ class PiControllerMixin:
                 self.toast.emit(self._last_send_error)
             self.chatChanged.emit()
             self.transcriptChanged.emit()
+        if use_composer:
+            self._restore_composer_after_failed_send(record)
         return False
 
     def _request_compaction(self, record=None, instructions=None):
@@ -2102,7 +2282,11 @@ class PiControllerMixin:
             command, record.warm_command = record.warm_command, None
             if command and not record.cancelled:
                 _set_command_phase(record)
-                self._write_first_warm_command(record, command)
+                try:
+                    self._write_first_warm_command(record, command)
+                except (RuntimeError, OSError) as error:
+                    self._pi_start_failed(record, error, None)
+                    return
                 if record.phase == 'running' and getattr(record, 'pending_prompts', None):
                     self._flush_pending_prompts(record)
                 if visible:
@@ -2121,6 +2305,13 @@ class PiControllerMixin:
             if not command:
                 return
             kind = 'exit'
+        submission = getattr(record, '_composer_submission', None)
+        if submission:
+            if kind in ('error', 'exit'):
+                self._restore_unaccepted_submission(record)
+            elif kind == 'done' or (kind in ('user_start', 'prompt_queued')
+                                    and event.get('text') == submission.prompt):
+                record._composer_submission = None
         if kind == 'system_prompt':return  # The built-in page host owns this reply.
         if kind=='widget_delivery':return  # WidgetChannel observes the same pool event.
         if kind == 'bash_cleanup':
@@ -3081,6 +3272,8 @@ class PiControllerMixin:
             record.network_retry = {}
             self.retryChanged.emit()
             unsent_prompt = self._rollback_unsent_optimistic_prompt(record)
+            if self._restore_unaccepted_submission(record):
+                unsent_prompt = None
             self._cleanup_stop_queues_and_recovery(record, extra_restore=[unsent_prompt] if unsent_prompt else None)
             if not record.approval.get('subagent'):
                 record.approval = {}

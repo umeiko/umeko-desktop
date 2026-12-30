@@ -72,6 +72,10 @@ Flickable {
                 id: chip
                 required property var modelData
                 readonly property bool terminal: modelData.kind === "terminal"
+                readonly property bool unavailable: !!modelData.unavailable
+                readonly property string warning: unavailable
+                    ? I18n.t(modelData.uploadError || "草稿附件不可用，请移除或重新添加") : ""
+                Accessible.name: modelData.name + (warning ? " · " + warning : "")
                 readonly property bool uploading: !!chip.modelData.uploading
                 readonly property string folder: terminal ? modelData.initialFolder || "" : ""
                 readonly property bool databaseTable: !!backend.database && !!backend.database.sessionEnabled && !terminal && modelData.kind === "file" && /\.(xlsx|xls|csv)$/i.test(String(modelData.name || modelData.path || ""))
@@ -108,13 +112,15 @@ Flickable {
                 height: root.chipHeight
                 radius: terminal ? 10 : 7
                 color: terminal ? (Theme.dark ? Theme.accentBg : Theme.bg) : Theme.accentBg
-                border.color: terminal ? Theme.line : playing || previewButton.hovered ? Qt.alpha(Theme.accent, 0.45) : "transparent"
+                border.width: unavailable ? 2 : 1
+                border.color: unavailable ? Theme.danger : terminal ? Theme.line : playing || previewButton.hovered ? Qt.alpha(Theme.accent, 0.45) : "transparent"
                 opacity: uploading ? 0.65 : 1
                 HoverHandler { id: attachmentHover }
                 HoverTip {
-                    active: !chip.canPreview && (chip.terminal || attachmentName.truncated) && attachmentHover.hovered && !removeButton.hovered && !chip.databaseAttachable
+                    active: !chip.canPreview && attachmentHover.hovered && !removeButton.hovered
+                        && (chip.unavailable || ((chip.terminal || attachmentName.truncated) && !chip.databaseAttachable))
                     heading: chip.terminal ? I18n.t("终端") + " · " + chip.modelData.name : ""
-                    text: chip.folder ? I18n.t("启动目录") + " · " + chip.folder : chip.modelData.name
+                    text: chip.warning || (chip.folder ? I18n.t("启动目录") + " · " + chip.folder : chip.modelData.name)
                 }
                 FileArtwork {
                     x: Theme.control(8)
@@ -128,11 +134,13 @@ Flickable {
                     x: Theme.control(31)
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.min(chip.nameWidth, chip.showFolder ? Math.max(chip.available - chip.folderWidth, chip.available * 0.46) : chip.available)
-                    text: chip.modelData.indexing ? chip.modelData.name + " · " + I18n.t("索引中…")
+                    text: chip.unavailable ? "⚠ " + chip.modelData.name
+                          : chip.modelData.uploadError ? I18n.t("上传失败，发送时重试") + " · " + chip.modelData.name
+                          : chip.modelData.indexing ? chip.modelData.name + " · " + I18n.t("索引中…")
                           : chip.uploading ? chip.modelData.name + " · " + I18n.t("上传中…") : chip.modelData.name
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
-                    color: Theme.ink
+                    color: chip.unavailable || chip.modelData.uploadError ? Theme.danger : Theme.ink
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.font(chip.terminal ? 12 : 10, visible)
                     font.weight: chip.terminal ? Font.DemiBold : Font.Normal
@@ -143,7 +151,7 @@ Flickable {
                     visible: chip.canPreview
                     anchors { left: parent.left; right: usageButton.left; top: parent.top; bottom: parent.bottom }
                     hoverEnabled: true
-                    Accessible.name: I18n.t("预览附件") + " · " + chip.modelData.name
+                    Accessible.name: I18n.t("预览附件") + " · " + chip.Accessible.name
                     background: Rectangle {
                         color: "transparent"; radius: chip.radius
                         border.color: previewButton.visualFocus ? Theme.accent : "transparent"
@@ -152,7 +160,7 @@ Flickable {
                     HoverTip {
                         active: previewButton.hovered && !databaseUsageMenu.visible
                         heading: attachmentName.truncated ? chip.modelData.name : ""
-                        text: chip.playing ? I18n.t("暂停") : I18n.t("点击预览附件")
+                        text: chip.warning || (chip.playing ? I18n.t("暂停") : I18n.t("点击预览附件"))
                     }
                     onClicked: root.Window.window.previewDraftAttachment(chip.modelData)
                     TapHandler {

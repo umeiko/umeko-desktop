@@ -8,6 +8,7 @@ Rectangle {
     color: Theme.surface
     property var agent: backend.subagents.selected
     property var contextState: backend.subagents.context
+    property bool restoringDraft: false
     readonly property bool running: agent.status === "running"
     readonly property bool inputFocused: composer.inputFocused
     readonly property var attachments: root.contextState.attachments || []
@@ -17,8 +18,18 @@ Rectangle {
     signal configureProvider()
     readonly property var agentModel: backend.subagents.modelSelection
     readonly property string agentId: agent.id || ""
-    onAgentIdChanged: modelPopup.close()
-    function focusInput() { composer.focusInput(false) }
+    onAgentIdChanged: { modelPopup.close(); Qt.callLater(root.restoreComposer) }
+    Component.onCompleted: Qt.callLater(root.restoreComposer)
+    function focusInput() { composer.focusInput(false, true) }
+    Connections {
+        target: backend
+        function onChildDraftScopeChanged() {
+            composer.rebindScopeKey(backend.subagents.context.scopeKey || "")
+        }
+    }
+    function restoreComposer() {
+        if (composer && typeof composer.applyDraft === "function") composer.applyDraft(backend.subagents.context)
+    }
     function acceptChatFiles(urls) {
         const accepted = backend.subagents.addAttachments(JSON.stringify(urls))
         if (accepted) {
@@ -102,12 +113,12 @@ Rectangle {
         usageObjectName: "subagentContextUsage"
         modelObjectName: "subagentModelSelector"
         voiceDestination: "subagent"
+        imeToken: "subagent"
         placeholder: root.running ? I18n.t("向这个子代理发送指引…") : I18n.t("发送消息，从当前上下文继续…")
         sendHint: I18n.t("继续子代理")
         stopHint: I18n.t("停止这个子代理")
-        text: root.contextState.draft || ""
-        onTextChanged: backend.subagents.setDraft(text)
-        canSend: !root.contextState.loading && !root.contextState.pending && root.agent.status !== "queued"
+        onDraftSnapshotEdited: snapshot => { if (!root.restoringDraft) backend.subagents.setDraftSnapshot(snapshot) }
+        canSend: !root.agent.recoveredDraft && !root.contextState.loading && !root.contextState.pending && root.agent.status !== "queued"
         canPrioritizeQueued: canSend && backend.subagents.queuedMessages.length > 0
         running: root.running
         stoppable: !!root.agent.active
@@ -138,9 +149,16 @@ Rectangle {
         onDismissed: if (!desiredOpen && root.visible) Qt.callLater(root.focusInput)
     }
     Connections { target: backend.subagents
-        function onMessageSent(id) { if (id === root.agent.id) composer.text = backend.subagents.context.draft || "" }
-        function onDraftRestored(id) { if (id === root.agent.id) { composer.text = backend.subagents.context.draft || ""; root.focusInput() } }
-        function onRequested() { selection.clear() }
+        function onMessageSent(id) {
+            if (id !== root.agent.id) return
+            Qt.callLater(root.restoreComposer)
+        }
+        function onDraftRestored(id) {
+            if (id !== root.agent.id) return
+            root.restoreComposer()
+            root.focusInput()
+        }
+        function onRequested() { selection.clear(); root.restoreComposer() }
     }
     ChatFileDrop {
         anchors.fill: parent; z: 70; chatWindow: root

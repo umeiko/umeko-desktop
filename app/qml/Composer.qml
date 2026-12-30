@@ -34,7 +34,8 @@ Item {
         && !prompt.length && !prompt.inputMethodComposing && !prompt.preeditText
         && !attachmentItems.length && !queueOffset && !modelChooserVisible
     function sendStarter(text) {
-        if (!acceptsStarter || !backend.cowork.activeRole || backend.messageCount || !text) return
+        if (!acceptsStarter || prompt.inputMethodComposing || prompt.preeditText.length
+                || !backend.cowork.activeRole || backend.messageCount || !text) return
         if (!modelConfigured) {
             setText(text)
             openModels()
@@ -53,7 +54,10 @@ Item {
     property string historyDraft: ""
     property bool recallingHistory: false
     onWantsSuggestionChanged: backend.composerAssist.setSuggestionWanted(wantsSuggestion)
-    Component.onCompleted: backend.composerAssist.setSuggestionWanted(wantsSuggestion)
+    Component.onCompleted: {
+        prompt.restoreFromBackend()
+        backend.composerAssist.setSuggestionWanted(wantsSuggestion)
+    }
     function resetHistory() {
         historyItems = []
         historyIndex = -1
@@ -78,6 +82,7 @@ Item {
         return true
     }
     function chooseSlash(entry) {
+        if (prompt.inputMethodComposing || prompt.preeditText.length) return
         if (entry.group === "命令") {
             setText(entry.command + " ")
             slashDismissed = true
@@ -85,10 +90,31 @@ Item {
             setText("")
         }
     }
-    function focusInput() { prompt.forceActiveFocus() }
+    property bool focusAllowed: true
+    function focusInput(userIntent) {
+        if (!focusAllowed || userIntent === false || !root.visible || !root.enabled) return false
+        const win = root.Window.window
+        if (!win || !win.active || win.activeFocusItem && win.activeFocusItem !== prompt
+                && (win.activeFocusItem.cursorPosition !== undefined
+                    || win.activeFocusItem.inputMethodComposing)) return false
+        prompt.canClaimFocus = true
+        return prompt.claimFocus(Qt.OtherFocusReason)
+    }
     function closeBackgroundJobDetails() { backgroundJobs.closeDetails() }
-    function setText(value) { prompt.text = value; prompt.forceActiveFocus(); prompt.cursorPosition = value.length }
+    function setText(value, claimFocus) {
+        if (prompt.inputMethodComposing || prompt.preeditText.length) return
+        prompt.restoringDraft = true
+        prompt.text = value
+        prompt.cursorPosition = value.length
+        prompt.selectionAnchor = value.length
+        prompt.restoringDraft = false
+        if (claimFocus !== false) focusInput(true)
+        prompt.publishDraft()
+    }
     function sendMessage(steering) {
+        // Buttons and programmatic shortcuts can run while a native IME still
+        // owns the editor.  Never turn preedit text into a message implicitly.
+        if (prompt.inputMethodComposing || prompt.preeditText.length) return
         if (backend.kernelBusy || (launchMode && backend.loading)) return
         if (voiceButton.deferSend(steering)) return
         if (launchMode) {
@@ -107,7 +133,19 @@ Item {
         const accepted = steering ? backend.steer(text) : backend.send(text)
         if (accepted) messageSent()
     }
-    Connections { target: backend; function onEditorText(text) { root.resetHistory(); root.setText(text) } }
+    Connections {
+        target: prompt
+        function onDraftEdited() {
+            if (!prompt.restoringDraft && !voiceButton.writing) prompt.publishDraft()
+        }
+    }
+    Connections {
+        target: backend
+        function onEditorText(text) {
+            root.resetHistory()
+            if (!prompt.backendSnapshot()) root.setText(text, false)
+        }
+    }
     Connections { target: backend; function onViewChanged() { root.slashDismissed = false; root.resetHistory() } }
     onSlashVisibleChanged: if (slashVisible) backend.slashCommands.refresh()
     CompactCommandMenu {
@@ -200,6 +238,8 @@ Item {
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
             ChatInput {
                 id: prompt; objectName: "promptInput"
+                scrollView: promptScroll
+                bindControllerSignals: true
                 pasteClipboardAttachments: true
                 color: Theme.ink; placeholderTextColor: Theme.muted
                 placeholderText: root.suggestedQuestion ? ""
@@ -227,7 +267,6 @@ Item {
                 onTextChanged: {
                     if (!root.recallingHistory && !voiceButton.writing) root.resetHistory()
                     root.slashDismissed = false
-                    backend.setDraft(text)
                 }
                 Keys.onPressed: event => {
                     if (event.matches(StandardKey.Paste) && prompt.pasteFiles()) event.accepted = true
