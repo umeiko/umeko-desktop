@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const release = join(root, "runtime/releases/coding-1.5.2");
 
-async function fixture(t, { compaction = false, streamMaxRetries = 5 } = {}) {
+async function fixture(t, { compaction = false, streamMaxRetries = 5, realClock = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "umeko-retry-")), agentDir = join(dir, "agent");
   mkdirSync(agentDir);
   writeFileSync(join(agentDir, "settings.json"), JSON.stringify({
@@ -54,6 +54,11 @@ async function fixture(t, { compaction = false, streamMaxRetries = 5 } = {}) {
     let raw = ""; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw); calls.push({ summary: !body.tools?.length, body });
     const next = replies.shift();
+    if (next?.input) {
+      child.stdin.write(JSON.stringify(next.input) + "\n");
+      if (next.input.type === "abort") return;
+      await next.queued;
+    }
     if (next?.delayMs) await new Promise(resolve => setTimeout(resolve, next.delayMs));
     if (!next || next.error) {
       if (next?.partialToolCall) {
@@ -91,16 +96,16 @@ async function fixture(t, { compaction = false, streamMaxRetries = 5 } = {}) {
       type: "function", function: { name: "write", arguments: JSON.stringify({ path: join(dir, next.writeTool.path), content: next.writeTool.content }) } }] }
       : next.tool ? { role: "assistant", tool_calls: [{ index: 0, id: next.tool,
       type: "function", function: { name: "read", arguments: JSON.stringify({ path: join(dir, "fixture.txt") }) } }] }
-      : { role: "assistant", content: next.content || "fixture success" };
+      : { role: "assistant", content: next.content ?? "fixture success", reasoning_content: next.thinking };
     const common = { id: "fixture", object: "chat.completion.chunk", created: 1, model: "test-model" };
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     res.end(`data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n` +
-      `data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta: {}, finish_reason: (next.tool || next.writeTool) ? "tool_calls" : "stop" }],
+      `data: ${JSON.stringify({ ...common, choices: [{ index: 0, delta: {}, finish_reason: next.finish ?? ((next.tool || next.writeTool) ? "tool_calls" : "stop") }],
         usage: { prompt_tokens: 1800, completion_tokens: 5, total_tokens: 1805 } })}\n\ndata: [DONE]\n\n`);
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   const child = spawn(process.execPath, ["--import", pathToFileURL(observer).href,
-    "--import", new URL("./retry-clock.mjs", import.meta.url).href, join(release, "bridge.mjs")], {
+    ...(realClock ? [] : ["--import", new URL("./retry-clock.mjs", import.meta.url).href]), join(release, "bridge.mjs")], {
     cwd: dir, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
     env: { ...process.env, QT_QPA_PLATFORM: "offscreen", QT_QUICK_BACKEND: "software" },
   });
@@ -135,6 +140,78 @@ async function fixture(t, { compaction = false, streamMaxRetries = 5 } = {}) {
     agent: { autoCompaction: false, safeMode: !compaction } });
   return { command, calls, dir };
 }
+
+const stopFixture = t => fixture(t, { realClock: true });
+
+test("empty stop after read continues once, including whitespace and thinking alone", { timeout: 60000 }, async t => {
+  const f = await stopFixture(t);
+  for (const [id, reply] of [["empty", { content: "" }], ["spaces", { content: " \n " }],
+    ["thinking", { content: "", thinking: "Reviewing the file" }]]) {
+    const start = f.calls.length;
+    const events = await f.command({ type: "prompt", text: "Read the file: " + id },
+      [{ tool: id }, reply, { content: "Read successfully" }]);
+    assert.equal(f.calls.length - start, 3);
+    const result = f.calls[start + 1].body.messages.at(-1);
+    assert.equal(result.role, "tool");
+    assert.equal(result.tool_call_id, id);
+    assert.match(JSON.stringify(result.content), /fixture/);
+    assert.match(JSON.stringify(f.calls[start + 2].body.messages.at(-1)), /Continue the original task from the tool result/);
+    assert.ok(events.some(e => e.type === "pi_event" && e.role === "toolResult" && e.event === "message_end"));
+    assert.ok(events.some(e => e.type === "message" && e.role === "assistant" && e.text === "Read successfully"));
+    if (reply.thinking) assert.ok(events.some(e => e.thinking === reply.thinking));
+  }
+});
+
+test("empty stop budget survives a second empty stop and resets only for new input", { timeout: 60000 }, async t => {
+  const f = await stopFixture(t);
+  const empty = { content: "" };
+  await f.command({ type: "prompt", text: "Read twice" }, [{ tool: "first" }, empty, empty]);
+  assert.equal(f.calls.length, 3);
+  await f.command({ type: "prompt", text: "Plain chat" }, [empty]);
+  assert.equal(f.calls.length, 4);
+  await f.command({ type: "prompt", text: "Read again" }, [{ tool: "second" }, empty, {}]);
+  assert.equal(f.calls.length, 7);
+  await f.command({ type: "prompt", text: "Visible reply" }, [{ tool: "third" }, { content: " Done " }]);
+  assert.equal(f.calls.length, 9);
+});
+
+test("empty stop and length have independent budgets within one prompt", { timeout: 60000 }, async t => {
+  const f = await stopFixture(t);
+  const empty = { content: "" };
+  await f.command({ type: "prompt", text: "Read and continue" }, [
+    { tool: "read-limit" }, empty, { content: "Partial", finish: "length" }, empty,
+  ]);
+  assert.equal(f.calls.length, 4);
+  assert.match(JSON.stringify(f.calls[3].body.messages.at(-1)), /stopReason=length/);
+});
+
+test("empty stop recovery leaves errors and in-flight cancellation alone", { timeout: 60000 }, async t => {
+  const f = await stopFixture(t);
+  for (const [reason, reply] of [["error", { status: 400, error: "Invalid request" }],
+    ["aborted", { input: { type: "abort" } }]]) {
+    const start = f.calls.length;
+    const events = await f.command({ type: "prompt", text: "Read before " + reason }, [{ tool: reason }, reply]);
+    assert.equal(f.calls.length - start, 2);
+    assert.ok(events.some(e => e.type === "pi_event" && e.event === "message_end" && e.stopReason === reason));
+  }
+});
+
+test("empty stop yields to queued user input after read", { timeout: 60000 }, async t => {
+  const f = await stopFixture(t);
+  for (const type of ["native-steer", "follow-up"]) {
+    const start = f.calls.length;
+    const { promise, resolve } = Promise.withResolvers();
+    const input = { type, text: "New instruction " + type, messageId: type };
+    await f.command({ type: "prompt", text: "Read before " + type },
+      [{ tool: type }, { content: "", input, queued: promise }, {}], event => {
+        if (event.type === "queue" && event.items.some(item => item.id === type)) resolve();
+      });
+    assert.equal(f.calls.length - start, 3);
+    const messages = f.calls[start + 2].body.messages;
+    assert.ok(JSON.stringify(messages.at(-1)).includes(input.text));
+    assert.doesNotMatch(JSON.stringify(messages), /Continue the original task from the tool result/);
+  }
+});
 
 const failure = { error: "Network error: stream interrupted" };
 const timeout = { error: "[Umeko:gateway_timeout] Network error: the read operation timed out [Umeko:12345678-1234-1234-1234-123456789123]",

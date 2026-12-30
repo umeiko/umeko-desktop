@@ -1552,9 +1552,17 @@ function exposeNativeTools(session) {
 
 function outputContinuationExtension(pi) {
   let attempts = 0;
+  let sawToolResult = false;
+  let continuedEmptyStop = false;
   const streamedWrites = new Map();
   pi.on("message_start", event => {
-    if (event.message.role === "user") attempts = 0;
+    // Native steering and follow-ups also start user messages. Hidden
+    // continuations and retries must keep the current submission's budget.
+    if (event.message.role === "user") {
+      attempts = 0;
+      sawToolResult = false;
+      continuedEmptyStop = false;
+    }
     if (event.message.role === "user" || event.message.role === "assistant") streamedWrites.clear();
   });
   pi.on("message_update", event => {
@@ -1583,14 +1591,25 @@ function outputContinuationExtension(pi) {
     streamedWrites.set(contentIndex, entry);
   });
   pi.on("turn_end", (event, ctx) => {
-    if (event.message.role !== "assistant" || event.message.stopReason !== "length" ||
-        closing || ctx.signal?.aborted || ctx.hasPendingMessages()) return;
+    if (event.toolResults?.some(result => result.role === "toolResult")) sawToolResult = true;
+    const { role, stopReason, content = [] } = event.message;
+    if (role !== "assistant" || closing || ctx.signal?.aborted || ctx.hasPendingMessages()) return;
+    if (stopReason === "stop") {
+      if (!sawToolResult || continuedEmptyStop || currentRun?.cancelled || currentRun?.turnAbort?.signal.aborted ||
+          inputQueue.hasInterrupts || inputQueue.items.length || textOf(content).trim() ||
+          (Array.isArray(content) && content.some(block => block.type === "toolCall"))) return;
+      continuedEmptyStop = true;
+      return { continue: true, entries: [{ type: "custom_message",
+        customType: "umeko-empty-stop-continuation", display: false,
+        content: "Continue the original task from the tool result without repeating completed work. If finished, provide a clear final answer.",
+        details: { version: 1, attempt: 1, maxAttempts: 1 } }] };
+    }
+    if (stopReason !== "length") return;
     if (attempts >= 5) {
       ctx.ui.notify("已自动接续5次，仍达到输出上限；已暂停，可点击继续生成", "warning");
       ctx.abort();
       return;
     }
-    const content = event.message.content || [];
     if (!textOf(content).trim() && !thinkingOf(content).trim() && !content.some(block => block.type === "toolCall")) {
       ctx.ui.notify("模型达到输出上限，但没有返回可接续的内容", "warning");
       return;
