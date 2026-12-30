@@ -18,6 +18,37 @@ class TerminalACPTests(unittest.TestCase):
             "400 invalid request https://[redacted]@example.org/v1?key=[redacted]&mode=chat&key=[redacted]&SECRET=[redacted] "
             "500 upstream failure [redacted] Bearer [redacted]")
 
+    def test_error_redaction_preserves_colon_diagnostics(self):
+        for message in (
+            "Invalid token: 401 Unauthorized",
+            "Failed to refresh access token: 503 Service Unavailable",
+            "Invalid API key: 403 Forbidden",
+            "token: expired", "token: missing", "token: invalid", "token: required",
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(_redact_error(message), message)
+
+    def test_error_redaction_masks_credentials(self):
+        for prefix, secret in (
+            ("token: ", "my-secret-value"),
+            ("access_token: ", "ghp_abcdefgh"),
+            ("token: ", "eyJabc.def.ghi"),
+            ("token: ", "401.abc.def"),
+            ("token: ", "expired-but-secret"),
+            ("api_key=", "tok_live_12345"),
+            ("api-key: ", "my-secret-value"),
+            ("token=", "401"),
+            ("?key=", "my-secret-value"),
+            ("&token=", "tok_live_12345"),
+            ("&api_key=", "ghp_abcdefgh"),
+            ("Authorization: Bearer ", "eyJabc.def.ghi"),
+            ("Bearer ", "tok_live_12345"),
+            ("", "sk-abcdefgh"),
+            ("", "sk-proj-abc.def_123"),
+        ):
+            with self.subTest(prefix=prefix, secret=secret):
+                self.assertEqual(_redact_error(prefix + secret), prefix + "[redacted]")
+
     def test_only_owning_acp_peer_can_see_and_answer_approval(self):
         from app.pi_sessions import SessionState
         from app.terminal_host import TerminalHost

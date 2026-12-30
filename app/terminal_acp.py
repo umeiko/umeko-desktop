@@ -19,7 +19,9 @@ def _redact_error(message):
     text = re.sub(r"(?i)(https?://)[^\s/@]+@", r"\1[redacted]@", str(message))
     text = re.sub(r"""(?ix)
         (\bbearer\s+|\b(?:x-api-key|api[_-]?key|(?:access[_-]?|refresh[_-]?)?token)
-        ["']?\s*[:=]\s*["']?)[^\s"'&,;}\]]+
+        ["']?\s*
+        (?:=|:(?!\s*(?:\d{3}|expired|missing|invalid|required)(?:[\s,;:)]|\.(?=\s|$)|$)))
+        \s*["']?)[^\s"'&,;}\]]+
     """, r"\1[redacted]", text)
     text = re.sub(r"""(?i)([?&](?:api[_-]?key|key|token|access_token|secret)=)[^&\s"'<>]+""",
                   r"\1[redacted]", text)
