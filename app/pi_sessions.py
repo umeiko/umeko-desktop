@@ -39,7 +39,7 @@ _REFERENCE = re.compile(r'%([^%]+)%')
 _PRIVATE = re.compile(r'(?:API_KEY|TOKEN|PASSWORD|SECRET|_AK|_SK|_SECRET_KEY)$', re.I)
 
 
-def windows_environment(values, expandable=(), *, full=True, parent=None):
+def windows_environment(values, expandable=(), *, full=True, parent=None, resolved_base=()):
     """Repair core paths before expanding typed registry values and known path keys."""
     if parent is None:
         parent = os.environ
@@ -49,6 +49,17 @@ def windows_environment(values, expandable=(), *, full=True, parent=None):
     resolving = set()
 
     remaining = 0
+
+    def inherited(key):
+        value = base.get(key, '')
+        if key not in resolved_base and _REFERENCE.search(value):
+            # Keep the override on the recursion stack while resolving its parent.
+            value = resolve((key,), value)
+            if _REFERENCE.search(value):
+                raise ValueError
+        if not value or len(value) > 32767:
+            raise ValueError
+        return value
 
     def resolve(key, raw):
         nonlocal remaining
@@ -66,10 +77,8 @@ def windows_environment(values, expandable=(), *, full=True, parent=None):
                 ref = match[1].upper()
                 if _PRIVATE.search(ref) or ref not in merged:
                     return match[0]
-                if ref == key:
-                    value = base.get(key, '')
-                    if not value or _REFERENCE.search(value) or len(value) > 32767:
-                        raise ValueError
+                if ref == key or (ref in resolved_base and ref not in rows):
+                    value = inherited(ref)
                 else:
                     value = resolve(ref, merged[ref])
                 size += len(value) - len(match[0])
@@ -87,18 +96,31 @@ def windows_environment(values, expandable=(), *, full=True, parent=None):
         try:
             return resolve(key, raw)
         except ValueError:
-            prior = base.get(key, '')
-            return prior if prior and not _REFERENCE.search(prior) and len(prior) <= 32767 else raw
+            try:
+                resolving.add(key)
+                return inherited(key)
+            except ValueError:
+                return raw
+            finally:
+                resolving.discard(key)
 
+    short = {}
     for key, name in _CORE.items():
-        pattern = r'^[A-Za-z]:\Z' if key == 'SYSTEMDRIVE' else r'^[A-Za-z]:[\\/]'
+        pattern = (r'^[A-Za-z]:\Z' if key == 'SYSTEMDRIVE' else
+                   r'^(?:[A-Za-z]:[\\/]|\\\\[^\\/?:*"><|\r\n]+\\[^\\/?:*"><|\r\n]+(?:[\\/].*)?\Z)')
+        # Build a bounded chain independent of oversized profile and root paths.
+        short[key] = _REFERENCE.sub(lambda m: short[m[1].upper()], _DEFAULTS[name])
         for raw in (merged.get(key, ''), base.get(key, ''), _DEFAULTS[name]):
             value = expand(key, raw)
             if re.match(pattern, value) and not _REFERENCE.search(value) and len(value) <= 32767:
                 merged[key] = value
                 break
+        else:
+            merged[key] = short[key]
+        if key == 'SYSTEMDRIVE':
+            short[key] = merged[key]
         if full:
-            rows.setdefault(key, (name, merged[key]))
+            rows.setdefault(key, (name, merged.get(key, short[key])))
 
     allowed = _PATH_KEYS.union(key.upper() for key in expandable)
     return {_CORE.get(key, name): (expand(key, raw) if key not in _CORE and key in allowed
@@ -118,13 +140,13 @@ def windows_registry_environment():
     """Mirror .NET Machine then User, retaining both PATH segments."""
     import winreg
 
-    values = {}
-    machine = {}
-    expandable = set()
+    layers = []
     try:
         for hive, key in ((winreg.HKEY_LOCAL_MACHINE,
                            r'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'),
                           (winreg.HKEY_CURRENT_USER, 'Environment')):
+            values, expandable = {}, set()
+            layers.append((values, expandable))
             with winreg.OpenKey(hive, key) as handle:
                 for i in range(winreg.QueryInfoKey(handle)[1]):
                     name, value, kind = winreg.EnumValue(handle, i)
@@ -134,25 +156,22 @@ def windows_registry_environment():
                         continue
                     if kind == winreg.REG_EXPAND_SZ:
                         expandable.add(name.upper())
-                    else:
-                        expandable.discard(name.upper())
                     folded = name.upper()
-                    if hive == winreg.HKEY_CURRENT_USER and folded in values:
-                        previous = values[folded][1]
-                        if folded == 'PATH' and previous and not re.search(r'%PATH%', value, re.I):
-                            value = previous + ';' + value
-                        else:
-                            machine[folded] = previous
                     values[folded] = ('Path' if folded == 'PATH' else name, value)
     except OSError:
         return None  # Allow the bridge to use its original probe.
-    # A self-reference in a User override reads the resolved Machine value.
+    (machine, machine_types), (user, user_types) = layers
+    # Machine folders can depend on user-only paths such as USERPROFILE.
+    context = dict(os.environ)
+    context.update({k: v for k, (_, v) in user.items() if k in _CORE and k not in machine})
+    resolved = windows_environment(dict(machine.values()), machine_types, parent=context, full=False)
     prior = dict(os.environ)
-    if machine:
-        overlay = {key: value for key, (_, value) in values.items()}
-        resolved = windows_environment(overlay | machine, expandable, full=False)
-        prior.update({key.upper(): value for key, value in resolved.items() if key.upper() in machine})
-    return windows_environment(dict(values.values()), expandable, parent=prior, full=False)
+    prior.update({k.upper(): v for k, v in resolved.items()})
+    if resolved.get('Path') and 'PATH' in user and not re.search(r'%PATH%', user['PATH'][1], re.I):
+        user['PATH'] = ('Path', '%PATH%;' + user['PATH'][1])
+    overrides = windows_environment(dict(user.values()), user_types, parent=prior, full=False,
+                                    resolved_base=machine)
+    return {k: v for k, v in resolved.items() if k.upper() not in user} | overrides
 
 
 def clean_blocked_tools(value):

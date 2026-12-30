@@ -9,6 +9,35 @@ from app.pi_sessions import windows_environment, windows_registry_environment
 
 @unittest.skipUnless(sys.platform == 'win32', 'Windows environment')
 class RegistryEnvironmentTests(unittest.TestCase):
+    def test_expand_inherited_path_before_self_reference(self):
+        parent = {'Path': r'%SystemRoot%\System32', 'SystemRoot': r'C:\Windows'}
+        env = windows_environment({'PATH': r'%PATH%;C:\Tools'}, parent=parent)
+        self.assertEqual(env['PATH'], r'C:\Windows\System32;C:\Tools')
+
+    def test_redirected_profile_paths(self):
+        paths = {'APPDATA': r'\\fileserver\profiles\roaming', 'USERPROFILE': r'\\fileserver\users\alice'}
+        env = windows_environment(paths, parent={})
+        for key, value in paths.items():
+            self.assertEqual(env[key], value)
+
+    def test_profile_too_long_for_derived_paths(self):
+        parent = {'USERPROFILE': 'C:\\' + 'a' * 32764}
+        for values in ({'APPDATA': '%MISSING%'}, {}):
+            env = windows_environment(values, parent=parent)
+            self.assertEqual(env['APPDATA'], r'C:\Users\Default\AppData\Roaming')
+            self.assertNotIn('%MISSING%', env.values())
+
+    def test_user_self_reference_preserves_machine_literal(self):
+        import winreg
+        hives = {
+            winreg.HKEY_LOCAL_MACHINE: [('REVIEW_VAR', r'%SystemDrive%\Literal', winreg.REG_SZ)],
+            winreg.HKEY_CURRENT_USER: [('REVIEW_VAR', r'%REVIEW_VAR%\Extra', winreg.REG_EXPAND_SZ)],
+        }
+        with (patch.object(winreg, 'OpenKey', side_effect=lambda hive, _: nullcontext(hives[hive])),
+              patch.object(winreg, 'QueryInfoKey', side_effect=lambda rows: (0, len(rows), 0)),
+              patch.object(winreg, 'EnumValue', side_effect=lambda rows, i: rows[i])):
+            self.assertEqual(windows_registry_environment()['REVIEW_VAR'], r'%SystemDrive%\Literal\Extra')
+
     def test_invalid_inherited_folder_uses_drive_and_keeps_literal_secret(self):
         with patch.dict(os.environ, {'ProgramData': '%missing%'}):
             env = windows_environment({'ProgramData': '%missing%', 'PASSWORD': '%SystemDrive%'})

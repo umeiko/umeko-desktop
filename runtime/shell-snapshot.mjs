@@ -26,7 +26,9 @@ const pathKeys = new Set(["PATH", "PATHEXT", "PSMODULEPATH", "PUBLIC", "ALLUSERS
 const clean = value => value && value.length <= 32767 && !/%[^%]+%/.test(value);
 
 // Partial registry overlays must not introduce absent keys into the snapshot.
-export function windowsEnvironment(values, parent = process.env, {full = true, expandable = new Set()} = {}) {
+export function windowsEnvironment(values, parent = process.env, {
+  full = true, expandable = new Set(), resolvedBase = new Set(),
+} = {}) {
   const base = new Map(Object.entries(parent).map(([key, value]) => [key.toUpperCase(), value]));
   const merged = new Map(base);
   const rows = new Map();
@@ -39,6 +41,16 @@ export function windowsEnvironment(values, parent = process.env, {full = true, e
   const resolving = new Set();
   const invalid = Symbol("invalid expansion");
   let remaining;
+  function inherited(key) {
+    let value = base.get(key);
+    if (!value || value.length > 32767) throw invalid;
+    if (!resolvedBase.has(key) && !clean(value)) {
+      // Keep the override on the recursion stack while resolving its parent.
+      value = resolve(Symbol(key), value);
+      if (!clean(value)) throw invalid;
+    }
+    return value;
+  }
   function resolve(key, raw) {
     if (resolving.has(key) || resolving.size >= 16 || raw.length > 32767 || --remaining < 0) throw invalid;
     resolving.add(key);
@@ -47,8 +59,8 @@ export function windowsEnvironment(values, parent = process.env, {full = true, e
       return raw.replace(reference, (match, name) => {
         const ref = name.toUpperCase();
         if (privateName.test(ref) || !merged.has(ref)) return match;
-        const value = ref === key ? base.get(key) : resolve(ref, merged.get(ref));
-        if (ref === key && !clean(value)) throw invalid;
+        const value = ref === key || (resolvedBase.has(ref) && !rows.has(ref))
+          ? inherited(ref) : resolve(ref, merged.get(ref));
         size += value.length - match.length;
         if (size > 32767) throw invalid;
         return value;
@@ -62,18 +74,30 @@ export function windowsEnvironment(values, parent = process.env, {full = true, e
     try { return resolve(key, raw); }
     catch (error) {
       if (error !== invalid) throw error;
-      return clean(base.get(key)) ? base.get(key) : raw;
+      resolving.add(key);
+      try { return inherited(key); }
+      catch (failure) {
+        if (failure !== invalid) throw failure;
+        return raw;
+      } finally { resolving.delete(key); }
     }
   }
+  const short = new Map();
   for (const [key, name] of coreNames) {
-    const pattern = key === "SYSTEMDRIVE" ? /^[A-Za-z]:$/ : /^[A-Za-z]:[\\/]/;
+    const pattern = key === "SYSTEMDRIVE" ? /^[A-Za-z]:$/
+      : /^(?:[A-Za-z]:[\\/]|\\\\[^\\/?:*"><|\r\n]+\\[^\\/?:*"><|\r\n]+(?:[\\/].*)?$)/;
+    // Keep a bounded chain independent of oversized profile and root paths.
+    short.set(key, defaults[name].replace(reference, (_, ref) => short.get(ref.toUpperCase())));
+    let selected = short.get(key);
     for (const raw of [merged.get(key), base.get(key), defaults[name]]) {
       const value = expand(key, raw ?? "");
       if (clean(value) && pattern.test(value)) {
-        merged.set(key, value);
+        selected = value;
         break;
       }
     }
+    merged.set(key, selected);
+    if (key === "SYSTEMDRIVE") short.set(key, selected);
     if (full) rows.set(key, name);
   }
   return Object.fromEntries(Array.from(rows, ([key, name]) => {
@@ -179,34 +203,32 @@ export async function readWindowsRegistry(shell, env, cwd) {
 }
 
 export function mergeWindowsRegistry({machine, user}, base) {
-  const rows = new Map();
-  const expandable = new Set();
-  const prior = new Map();
-  for (const layer of [machine, user]) {
+  function collect(layer) {
+    const rows = new Map();
+    const expandable = new Set();
     for (const {name, value, kind} of layer) {
       if (!name || blockedShellEnvKey(name)) continue;
       const key = name.toUpperCase();
-      let raw = value;
-      if (layer === user && rows.has(key)) {
-        const previous = rows.get(key)[1];
-        if (key === "PATH" && previous && !/%PATH%/i.test(value)) raw = previous + ";" + value;
-        else prior.set(key, previous);
-      }
       if (kind === "REG_EXPAND_SZ") expandable.add(key);
-      else expandable.delete(key);
-      rows.set(key, [key === "PATH" ? "Path" : name, raw]);
+      rows.set(key, [key === "PATH" ? "Path" : name, value]);
     }
+    return {rows, expandable};
   }
-  const options = {full: false, expandable};
+  const lower = collect(machine), upper = collect(user);
+  const context = {...base};
+  for (const [key, [, value]] of upper.rows) {
+    if (coreNames.has(key) && !lower.rows.has(key)) context[key] = value;
+  }
+  const resolved = windowsEnvironment(Object.fromEntries(lower.rows.values()), context,
+    {full: false, expandable: lower.expandable});
   const parent = {...base};
-  if (prior.size) {
-    const overlay = new Map(Array.from(rows, ([key, [, value]]) => [key, value]));
-    const resolved = windowsEnvironment(Object.fromEntries([...overlay, ...prior]), base, options);
-    for (const [name, value] of Object.entries(resolved)) {
-      if (prior.has(name.toUpperCase())) parent[name.toUpperCase()] = value;
-    }
-  }
-  return windowsEnvironment(Object.fromEntries(rows.values()), parent, options);
+  for (const [name, value] of Object.entries(resolved)) parent[name.toUpperCase()] = value;
+  const path = upper.rows.get("PATH");
+  if (resolved.Path && path && !/%PATH%/i.test(path[1])) path[1] = "%PATH%;" + path[1];
+  const overrides = windowsEnvironment(Object.fromEntries(upper.rows.values()), parent,
+    {full: false, expandable: upper.expandable, resolvedBase: lower.rows});
+  const retained = Object.entries(resolved).filter(([name]) => !upper.rows.has(name.toUpperCase()));
+  return {...Object.fromEntries(retained), ...overrides};
 }
 
 const powershellCapture = powershellEncoding + String.raw`

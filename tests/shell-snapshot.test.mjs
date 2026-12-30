@@ -8,6 +8,31 @@ import { test } from "node:test";
 import { cleanupSessionResources, registerSessionResourceCleanup } from "../runtime/node_modules/@earendil-works/pi-ai/dist/index.js";
 import { createShellSnapshots, parseCapturedEnvironment, preferRealExecutables, mergeWindowsRegistry, readWindowsRegistry, windowsEnvironment } from "../runtime/shell-snapshot.mjs";
 
+test("self-reference expands the inherited path first", () => {
+  const env = windowsEnvironment({PATH: "%PATH%;C:\\Tools"}, {Path: "%SystemRoot%\\System32", SystemRoot: "C:\\Windows"});
+  assert.equal(env.PATH, "C:\\Windows\\System32;C:\\Tools");
+});
+
+test("redirected profile paths survive validation", () => {
+  const paths = {APPDATA: "\\\\fileserver\\profiles\\roaming", USERPROFILE: "\\\\fileserver\\users\\alice"};
+  const env = windowsEnvironment(paths, {});
+  for (const [key, value] of Object.entries(paths)) assert.equal(env[key], value);
+});
+
+test("profile too long for derived paths uses short defaults", () => {
+  for (const values of [{APPDATA: "%MISSING%"}, {}]) {
+    const env = windowsEnvironment(values, {USERPROFILE: "C:\\" + "a".repeat(32764)});
+    assert.equal(env.APPDATA, "C:\\Users\\Default\\AppData\\Roaming");
+    assert.ok(!Object.values(env).includes("%MISSING%"));
+  }
+});
+
+test("user self-reference preserves machine literal", () => {
+  const machine = [{name: "REVIEW_VAR", value: "%SystemDrive%\\Literal", kind: "REG_SZ"}];
+  const user = [{name: "REVIEW_VAR", value: "%REVIEW_VAR%\\Extra", kind: "REG_EXPAND_SZ"}];
+  assert.equal(mergeWindowsRegistry({machine, user}, {SystemDrive: "C:"}).REVIEW_VAR, "%SystemDrive%\\Literal\\Extra");
+});
+
 test("Windows overlays resolve nested references without changing unrelated percent signs", () => {
   const env = windowsEnvironment({
     PROGRAMDATA: "old", ProgramData: "%data%", data: "%SystemDrive%\\ProgramData",
