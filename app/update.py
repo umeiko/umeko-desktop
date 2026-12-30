@@ -22,6 +22,31 @@ from .startup_scheduler import DEFAULT_PHASE3_DELAY_MS, env_delay_ms, record_sta
 from .windows_job import detach_subprocess, IDLE_PRIORITY_CLASS, manage_low_priority_qprocess, manage_qprocess
 
 
+def _installer_alive(proc, ready_pid):
+    if type(ready_pid) is not int or ready_pid <= 0 or proc.poll() is not None:
+        return False
+    if ready_pid == proc.pid:
+        return True  # poll() already checked the actual installer handle.
+    if os.name != 'nt' or ready_pid > 0xffffffff:
+        return False
+
+    # Windows venv launchers wait for a separate Python process to exit.
+    from .update_windows import WindowsAPI
+    try:
+        api = WindowsAPI()
+        handle = api.open_parent(ready_pid)
+        try:
+            return (handle is not None
+                    and any(pid == ready_pid and parent == proc.pid
+                            for pid, parent, _ in api._process_records())
+                    and api.wait(handle, 0) == 'timeout'
+                    and proc.poll() is None)
+        finally:
+            api.close(handle)
+    except OSError:
+        return False
+
+
 def is_msi_install():
     """Only the MSI installs this marker next to the executable."""
     return (sys.platform == 'win32' and getattr(sys, 'frozen', False)
@@ -465,7 +490,7 @@ class AppUpdater(QObject):
             pid = json.loads(Path(str(self.job_file) + '.ready').read_text(encoding='utf-8'))['pid']
         except (OSError, ValueError, KeyError, TypeError):
             return  # The child may still be writing the marker.
-        if pid != child.pid:
+        if not _installer_alive(child, pid):
             return self._abort_handoff(failed)
         # Let an immediately exiting child report its status without blocking Qt.
         if self._ready_since is None:
@@ -479,14 +504,14 @@ class AppUpdater(QObject):
             self.controller.persist_shutdown_recovery('update_restart')
         except (OSError, RuntimeError):
             return self._abort_handoff('无法保存任务恢复记录，当前程序保持运行。')
-        if child.poll() is not None:
+        if not _installer_alive(child, pid):
             return self._abort_handoff(failed)
         commit = Path(str(self.job_file) + '.commit')
         try:
             save_job(commit, dict(confirmed=True))
         except (OSError, RuntimeError):
             return self._abort_handoff('无法确认安装交接，当前程序保持运行。')
-        if child.poll() is not None:
+        if not _installer_alive(child, pid):
             return self._abort_handoff(failed)
         detach_subprocess(child)
         self._installer = None

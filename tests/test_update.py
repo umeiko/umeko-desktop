@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from PySide6.QtCore import QCoreApplication, QObject, QProcess
 from PySide6.QtTest import QTest
-from app.update import AppUpdater, UpdateInstaller
+from app.update import AppUpdater, UpdateInstaller, _installer_alive
 from app.pi_runtime import node_executable
 
 APP = QCoreApplication.instance() or QCoreApplication([])
@@ -88,18 +88,54 @@ runpy.run_path('main.py', run_name='__main__')
             events = []
             updater.changed.connect(events.append)
             code = ("import os,sys,json,pathlib; "
+                    "pathlib.Path(sys.argv[-1]+'.identity').write_text(json.dumps([os.getpid(),os.getppid()])); "
                     "pathlib.Path(sys.argv[-1]+'.ready').write_text(json.dumps(dict(pid=os.getpid())))")
             updater.job_file.write_text(json.dumps(dict(helperExe=sys.executable, helperArgs=['-c',code])))
             with patch('app.update.QGuiApplication.instance') as app:
                 self.assertTrue(updater.launch_installer())
                 child = updater._installer
+                self.assertEqual(child.wait(timeout=10), 0)
+                pid, parent = json.loads(Path(str(updater.job_file)+'.identity').read_text())
+                if os.name == 'nt' and pid != child.pid:
+                    self.assertEqual(parent, child.pid)
+                else:
+                    self.assertEqual(pid, child.pid)
+                self.assertEqual(json.loads(Path(str(updater.job_file)+'.ready').read_text()), {'pid':pid})
                 self.wait(lambda: updater.state == 'error')
-                self.assertEqual(json.loads(Path(str(updater.job_file)+'.ready').read_text()), {'pid':child.pid})
+                self.assertFalse(Path(str(updater.job_file)+'.commit').exists())
                 self.assertFalse(events[-1]['busy'])
                 self.assertFalse(updater.handoff_active())
                 host.hideForUpdate.assert_not_called()
                 host.close.assert_not_called()
                 app.return_value.quit.assert_not_called()
+
+    def test_live_installer_accepts_real_pid_and_rejects_foreign_pid(self):
+        code = "import os,sys; print(os.getpid(), flush=True); sys.stdin.read()"
+        with subprocess.Popen([sys.executable, '-c', code], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as proc:
+            pid = int(proc.stdout.readline())
+            self.assertTrue(_installer_alive(proc, pid))
+            self.assertFalse(_installer_alive(proc, os.getpid()))
+            proc.stdin.close()
+            self.assertEqual(proc.wait(timeout=10), 0)
+            self.assertFalse(_installer_alive(proc, pid))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows launcher handoff')
+    def test_live_launcher_cannot_commit_for_exited_installer(self):
+        code = """
+import subprocess, sys
+child = subprocess.Popen([sys.executable, '-c', 'pass'], creationflags=subprocess.CREATE_NO_WINDOW)
+child.wait(timeout=10)
+print(child.pid, flush=True)
+sys.stdin.read()
+"""
+        with subprocess.Popen([sys._base_executable, '-c', code], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True,
+                              creationflags=subprocess.CREATE_NO_WINDOW) as launcher:
+            pid = int(launcher.stdout.readline())
+            self.assertIsNone(launcher.poll())
+            self.assertFalse(_installer_alive(launcher, pid))
 
     def test_click_during_staging_joins_worker_and_reuses_runtime(self):
         self.exercise_staging('join')
