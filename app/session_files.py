@@ -540,8 +540,10 @@ class SessionFiles(QObject):
             ids = {row['id'] for row in value['deleted']}
             clear_current = b._view.id in ids or bool(context['project'] and not value['errors'] and b.store.data['activeProject'] == context['project'])
             self.deleted.update(ids)
-            for identifier in ids:
-                b._draft_cache.delete_owner(identifier)
+            draft_cache = getattr(b, "_draft_cache", None)
+            if draft_cache is not None:
+                for identifier in ids:
+                    draft_cache.delete_owner(identifier)
             b.quoteMem.clear_injections(ids)
             if getattr(b, '_task_recovery', None) is not None:
                 b._task_recovery.clear_sessions(ids)
@@ -557,8 +559,8 @@ class SessionFiles(QObject):
             for record in context['records']:
                 if record.id in ids or not value['errors'] and (not record.id or context['cowork']):
                     record.draft_deleted = True
-                    if not record.id and record.draft_scope:
-                        b._draft_cache.delete_scope(record.draft_scope)
+                    if draft_cache is not None and not record.id and record.draft_scope:
+                        draft_cache.delete_scope(record.draft_scope)
                     b._conversation_views.discard(record.key)
                     b._pool._clear_body(record)
                     record.messages, record.history, record.tree = [], [], []

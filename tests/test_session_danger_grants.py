@@ -113,6 +113,24 @@ class SessionDangerGrantTests(unittest.TestCase):
         self.assertFalse(self.backend.dangerousAllowed)
         self.assertTrue(self.backend.pendingApproval)
 
+    def test_archive_cleans_drafts_only_on_archive(self):
+        cache = self.backend._draft_cache = Mock()
+        self.backend.archiveSession("chat-a", True)
+        self.backend.archiveSession("chat-a", False)
+        cache.delete_owner.assert_called_once_with("chat-a", drafts_only=True)
+
+    def test_draft_shutdown_without_and_with_coordinator(self):
+        self.backend._finish_drafts()
+        cache = self.backend._draft_cache = Mock()
+        self.backend._finish_drafts()
+        cache.close.assert_called_once_with()
+
+    def test_archive_propagates_draft_cleanup_errors(self):
+        cache = self.backend._draft_cache = Mock()
+        cache.delete_owner.side_effect = OSError("draft cleanup failed")
+        with self.assertRaisesRegex(OSError, "draft cleanup failed"):
+            self.backend.archiveSession("chat-a", True)
+
     def test_archive_and_unarchive_never_restore_grants(self):
         self.grant()
         self.backend.archiveSession("chat-a", True)

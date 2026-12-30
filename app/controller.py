@@ -1219,15 +1219,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if previous is not record and voice is not None and voice.destination != 'global':
             voice.cancel()
         self.viewAboutToChange.emit()
-        self._save_draft(previous)
-        self._draft_cache.flush()
+        draft_cache = getattr(self, "_draft_cache", None)
+        if draft_cache is not None:
+            self._save_draft(previous)
+            draft_cache.flush()
         if previous is not record and not previous.cowork:
             for attachment in previous.attachments:
                 if attachment.get('localFile') and attachment.get('kind') == 'image':
                     attachment.pop('data', None)
-        self._load_draft(record)
-        self._composer_generation += 1
-        self._promoted_binding = None
+        if draft_cache is not None:
+            self._load_draft(record)
+            self._composer_generation += 1
+            self._promoted_binding = None
         self._chat_state.submit()
         previous_approval = self._dangerous_allowed(self._view)
         settings = self.store.data
@@ -1270,7 +1273,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.messageModelChanged.emit()
             self.messageCountChanged.emit()
         self._pool.touch(record, current=True, dirty=False)
-        if previous is not record and not previous.id and not previous.cowork:
+        if draft_cache is not None and previous is not record and not previous.id and not previous.cowork:
             self._trim_workspace_slots()
         # The Cowork landing page has no instance or folder. Visiting it
         # must not clear the active coding project (or persist an empty one).
@@ -1552,7 +1555,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(result=bool)
     def deferPaneDismiss(self):
-        if not self._composing.intersection({'side', 'subagent', 'global_agent'}):
+        composing = getattr(self, "_composing", None)
+        if not composing or not composing.intersection({'side', 'subagent', 'global_agent'}):
             return False
         return self._defer_composer_navigation(self.paneDismissReady.emit)
 
@@ -1564,7 +1568,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             navigate()
 
     def _defer_composer_navigation(self, navigate):
-        if not self._composing:
+        if not getattr(self, "_composing", None):
             self._pending_navigation = None
             return False
         self._pending_navigation = navigate
@@ -1578,7 +1582,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.toast.emit('草稿保存失败，请检查存储空间或清理旧草稿')
 
     def _finish_drafts(self):
-        self._draft_cache.close()
+        draft_cache = getattr(self, "_draft_cache", None)
+        if draft_cache is not None:
+            draft_cache.close()
 
     def _draft_scope(self, record, kind='session', child=''):
         stable = ScopeKey.session(record, kind, child)
@@ -1595,7 +1601,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         target = ScopeKey.session(record)
         if not target or not old_scope or old_scope.kind != 'workspace_draft' or record.draft_deleted:
             return
-        if not self._draft_cache.migrate(old_scope, target):
+        draft_cache = getattr(self, "_draft_cache", None)
+        if draft_cache is None:
+            return
+        if not draft_cache.migrate(old_scope, target):
             # A conflicting UUID already owns its input. Leave the unsent
             # workspace draft accessible and bind the existing session snapshot.
             self._draft_save_failed('migration')
@@ -2751,8 +2760,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         key = (path, runtime) if external else path
         scope = ScopeKey.for_workspace(self, path, '', runtime)
         explicit_draft = selected is not None
-        if not fresh and not selected:
-            rows = self._draft_cache.list_workspace(scope.owner, runtime)
+        draft_cache = getattr(self, "_draft_cache", None)
+        if draft_cache is None and explicit_draft:
+            return False
+        if draft_cache is not None and not fresh and not selected:
+            rows = draft_cache.list_workspace(scope.owner, runtime)
             selected = rows[0] if rows else None
         candidates = [r for r in reversed(self._pool.records.values())
                       if not r.cowork and not r.draft_deleted
@@ -2760,8 +2772,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                       and r.draft_scope and r.draft_scope.owner == scope.owner]
         if selected:
             record = next((r for r in candidates if r.draft_scope == selected), None)
+        elif draft_cache is None:
+            record = None
         else:
-            occupied = self._draft_cache.occupied_workspaces()
+            occupied = draft_cache.occupied_workspaces()
             record = next((r for r in candidates if not r.id and not r.messages
                            and r.transcript is None and not r.extension_modes and not r.pi_capabilities
                            and r.workspace == path and not r.draft and not r.attachments
@@ -2785,7 +2799,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             # Open its editor directly when the user chooses the saved draft.
             for agent_id, row in record.subagents.items():
                 if row.get('recoveredDraft'):
-                    child = self._draft_cache.get(self._draft_scope(record, 'subagent', agent_id))
+                    child = draft_cache.get(self._draft_scope(record, 'subagent', agent_id))
                     if child.get('text') or child.get('attachments'):
                         self.subagents.open(agent_id)
                         break
@@ -2837,8 +2851,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if archived and self._view.id == session_id:
             self._clear_current()
         record = self._pool.find(session_id)
-        if archived:
-            self._draft_cache.delete_owner(session_id, drafts_only=True)
+        draft_cache = getattr(self, "_draft_cache", None)
+        if archived and draft_cache is not None:
+            draft_cache.delete_owner(session_id, drafts_only=True)
         if archived and record:
             record.draft, record.attachments = '', []
             record.draft_loaded = record.draft_read_failed = False
@@ -5638,7 +5653,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if not fingerprints_ready(self, record.attachments, current=lambda: self._view.attachments,
                                   scope=lambda: self._draft_scope(self._view)) or self._view is not record:
             return False
-        if self._composing or getattr(record, '_image_submission', None):
+        if getattr(self, "_composing", None) or getattr(record, '_image_submission', None):
             return False
         items = [dict(item) for item in record.attachments]
         if not any(item.get('kind') == 'image' and item.get('localFile') and not item.get('data')
@@ -5713,11 +5728,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 record = self._view
                 empty = not record.draft and not record.attachments
                 self._restore_pending_prompts(record, [entry])
-                if empty and record.draft == entry.get("text"):
+                draft_cache = getattr(self, "_draft_cache", None)
+                if empty and record.draft == entry.get("text") and draft_cache is not None:
                     from .chat_state import DraftSubmission
                     scope = self._draft_scope(record)
                     record._queued_edit = DraftSubmission(
-                        scope, self._draft_cache.get(scope).get("revision"), item_id, text=record.draft)
+                        scope, draft_cache.get(scope).get("revision"), item_id, text=record.draft)
                 self.chatChanged.emit()
                 return
         if any(row.get("id") == item_id for row in self._view.queue):
