@@ -891,6 +891,12 @@ def run(output=None):
             window.hide()
             app.quit()
             backend.close()
+            # Destroy the bindings while their context objects still exist.
+            from shiboken6 import delete
+            delete(window)
+            delete(engine)
+            app.processEvents()
+        assert not notices, notices[-20:]
 
 
 if __name__ == '__main__':

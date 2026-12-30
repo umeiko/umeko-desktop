@@ -158,6 +158,16 @@ def run_case(bad_hash, blocked=False, exit_action='launch', delete_archive=True,
             click(retry)
         wait_for('complete', 'error')
         assert installer.status['state'] == ('error' if bad_hash else 'complete'), installer.status
+        if bad_hash:
+            assert installer.status['message'] == '安装包已改变，SHA-256 校验失败'
+            assert window.property('statusText') == installer.status['message']
+            installer.job['language'] = 'en'
+            installer.changed.emit()
+            message = window.property('statusText')
+            assert message == 'The installation package has changed. SHA-256 verification failed.', message
+            assert not any('\u3400' <= char <= '\u9fff' for char in message), message
+            installer.job.pop('language')
+            installer.changed.emit()
         assert not retry.isVisible()
         expected_icon = 'yanami-installer-error.png' if bad_hash else 'yanami-installer.png'
         assert find('installerMascot').property('source').toString().endswith(expected_icon)

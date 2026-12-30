@@ -284,6 +284,35 @@ test('missing installer QML or runtime libraries force a fresh copy', async t =>
   }
 });
 
+test('prepare restores missing or truncated files throughout the staged runtime', async t => {
+  const {job,jobFile} = await fixture(t,zip(entries()));
+  job.resourceRelative = '_internal';
+  const files = ['PySide6/Qt6Network.dll','base_library.zip','app/qml/english.js'];
+  for (const name of [...files,'build-info.json','app/qml/Installer.qml','runtime/node/node.exe',
+                      'runtime/update-engine.mjs','runtime/update-cleanup.mjs']) {
+    const file = path.join(job.installDir,job.resourceRelative,name);
+    await fs.mkdir(path.dirname(file),{recursive:true});
+    await fs.writeFile(file,'original');
+  }
+  await prepare(job,jobFile);
+  const {helperExe} = JSON.parse(await fs.readFile(jobFile,'utf8'));
+  const staged = name => path.join(path.dirname(helperExe),job.resourceRelative,name);
+  for (const name of files) {
+    await fs.unlink(staged(name));
+    await prepare(job,jobFile);
+    assert.equal(await fs.readFile(staged(name),'utf8'),'original');
+  }
+  await fs.truncate(staged('base_library.zip'),1);
+  await prepare(job,jobFile);
+  assert.equal(await fs.readFile(staged('base_library.zip'),'utf8'),'original');
+  const external = path.join(job.installDir,job.resourceRelative,'PySide6');
+  await fs.rm(staged('PySide6'),{recursive:true});
+  await fs.symlink(external,staged('PySide6'),process.platform === 'win32' ? 'junction' : 'dir');
+  await prepare(job,jobFile);
+  assert.ok((await fs.lstat(staged('PySide6'))).isDirectory());
+  assert.equal(await fs.readFile(staged(files[0]),'utf8'),'original');
+});
+
 test('a warm click reports contention without waiting behind another installer',async t=>{
   const {job,jobFile}=await fixture(t,zip(entries()));
   await fs.writeFile(path.join(job.installDir,'build-info.json'),JSON.stringify(info));

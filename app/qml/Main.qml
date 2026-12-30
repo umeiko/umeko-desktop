@@ -2327,14 +2327,17 @@ ApplicationWindow {
                 AppUpdateBadge { id: appUpdateBadge; anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter }
             }
             }
-            ConversationSearch {
-                id: searchPane; objectName: "sidebarSearchPane"
+            Item {
+                objectName: "sidebarSearchPane"
                 anchors.fill: parent; anchors.bottomMargin: searchVersion.height + 12
                 visible: window.searchVisible
-                onBackRequested: window.closeConversationSearch(false)
-                onDismissRequested: window.closeConversationSearch(false)
-                onNewChatRequested: window.startChat()
-                onResultRequested: row => { window.closeConversationSearch(false); chatCover.begin(); backend.chatSearch.open(row) }
+                ConversationSearch {
+                    id: searchPane; anchors.fill: parent
+                    onBackRequested: window.closeConversationSearch(false)
+                    onDismissRequested: window.closeConversationSearch(false)
+                    onNewChatRequested: window.startChat()
+                    onResultRequested: row => { window.closeConversationSearch(false); chatCover.begin(); backend.chatSearch.open(row) }
+                }
             }
             AppUpdateBadge {
                 id: searchVersion; objectName: "searchAppVersion"

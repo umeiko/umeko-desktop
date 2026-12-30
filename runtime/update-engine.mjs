@@ -798,7 +798,7 @@ function installerFile(source, resources) {
   if (relative.startsWith('runtime/'))
     return ['runtime/node','runtime/node/node.exe','runtime/update-engine.mjs','runtime/update-cleanup.mjs'].includes(relative);
   if (relative.startsWith('app/'))
-    return ['app/icons','app/qml','app/qml/Installer.qml'].includes(relative) || relative.startsWith('app/icons/');
+    return ['app/icons','app/qml','app/qml/Installer.qml','app/qml/english.js'].includes(relative) || relative.startsWith('app/icons/');
   return true;
 }
 
@@ -840,6 +840,45 @@ async function runtimeIdentity(job, install, files, root) {
   return JSON.stringify([install,job.version,job.sha256,job.archive,stamps]);
 }
 
+// Enumerate the filtered copy, never following directory links. Bundle links
+// (notably macOS frameworks) must resolve inside the helper and stay unchanged.
+async function runtimeManifest(root) {
+  const entries = new Map();
+  async function visit(directory) {
+    const children = await fsp.readdir(directory, {withFileTypes:true});
+    const files = [];
+    for (const child of children) {
+      const file = path.join(directory,child.name);
+      const name = path.relative(root,file);
+      if (child.isSymbolicLink()) {
+        if (!insideDirectory(root,await fsp.realpath(file))) throw Error('安装任务无效');
+        entries.set(name,await fsp.readlink(file));
+      } else if (child.isDirectory()) {
+        await visit(file);
+      } else if (child.isFile()) {
+        files.push(name);
+      } else throw Error('安装任务无效');
+    }
+    // Bound outstanding metadata requests even for large Qt/Python bundles.
+    for (let i = 0; i < files.length; i += 64) {
+      await Promise.all(files.slice(i,i+64).map(async name=>{
+        const stat = await fsp.lstat(path.join(root,name));
+        if (!stat.isFile()) throw Error('安装任务无效');
+        entries.set(name,stat.size);
+      }));
+    }
+  }
+  await visit(root);
+  return entries;
+}
+
+async function matchesRuntimeManifest(root, saved) {
+  if (!Array.isArray(saved) || !saved.length) return false;
+  const current = await runtimeManifest(root);
+  // The preflight may create additional files after staging.
+  return saved.every(([name,value])=>current.has(name) && current.get(name) === value);
+}
+
 export async function prepare(job, jobFile) {
   const install = await fsp.realpath(job.installDir), executable = await fsp.realpath(job.executable);
   if (job.profileDir) {
@@ -866,7 +905,7 @@ export async function prepare(job, jobFile) {
       if (!saved || saved.source !== source || (await fsp.lstat(helper)).isSymbolicLink())
         throw Error('安装任务已存在，请重新下载');
       const current = await runtimeIdentity(job,install,files,helper).catch(()=>null);
-      if (!current || saved.runtime !== current)
+      if (!current || saved.runtime !== current || !await matchesRuntimeManifest(helper,saved.manifest).catch(()=>false))
         await fsp.rm(helper,{recursive:true,force:true});
     }
     if (!await exists(helper)) {
@@ -874,7 +913,8 @@ export async function prepare(job, jobFile) {
       try {
         await fsp.cp(install,helper,{recursive:true,dereference:false,verbatimSymlinks:true,preserveTimestamps:true,
           filter:process.platform === 'win32' ? file=>installerFile(file,resources) : undefined});
-        await writeJSON(receipt,{source,runtime:await runtimeIdentity(job,install,files,helper)});
+        await writeJSON(receipt,{source,runtime:await runtimeIdentity(job,install,files,helper),
+          manifest:Array.from(await runtimeManifest(helper))});
       } catch (error) {
         await fsp.rm(helper,{recursive:true,force:true}).catch(()=>{});
         throw error;
