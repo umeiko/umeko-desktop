@@ -144,6 +144,8 @@ test("repeated failures preserve JSON and reset on success, user input and sessi
     isError: true, details, structuredContent, content });
   assert.equal(fail(), undefined);
   assert.equal(fail(" file "), undefined);
+  assert.equal(fail(), undefined);
+  assert.equal(fail(), undefined);
   for (const attempt of [3, 4]) {
     const result = fail();
     assert.equal(result.content.length, 2, String(attempt));
@@ -168,6 +170,48 @@ test("repeated failures preserve JSON and reset on success, user input and sessi
   assert.ok(fail());
   handlers.session_start();
   assert.equal(fail(), undefined);
+});
+
+function failureHandler() {
+  const handlers = {};
+  toolFailureExtension({ on(name, handler) { handlers[name] = handler; } });
+  return (texts, details, toolName = "bash", input = { command: "run" }) =>
+    handlers.tool_result({ toolName, input, isError: true, details,
+      content: texts.map(text => ({ type: "text", text })) });
+}
+
+test("failure signatures distinguish earlier error blocks", () => {
+  const fail = failureHandler();
+  for (const line of [10, 20, 30]) assert.equal(fail(["line " + line, "failed"]), undefined);
+});
+
+test("failure signatures distinguish structured errors even with generic text", () => {
+  for (const field of ["exit_code", "exitCode", "code", "status", "error", "reason"]) {
+    const fail = failureHandler();
+    for (const value of [1, 2, 2]) assert.equal(fail(["failed"], { [field]: value }), undefined, field);
+    assert.ok(fail(["failed"], { [field]: 2 }), field);
+  }
+});
+
+test("failure signatures retain indentation in tool inputs", () => {
+  const fail = failureHandler();
+  for (const spaces of [10, 20, 30]) {
+    assert.equal(fail(["failed"], {}, "write", { path: "example.py", content: " ".repeat(spaces) + "pass" }), undefined);
+  }
+});
+
+test("failure signatures preserve PID filenames and normalize process diagnostics", () => {
+  const fail = failureHandler();
+  for (const suffix of [".log", ".txt", "_out", "-out", "/out", "\\out", "out"]) {
+    for (const i of [1, 2, 3, 4]) assert.equal(fail(["missing PID=" + i + suffix]), undefined);
+  }
+  for (const message of ["PID=# missing", "pid: #, failed", "(pid=#)"]) {
+    for (const pid of [1001, 1002, 1003]) {
+      assert.equal(Boolean(fail([message.replace("#", pid), "failed"], {
+        pid, jobId: String(pid), durationMs: pid, error: { code: 1, timestamp: pid },
+      })), pid === 1003);
+    }
+  }
 });
 
 function bashFailures() {
