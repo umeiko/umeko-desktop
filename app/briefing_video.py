@@ -24,7 +24,7 @@ from umeko_provider_sdk import request_scope
 
 from . import briefing_speech as speech
 from .local_provider_deployment import PROVIDERS
-from .multimodal_settings import is_irodori_provider, provider_models, speech_voices
+from .multimodal_settings import IRODORI_CAPABILITY, is_irodori_provider, provider_models, speech_voices
 from .pi_runtime import node_environment, node_executable
 from .windows_job import assign_subprocess
 
@@ -94,12 +94,14 @@ def narrators(data):
     current = data.get('multimodal', {}).get('speech', {})
     choices = []
     for provider in data.get('providers', []):
-        spec = PROVIDERS.get(provider.get('localCapability'))
-        if not spec or spec.kind != 'speech' or provider.get('pluginId') != spec.plugin:
+        external = is_irodori_provider(provider)
+        capability = IRODORI_CAPABILITY if external else provider.get('localCapability')
+        spec = PROVIDERS.get(capability)
+        if not spec or spec.kind != 'speech' or (not external and provider.get('pluginId') != spec.plugin):
             continue
         if provider.get('api') not in ('plugin', 'speech'):
             continue
-        if is_irodori_provider(provider):
+        if external:
             from .irodori_tts import is_irodori_config_ready, normalize_irodori_config
             if not is_irodori_config_ready(normalize_irodori_config(provider.get('irodori'))):
                 continue
@@ -112,7 +114,7 @@ def narrators(data):
                     current.get('providerId'), current.get('model'), current.get('voice'))
                 choices.append({**row, 'key': key, 'providerId': provider['id'],
                                 'providerName': provider['name'], 'model': model, 'default': selected,
-                                'capability': provider['localCapability']})
+                                'capability': capability})
     return sorted(choices, key=lambda row: not row['default'])
 
 

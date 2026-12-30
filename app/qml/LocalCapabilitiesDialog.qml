@@ -174,6 +174,11 @@ PidPopup {
         search.clear()
         browser.select("all")
     }
+    function resetMissingPackage() {
+        if (packageId && !packages.some(group => group.id === packageId))
+            packageId = ""
+    }
+    onPackagesChanged: Qt.callLater(resetMissingPackage)
     onPackageIdChanged: {
         if (packageId === "speech-irodori-service" && manager.rows.length
                 && !packages.some(group => group.id === packageId)) {

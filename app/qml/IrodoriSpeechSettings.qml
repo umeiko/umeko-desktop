@@ -367,8 +367,10 @@ ColumnLayout {
                     parts.push((root.discovered.tokenizer ? "✓ " : "○ ") + "Tokenizer")
                     parts.push((root.discovered.fastDecoder ? "✓ " : "○ ") + "Fast-Decoder 24k")
                     parts.push((root.discovered.distilledDecoder ? "✓ " : "○ ") + "Distilled 48k")
+                    const messages = (root.discovered.diagnostics || []).map(item =>
+                        I18n.t(item.template).replace(/%([12])/g, (_, index) => item.args[Number(index) - 1]))
                     return I18n.t("本地资产检测：") + parts.join("  ·  ")
-                        + (root.state.discoveryWarning ? "\n" + root.state.discoveryWarning : "")
+                        + (messages.length ? "\n" + messages.join("\n") : "")
                 }
             }
         }

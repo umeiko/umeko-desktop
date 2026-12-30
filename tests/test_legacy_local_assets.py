@@ -22,6 +22,22 @@ from app.windows_job import run_managed
 
 
 class LegacyLocalAssetsTests(unittest.TestCase):
+    def test_irodori_source_size_takes_precedence(self):
+        from app.legacy_local_assets import _irodori
+
+        with TemporaryDirectory() as directory:
+            state = Path(directory)
+            path = state / 'Irodori-TTS-v5-Small-ZH' / 'model.safetensors'
+            path.parent.mkdir()
+            rows = {'irodori-zh': {'source': {'bytes': 3}, 'downloadBytes': 1}}
+            sources = {}
+            path.write_bytes(b'x')
+            _irodori(sources, state, rows)
+            self.assertEqual(sources, {})
+            path.write_bytes(b'abc')
+            _irodori(sources, state, rows)
+            self.assertEqual(sources['irodori-zh']['archive'], str(path))
+
     def remote_manager(self, directory, enabled=True):
         self.app = QCoreApplication.instance() or QCoreApplication([])
 

@@ -207,7 +207,7 @@ def _irodori(sources, state, rows):
         for folder in (state, state / 'models'):
             path = folder / relative
             if (not any(_redirected(part) for part in (state, folder, path.parent, path))
-                    and _file(path, row.get('downloadBytes') or None)):
+                    and _file(path, (row.get('source') or {}).get('bytes', row.get('downloadBytes')) or None)):
                 sources.setdefault(key, {'archive': str(path)})
                 break
 

@@ -27,6 +27,7 @@ from .update_proxy import system_proxy
 from .windows_job import assign_subprocess, run_managed
 
 
+IRODORI_SHARED_WEIGHTS = frozenset(('irodori-zh', 'irodori-ja', 'irodori-codec', 'irodori-tokenizer'))
 OCR_CAPABILITIES = frozenset(('quick-ocr', 'complex-ocr'))
 READY = ('installed', 'bundled')
 DOWNLOAD_OPERATIONS = ('download', 'update', 'installProvider', 'deploy')
@@ -585,6 +586,13 @@ class LocalCapabilities(QObject):
             row = updates.managed_copy(self._rows.get(identifier, {}))
             if not row.get('removable') or row.get('capability') in ('provider-package', 'html-slides'):
                 return result('not_removable')
+        if capability == 'speech-irodori' and asset in IRODORI_SHARED_WEIGHTS:
+            iro = getattr(self.b, 'irodoriTts', None)
+            if iro is not None and iro.activity == 'running':
+                target = updates.managed_copy(self._rows[asset]).get('directory')
+                directory = Path(target) if target else self._root / 'weights' / asset
+                if iro.uses_managed_asset(directory.resolve()):
+                    return result('speech_running')
         if reason := self._reason(capability, asset, operation):
             return result(reason)
         voice = getattr(self.b, 'voiceInput', None)
@@ -1639,6 +1647,14 @@ class LocalCapabilities(QObject):
             raise ValueError('本地能力目录与请求不匹配 / Asset library root mismatch')
         platform = snapshot['platform']
         rows = {row['id']: row for row in snapshot['assets']}
+        iro = getattr(self.b, 'irodoriTts', None)
+        if iro is not None:
+            # Publish one snapshot for both settings and synthesis workers.
+            weights = root.resolve() / 'weights'
+            iro.server.asset_catalog = {
+                weights / key / row['version'] / 'all': row
+                for key, row in rows.items() if key in IRODORI_SHARED_WEIGHTS and row.get('version')
+            }
         iro_rows = self._irodori_runtime_rows(selected_root)
         if iro_rows:
             for key, value in iro_rows.items():

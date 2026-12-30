@@ -182,6 +182,13 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         assert find(overlay, 'localCapabilityPackage_speech-qwen3') is None
         dialog.setProperty('packageId', 'speech-irodori-service')
         QTest.qWait(120)
+        manager._deployment.uninstall('speech-irodori-service')
+        until(lambda: dialog.property('packageId') == '', message='Removed service detail stayed open')
+        assert find(overlay, 'localCapabilityPackage_speech-irodori-service') is None
+        backend.irodoriTts.configure_dict({'modelDir': work.name})
+        until(lambda: find(overlay, 'localCapabilityPackage_speech-irodori-service') is not None)
+        dialog.setProperty('packageId', 'speech-irodori-service')
+        QTest.qWait(120)
         assert require(overlay, 'configureIrodoriFromLocalCapabilities').isVisible()
         assert QMetaObject.invokeMethod(require(overlay, 'configureIrodoriFromLocalCapabilities'), 'clicked')
         until(lambda: find(window.contentItem(), 'irodoriSpeechSettings') is not None
@@ -300,6 +307,8 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         backend.setLanguage('en')
         QTest.qWait(150)
         assert badge.childItems()[0].property('text') == 'External service'
+        summary = require(window.contentItem(), 'irodoriDiscoverySummary').property('text')
+        assert 'Missing, empty or invalid files:' in summary and '请检查' not in summary, summary
         assert 'Expressive' in str(expr_switch.property('text')) or 'expressive' in str(expr_switch.property('text'))
 
         # Verify restart persistence on disk

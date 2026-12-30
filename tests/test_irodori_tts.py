@@ -213,6 +213,106 @@ class IrodoriTtsTests(unittest.TestCase):
                     finally:
                         path.unlink()
 
+    def _managed_files(self, root):
+        paths = {}
+        for asset, name in [('zh', 'model.safetensors'), ('ja', 'model.safetensors'),
+                            ('codec', 'weights.pth'), ('tokenizer', 'tokenizer.json')]:
+            path = root / 'weights' / ('irodori-' + asset) / '0.2.0' / 'all' / name
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'fixture')
+            paths[asset] = path.resolve()
+        (root / ('iro.exe' if os.name == 'nt' else 'iro')).write_bytes(b'iro')
+        return paths
+
+    def test_managed_language_selects_only_matching_flow(self):
+        paths = self._managed_files(self.dir)
+        found = inspect_model_dir(str(self.dir))
+        self.assertEqual((found['zhRf'], found['jaMf']), (str(paths['zh']), str(paths['ja'])))
+        manager = IrodoriServerManager(self.dir, IrodoriTtsClient())
+        for lang, flow, serve in [('zh', 'rf', 'rf16-nonuniform-vnni'), ('ja', 'mf', 'mf6-vnni')]:
+            speech = {'model': f'irodori-v5-{lang}-mf', 'language': lang}
+            cmd = manager.build_command({}, speech, found, 17865)
+            self.assertEqual(cmd[cmd.index('--model') + 1], serve)
+            self.assertEqual(cmd[cmd.index(f'--{flow}-checkpoint') + 1], str(paths[lang]))
+            self.assertNotIn(str(paths['ja' if lang == 'zh' else 'zh']), cmd)
+        with self.assertRaisesRegex(ValueError, 'model.safetensors'):
+            manager.build_command({}, {'model': 'irodori-v5-zh-mf'}, dict(found, zhRf=''), 17865)
+
+    def test_incomplete_managed_versions_and_flat_files(self):
+        paths = self._managed_files(self.dir)
+        paths['ja'].unlink()
+        old = paths['zh']
+        newer = old.parents[2] / '0.10.0' / 'all' / old.name
+        newer.parent.mkdir(parents=True)
+        newer.touch()
+        found = inspect_model_dir(str(self.dir))
+        self.assertEqual(found['zhRf'], str(old))
+        self.assertTrue(found['ready'])
+        self.assertFalse(found['discoveryWarning'])
+        catalog = {old.parent: {'state': 'installed', 'source': {'bytes': 100}}}
+        self.assertFalse(inspect_model_dir(str(self.dir), catalog=catalog)['ready'])
+        catalog[old.parent] = {'state': 'incomplete'}
+        self.assertFalse(inspect_model_dir(str(self.dir), catalog=catalog)['ready'])
+        old.unlink()
+        found = inspect_model_dir(str(self.dir))
+        self.assertFalse(found['ready'])
+        self.assertIn('model.safetensors', found['discoveryWarning'])
+        newer.write_bytes(b'x')
+        metadata = {'id': 'irodori-zh', 'version': '0.10.0', 'files': {old.name: {'bytes': 2}}}
+        (newer.parent / 'asset.json').write_text(json.dumps(metadata), encoding='utf8')
+        self.assertFalse(inspect_model_dir(str(self.dir))['ready'])
+        newer.write_bytes(b'xx')
+        self.assertTrue(inspect_model_dir(str(self.dir))['ready'])
+        (newer.parent / 'asset.invalid').touch()
+        self.assertFalse(inspect_model_dir(str(self.dir))['ready'])
+        for key in ('codec', 'tokenizer'):
+            paths[key].write_bytes(b'')
+            (self.dir / paths[key].name).touch()
+            self.assertFalse(inspect_model_dir(str(self.dir))[key])
+
+    def test_external_synthesis_protects_only_selected_managed_assets(self):
+        with self._legacy_controller() as c:
+            manager = c.localCapabilities
+            service = c.irodoriTts
+            paths = self._managed_files(Path(manager.root))
+            for key, path in paths.items():
+                asset = 'irodori-' + key
+                manager._rows[asset] = dict(id=asset, capability='speech-irodori', state='installed',
+                                            removable=True, directory=str(path.parent), version='0.2.0')
+            service.account()['irodori'] = {'deployMode': 'managed'}
+            for lang in ('zh', 'ja'):
+                c.store.data['multimodal']['speech'].update(language=lang, model=f'irodori-v5-{lang}-mf')
+                service.server.begin_call()
+                try:
+                    for key in paths:
+                        blocker = manager.operation_blocker('remove', 'irodori-' + key)
+                        active = key in (lang, 'codec', 'tokenizer')
+                        self.assertEqual(blocker['blocked'], active, blocker)
+                        if active:
+                            self.assertEqual(blocker['reason'], 'speech_running')
+                finally:
+                    service.server.end_call()
+                for key in paths:
+                    self.assertFalse(manager.operation_blocker('remove', 'irodori-' + key)['blocked'])
+
+            # A request can override the selected Japanese profile with a Chinese model.
+            def synthesize(*args, **kwargs):
+                self.assertTrue(manager.operation_blocker('remove', 'irodori-zh')['blocked'])
+                self.assertFalse(manager.operation_blocker('remove', 'irodori-ja')['blocked'])
+                return {'data': b'RIFF'}
+
+            with patch.object(service.server, 'ensure_started', return_value='http://127.0.0.1:8765'), \
+                    patch.object(service.client, 'synthesize', side_effect=synthesize):
+                service.synthesize_for_generation(service.account(), 'irodori-v5-zh-mf', '你好', {'lang': 'zh'})
+            self.assertFalse(manager.operation_blocker('remove', 'irodori-zh')['blocked'])
+
+    def test_discovery_messages_have_english_translations(self):
+        english = (ROOT / 'app/qml/english.js').read_text(encoding='utf8')
+        found = inspect_model_dir(str(self.dir / 'missing'), str(self.dir / 'missing-bin'))
+        self.assertEqual(len(found['diagnostics']), 3)
+        for item in found['diagnostics']:
+            self.assertIn(json.dumps(item['template'], ensure_ascii=False) + ':', english)
+
     def test_unready_narrator_hidden(self):
         from app.irodori_tts import make_irodori_provider_record
         record = make_irodori_provider_record(irodori_cfg={'deployMode': 'url'},

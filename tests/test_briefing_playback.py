@@ -53,6 +53,32 @@ class BriefingPlaybackTests(unittest.TestCase):
         self.backend.send.assert_not_called()
         self.assertFalse(self.backend.gateway.mock_calls)
 
+    def test_external_irodori_playback_with_and_without_plugin_id(self):
+        from app.briefing_video import narrators
+        from app.irodori_tts import make_irodori_provider_record
+
+        provider = make_irodori_provider_record(
+            irodori_cfg={'deployMode': 'url', 'serverUrl': 'http://127.0.0.1:8765'},
+            voices=[{'id': 'one'}])
+        self.backend.store.data['providers'] = [provider]
+        self.backend.irodoriTts = Mock()
+        generate = self.backend.irodoriTts.synthesize_for_generation
+        generate.return_value = {'data': b'RIFFexternal'}
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy), patch.object(self.playback, '_load') as load:
+                if legacy:
+                    provider.pop('pluginId')
+                voice = narrators(self.backend.store.data)[0]
+                self.assertEqual(voice['providerId'], provider['id'])
+                self.playback.play(['正文'], 'zh')
+                self.deliver()
+                generate.assert_called_once_with(provider, voice['model'], '正文',
+                                                 dict(voice='one', format='wav', lang='zh'),
+                                                 cancelled=self.playback._cancelled)
+                generate.reset_mock()
+                load.assert_called_once_with(b'RIFFexternal')
+                self.synthesize.assert_not_called()
+
     def test_sanitize_content_and_ignore_navigation(self):
         text = ('## **头条**\n\n> [本地新闻](https://example.org/story) 和 `AI`。\n\n'
                 '- 支持离线 [查看原文](https://example.org)\n'
