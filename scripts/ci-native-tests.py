@@ -44,6 +44,7 @@ WINDOWS = [
     'tests.test_windows_desktop_job',
     'tests.test_startup_performance',
     'tests.test_windows_command_host',
+    'tests.test_session_scratch',
     'tests.test_runtime_paths',
     'tests.test_pi_management.NativeExtensionTests',
     'tests.test_windows_python_note',

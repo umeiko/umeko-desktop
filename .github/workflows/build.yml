@@ -156,6 +156,7 @@ jobs:
             tests/http-retry-boundary.test.mjs \
             tests/side-chat-bridge.test.mjs \
             tests/system-prompt.test.mjs \
+            tests/session-scratch.test.mjs \
             tests/session-files.test.mjs \
             tests/context-tokens.test.mjs \
             tests/session-archive-foundation.test.mjs \

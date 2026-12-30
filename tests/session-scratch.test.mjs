@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import test from "node:test";
+import { beginHygiene, createScratch, scratchPrompt } from "../runtime/session-scratch.mjs";
+
+function setup(t) {
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), "Pi 中文 "));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "workspace");
+  mkdirSync(cwd);
+  return { cwd, dataDir: join(root, "profile") };
+}
+
+test("unsafe and duplicate IDs stay isolated, with no dynamic path in guidance", t => {
+  const input = setup(t);
+  const first = createScratch(input, input.cwd, "../../evil");
+  const second = createScratch(input, input.cwd, "../../evil");
+  const root = join(input.dataDir, "tmp", "session-scratch");
+  assert.equal(dirname(first.path), root);
+  assert.match(basename(first.path), /^[a-zA-Z0-9_-]+$/);
+  assert.notEqual(first.path, second.path);
+  assert.match(scratchPrompt(first.path), /\$UMEKO_SCRATCH_DIR/);
+  assert.equal(scratchPrompt(first.path), scratchPrompt(second.path));
+  assert.equal(scratchPrompt(), "");
+  assert.equal(createScratch({ ...input, remoteWorkspace: { environment: "ssh", remotePath: "/project" } },
+    input.cwd, "remote"), undefined);
+  const sandbox = createScratch(input, input.cwd, "sandbox", { enabled: true, temp: join(input.dataDir, "sandbox") });
+  assert.equal(dirname(sandbox.path), join(input.dataDir, "sandbox", "session-scratch"));
+  sandbox.dispose();
+  first.dispose();
+  assert.ok(existsSync(second.path));
+  second.dispose();
+});
+
+test("cleanup skips links to the workspace and sweeps only exited owners", t => {
+  const input = setup(t);
+  const first = createScratch(input, input.cwd, "test");
+  const root = dirname(first.path);
+  const sentinel = join(input.cwd, "keep");
+  writeFileSync(sentinel, "keep");
+  rmSync(first.path, { recursive: true });
+  symlinkSync(input.cwd, first.path, process.platform === "win32" ? "junction" : "dir");
+  first.dispose();
+  assert.equal(readFileSync(sentinel, "utf8"), "keep");
+  const pid = execFileSync(process.execPath, ["-p", "process.pid"], { windowsHide: true, encoding: "utf8" }).trim();
+  const stale = join(root, "pi-" + pid + "-old-abc123");
+  mkdirSync(stale);
+  const active = createScratch(input, input.cwd, "active");
+  assert.ok(!existsSync(stale));
+  assert.ok(existsSync(first.path));
+  active.dispose();
+});
+
+test("never allocate under the repo even for a nested project and in-tree data", t => {
+  const { cwd } = setup(t);
+  execFileSync("git", ["init", "-q"], { cwd, windowsHide: true });
+  mkdirSync(join(cwd, "src"));
+  const dataDir = join(cwd, "profile");
+  const scratch = createScratch({ dataDir }, join(cwd, "src"), "session");
+  t.after(() => scratch.dispose());
+  assert.ok(!existsSync(dataDir));
+  assert.ok(!scratch.path.startsWith(cwd));
+});
+
+test("only new temporary paths in a modified Git submission generate a notice", async t => {
+  const { cwd } = setup(t);
+  assert.equal(await beginHygiene(cwd), undefined);
+  execFileSync("git", ["init", "-q"], { cwd, windowsHide: true });
+  writeFileSync(join(cwd, "_repro.py"), "");
+  mkdirSync(join(cwd, "src"));
+  const read = await beginHygiene(cwd);
+  const change = await beginHygiene(cwd);
+  read.tool("read");
+  change.tool("edit");
+  writeFileSync(join(cwd, "src/feature.py"), "");
+  assert.equal(await change.finish(), undefined);
+  const write = await beginHygiene(cwd);
+  write.tool("write");
+  writeFileSync(join(cwd, "src/_repro.py"), "");
+  assert.equal(await read.finish(), undefined);
+  assert.equal(await write.finish(), 'Review new untracked temporary files: "src/_repro.py"');
+});

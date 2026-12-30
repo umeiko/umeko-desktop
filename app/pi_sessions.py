@@ -652,7 +652,8 @@ class PiSessionPool(QObject):
         environment = QProcessEnvironment.systemEnvironment()
         for key in environment.keys():
             if (key.upper() in ("NODE_OPTIONS", "NODE_PATH", "NODE_COMPILE_CACHE", "PI_OFFLINE",
-                                "UMEKO_PI_OUTPUT_DIR", "UMEKO_PI_OUTPUT_WAKE", "PI_SESSION_ID", "PI_SESSION_FILE")
+                                "UMEKO_PI_OUTPUT_DIR", "UMEKO_PI_OUTPUT_WAKE", "UMEKO_SCRATCH_DIR",
+                                "PI_SESSION_ID", "PI_SESSION_FILE")
                     or key.upper().startswith("UMEKO_COMMAND_HOST")
                     or key.upper().endswith(("API_KEY", "ACCESS_TOKEN", "_AK", "_SK", "_SECRET_KEY", "_SECURITY_TOKEN"))):
                 environment.remove(key)
