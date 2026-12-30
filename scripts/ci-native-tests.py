@@ -43,6 +43,7 @@ WINDOWS = [
     # Linux discovery cannot verify Windows QProcess cached/retiring cleanup.
     'tests.test_session_cache.SessionCacheTests.test_windows_cached_and_retiring_kernels_exit_on_app_close',
     'tests.test_windows_desktop_job',
+    'tests.test_windows_startup',
     'tests.test_startup_performance',
     'tests.test_windows_command_host',
     'tests.test_runtime_paths',
