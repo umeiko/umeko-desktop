@@ -39,6 +39,7 @@ import { createSandboxPreparation, resolveOrdinaryBash, prepareSandboxSearch, re
   windowsPowerShellEnabled, windowsShellHints } from "./windows-sandbox.mjs";
 import { createWindowsSandboxMcp } from "./windows-sandbox-mcp.mjs";
 import { DATABASE_SERVER_NAME, LazyDatabaseMcpTransport } from "./database-mcp.mjs";
+import { toolFailureExtension } from "./tool-failures.mjs";
 import { clipText, toolPreview } from "./tool-spill.mjs";
 import { databaseTraceResult, desktopMcp, isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
@@ -744,7 +745,11 @@ const backgroundJobs = createBackgroundJobsExtension({ canStart: () => !checkpoi
     if (owner && cleanup.cleanup !== "done") owner.cleanupFailures.push(cleanup);
   },
 });
-globalThis[Symbol.for("umeko:background-jobs-factory")] = backgroundJobs.childExtension;
+function childCommandExtension(pi) {
+  backgroundJobs.childExtension(pi);
+  toolFailureExtension(pi);
+}
+globalThis[Symbol.for("umeko:background-jobs-factory")] = childCommandExtension;
 registerSessionResourceCleanup(id => {
   backgroundJobs.disposeChild(id)?.catch(error => emit({ type: "notice", message: String(error) }));
 });
@@ -1758,7 +1763,7 @@ async function restoreSubagentSession(child, context, customTools) {
         factory: createToolPermissionExtension({getPolicy:()=>childPermissionPolicy(currentToolPolicy())}) },
       userHooks.extension(true),
       { name: "umeko-control", builtin: true, replaceable: false, factory: auxiliaryVision.toolExtension },
-      { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.childExtension },
+      { name: "background-jobs", builtin: true, replaceable: false, factory: childCommandExtension },
       { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => policy.getShellPath()) },
       ...(!hasRemoteWorkspace(config.remoteWorkspace) ? [{name: "umeko-edit", hidden: true, replaceable: false, factory: editToolExtension}] : []),
       { name: "gateway-continuation", hidden: true, replaceable: false, factory: gatewayRecovery.extension },
@@ -2170,6 +2175,7 @@ async function init(input, testExtensions = []) {
             if (remoteWorkspaceEnabled) remoteEnvironments.extension(pi);
           } },
           { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.extension },
+          { name: "tool-failures", hidden: true, replaceable: false, factory: toolFailureExtension },
           { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => settings.getShellPath()) },
           { name: "subagents", builtin: true, replaceable: true, factory: pi =>
             // A worktree would be a local folder; remote sub-agents work in the server project instead.

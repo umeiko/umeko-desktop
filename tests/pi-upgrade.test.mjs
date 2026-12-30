@@ -40,6 +40,64 @@ test('Pi Bash keeps tool identity, cancellation, previews and live command sessi
   assert.equal(running.command_session.id, 'live');
 });
 
+test('local shell schemas forward yield and inactivity settings to live sessions', async t => {
+  const {createPowerShellToolDefinition} = await fromRelease(sdk + '/core/tools/powershell.js');
+  const jobs = createBackgroundJobsExtension();
+  t.after(async () => {
+    delete globalThis[hostKey];
+    await jobs.dispose('options', {removeDirectory: true});
+    await closeCommandHost();
+  });
+  globalThis[hostKey] = request => jobs.foreground({...request, sessionId: 'options'});
+  const manager = await jobs.getManager('options');
+  const cases = [[createBashToolDefinition, 'sleep 10']];
+  if (process.platform === 'win32') cases.push([createPowerShellToolDefinition, 'Start-Sleep -Seconds 10']);
+  for (const [createTool, command] of cases) {
+    const tool = createTool(root);
+    assert.equal(tool.parameters.properties.yieldMs.maximum, 60000);
+    assert.equal(tool.parameters.properties.silentTimeoutMs.minimum, 0);
+    const result = await tool.execute('options', {command, yieldMs: 400, silentTimeoutMs: 200, timeout: 5});
+    assert.match(result.content[0].text, /No new stdout or stderr/);
+    assert.equal(result.structuredContent.command_session.id, result.details.commandSession.id);
+    await manager.kill(result.details.commandSession.id);
+  }
+});
+
+test('Pi keeps failed shell results intact and separates reminder histories', async t => {
+  const {ExtensionRunner} = await fromRelease(sdk + '/core/extensions/runner.js');
+  const {toolFailureExtension} = await fromRelease('tool-failures.mjs');
+  const jobs = createBackgroundJobsExtension();
+  t.after(async () => {
+    delete globalThis[hostKey];
+    await jobs.dispose('failures', {removeDirectory: true});
+    await closeCommandHost();
+  });
+  globalThis[hostKey] = request => jobs.foreground({...request, sessionId: 'failures'});
+  const tool = createBashToolDefinition(root);
+  function session() {
+    const handlers = new Map();
+    toolFailureExtension({on: (name, handler) => handlers.set(name, [handler])});
+    return new ExtensionRunner([{handlers, path: 'tool-failures'}], {}, root, SessionManager.inMemory(), {});
+  }
+  const main = session(), other = session();
+  const input = {command: 'printf "missing" >&2; exit 2'};
+  for (const [index, runner] of [main, main, other, main, main].entries()) {
+    const toolCallId = String(index);
+    const result = await tool.execute(toolCallId, input);
+    assert.equal(result.isError, true);
+    const update = await runner.emitToolResult({...result, type: 'tool_result', toolName: 'bash', toolCallId, input});
+    if (index < 3) assert.equal(update, undefined);
+    else {
+      assert.equal(update.isError, true);
+      assert.equal(update.structuredContent.exit_code, 2);
+      assert.deepEqual(update.structuredContent, result.structuredContent);
+      assert.equal(update.details, result.details);
+      assert.deepEqual(update.content.slice(0, -1), result.content);
+      assert.match(update.content.at(-1).text, /different approach/);
+    }
+  }
+});
+
 test('managed Bash uses the SDK transport and reaps descendants on timeout and abort', {timeout: 30000}, async t => {
   const cwd = mkdtempSync(join(tmpdir(), 'pi-bash-'));
   const finished = [];
