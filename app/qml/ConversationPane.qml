@@ -102,7 +102,7 @@ Item {
     property bool holding: false
     property bool concealed: false
     visible: current || holding
-    opacity: concealed ? 0 : 1
+    opacity: concealed && !holding ? 0 : 1
     enabled: current
     function refreshState() {
         if (!current)

@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import sqlite3
 import sys
@@ -28,7 +29,7 @@ from .message_attachments import split_attachments
 from .transcripts import content_text, content_thinking, present, compaction_view, compaction_status, subagent_status, automatic_vision_view, background_job_view, widget_message_view
 
 # Both the old display encoding and the subagent projection used version 14.
-SCHEMA = 15
+SCHEMA = 16
 INDEX_TABLES = ('entries', 'native', 'branch', 'display', 'questions', 'subagents', 'meta')
 LARGE_FILE = 256 * 1024
 # Direct openSession() parses only tiny files inline; anything larger loads off the UI thread.
@@ -38,6 +39,7 @@ PAGE_ROWS = 24
 # A single continuous tool run may contain hundreds of small native entries.
 GROUP_MESSAGES = 256
 GROUP_BYTES = 1024 * 1024
+PROJECTION_BATCH_ROWS = 128
 FRAGMENT_CHARS = 24000
 # Each fence creates a selectable editor and a highlighter synchronously.
 # Short examples can exhaust a frame long before reaching the character cap.
@@ -84,6 +86,25 @@ class Cancelled(Exception):
 
 class StaleIndex(Exception):
     pass
+
+
+def _read_prefix(source, offset, cancelled=lambda: False):
+    """Stream the indexed bytes and retain the digest state for an append."""
+    digest = hashlib.sha256()
+    while offset:
+        if cancelled():
+            raise Cancelled()
+        block = source.read(min(offset, 256 * 1024))
+        if not block:
+            raise StaleIndex('Transcript truncated during prefix read')
+        digest.update(block)
+        offset -= len(block)
+    return digest
+
+
+def _prefix_digest(digest):
+    # The legacy tail field held only the last 4096 bytes.
+    return 'prefix:' + digest.hexdigest()
 
 
 def memory_weight(value, seen=None):
@@ -539,6 +560,35 @@ class Snapshot:
     def page(self, page, live_subagents=frozenset()):
         return {row:self.resolve(value, live_subagents) for row, value in self.warm(page).items()}
 
+    def for_retry(self, row):
+        """Read the committed branch without selecting a different leaf or rebuilding."""
+        from dataclasses import replace
+        with _open_connection(self.database, readonly=True) as db:
+            db.execute('BEGIN')
+            meta = dict(db.execute('SELECT key,value FROM meta'))
+            if int(meta['revision']) == self.revision:
+                return self
+            current = self.repository._snapshot_from_db(self.source, self.database, meta, 0, db)
+        if self.row_offset:
+            current = current.recent_compaction_interval()
+        return replace(current, focus_row=min(row, current.count - 1),
+                       active_compactions=self.active_compactions, partial=self.partial, origin=self.origin)
+
+    def require_prefix(self, db, end):
+        """Check an exclusive snapshot-relative end inside the caller's read transaction."""
+        revision = int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0])
+        if revision == self.revision:
+            return
+        if revision > self.revision:
+            # Later suffix replacements supersede every boundary to their right.
+            # The rightmost boundary therefore has the newest revision in range.
+            boundary = db.execute(
+                'SELECT revision FROM display_changes WHERE seq < ? ORDER BY seq DESC LIMIT 1',
+                (self.row_offset + end,)).fetchone()
+            if boundary and boundary[0] <= self.revision:
+                return
+        raise StaleIndex('Transcript index has been refreshed')
+
     def warm(self, page):
         """One page with its stored states, read into the shared cache when missing.
 
@@ -548,8 +598,8 @@ class Snapshot:
         if all(value is not None for value in cached.values()):
             return cached
         with _open_connection(self.database, readonly=True) as db:
-            if int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]) != self.revision:
-                raise StaleIndex('Transcript index has been refreshed')
+            db.execute('BEGIN')
+            self.require_prefix(db, min(self.count, (page + 1) * PAGE_ROWS))
             result = {}
             for row in db.execute('SELECT seq,body,logical,continuation,last FROM display WHERE seq>=? AND seq<?', (self.row_offset + page * PAGE_ROWS, min(self.row_offset + self.count, self.row_offset + (page + 1) * PAGE_ROWS))):
                 value = json.loads(zlib.decompress(row['body']))
@@ -580,8 +630,7 @@ class Snapshot:
         start, end = self.row_offset, self.row_offset + self.count
         with _open_connection(self.database, readonly=True) as db:
             db.execute('BEGIN')
-            if int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]) != self.revision:
-                raise StaleIndex('Transcript index has been refreshed')
+            self.require_prefix(db, self.count)
             if users_only:
                 rows = db.execute('''WITH recent AS (
                         SELECT d.logical FROM questions q JOIN display d ON d.seq=q.row
@@ -656,13 +705,19 @@ class Snapshot:
     def copy_text(self, row):
         with _open_connection(self.database, readonly=True) as db, Path(self.source).open('rb') as source:
             db.execute('BEGIN')
-            if int(db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]) != self.revision:
-                raise StaleIndex('聊天内容已更新，请重新复制')
-            bounds = db.execute('''SELECT MIN(first_native),MAX(last_native) FROM display
+            bounds = db.execute('''SELECT MIN(first_native),MAX(last_native),MAX(seq) FROM display
                 WHERE logical=(SELECT logical FROM display WHERE seq=?)''', (row + self.row_offset,)).fetchone()
+            self.require_prefix(db, (bounds[2] - self.row_offset if bounds[2] is not None else row) + 1)
             if bounds[0] is None:
                 return ''
-            entries = db.execute('SELECT e.offset,e.length FROM native n JOIN entries e ON e.id=n.id WHERE n.pos>=? AND n.pos<=? ORDER BY n.pos', tuple(bounds))
+            # The source can change before its next index transaction commits.
+            # Only seek into a changed file after proving its indexed bytes.
+            stat = os.fstat(source.fileno())
+            meta = dict(db.execute("SELECT key,value FROM meta WHERE key IN ('size','mtime','offset','tail')"))
+            if stat.st_size != int(meta['size']) or stat.st_mtime_ns != int(meta['mtime']):
+                if _prefix_digest(_read_prefix(source, int(meta['offset']))) != meta['tail']:
+                    raise StaleIndex('Transcript changed before copy')
+            entries = db.execute('SELECT e.offset,e.length FROM native n JOIN entries e ON e.id=n.id WHERE n.pos>=? AND n.pos<=? ORDER BY n.pos', bounds[:2])
             pieces, previous = [], ''
             for value in entries:
                 source.seek(value['offset'])
@@ -751,7 +806,7 @@ class TranscriptRepository:
         except OSError:
             return False
 
-    def _try_fast_unchanged_readonly(self, file, database, target_leaf, *, origin=None, timings=None):
+    def _try_fast_unchanged_readonly(self, file, database, target_leaf, *, origin=None, timings=None, cancelled=lambda: False):
         """Return an existing Snapshot using only a single-transaction short-timeout read-only check."""
         if not database.is_file():
             return None
@@ -778,8 +833,7 @@ class TranscriptRepository:
                 if meta.get('leaf') != leaf:
                     return None
                 with file.open('rb') as source:
-                    source.seek(max(0, offset - 4096))
-                    if hashlib.sha256(source.read(min(offset, 4096))).hexdigest() != meta.get('tail'):
+                    if _prefix_digest(_read_prefix(source, offset, cancelled)) != meta.get('tail'):
                         return None
                 snapshot = self._snapshot_from_db(file, database, meta, 0, db)
             _add_timing(timings, 'io_ms', time.monotonic() - t_io)
@@ -855,7 +909,7 @@ class TranscriptRepository:
         if is_fg():
             if cancelled():
                 raise Cancelled()
-            fast = self._try_fast_unchanged_readonly(file, database, leaf, timings=timings)
+            fast = self._try_fast_unchanged_readonly(file, database, leaf, timings=timings, cancelled=cancelled)
             if fast is not None:
                 try:
                     if fast.count:
@@ -905,7 +959,7 @@ class TranscriptRepository:
         else:
             # Foreground could not take the per-file lock quickly (e.g. a background
             # indexer has not finished unwinding). Bypass the locked canonical DB.
-            fast = self._try_fast_unchanged_readonly(file, database, leaf, timings=timings)
+            fast = self._try_fast_unchanged_readonly(file, database, leaf, timings=timings, cancelled=cancelled)
             if fast is not None:
                 try:
                     if fast.count:
@@ -1134,12 +1188,14 @@ class TranscriptRepository:
         t0 = time.monotonic()
         with file.open('rb') as source:
             if offset and not reset:
-                source.seek(max(0, offset - 4096))
-                reset = hashlib.sha256(source.read(min(offset, 4096))).hexdigest() != meta.get('tail')
+                digest = _read_prefix(source, offset, cancelled)
+                reset = _prefix_digest(digest) != meta.get('tail')
                 if stat.st_size == int(meta.get('size', -1)) and str(stat.st_mtime_ns) != meta.get('mtime'):
                     reset = True
             if reset:
                 offset = 0
+            if not offset:
+                digest = hashlib.sha256()
             source.seek(offset)
             limit_bytes = stat.st_size
             parsed = 0
@@ -1166,7 +1222,9 @@ class TranscriptRepository:
                     if not line.endswith(b'\n'):
                         source.seek(at)
                         break
+                    digest.update(line)
                     continue
+                digest.update(line)
                 if not isinstance(entry, dict):
                     continue
                 parsed += 1
@@ -1222,8 +1280,7 @@ class TranscriptRepository:
                     ))
                     latest = entry['id']
             offset = source.tell()
-            source.seek(max(0, offset - 4096))
-            tail = hashlib.sha256(source.read(min(offset, 4096))).hexdigest()
+            tail = _prefix_digest(digest)
         _add_timing(timings, 'parse_ms', time.monotonic() - t0)
         return {
             'reset': reset,
@@ -1256,7 +1313,7 @@ class TranscriptRepository:
     ):
         schema, workspace = _display_context(origin or file)
         if pre_scan is None and pre_py_scan is None and not ephemeral:
-            fast = self._try_fast_unchanged_readonly(file, database, target_leaf, origin=origin, timings=timings)
+            fast = self._try_fast_unchanged_readonly(file, database, target_leaf, origin=origin, timings=timings, cancelled=cancelled)
             if fast is not None:
                 return fast
         # Inspect existing meta read-only so scanning happens BEFORE taking any SQLite write lock.
@@ -1292,6 +1349,9 @@ class TranscriptRepository:
                     initial_latest='' if ro_reset else ro_meta.get('latest', ''),
                     cancelled=cancelled,
                 )
+                if scan is not None and not scan.get('tail', '').startswith('prefix:'):
+                    # A previous worker cannot certify an unchanged prefix.
+                    scan = None
                 _add_timing(timings, 'parse_ms', time.monotonic() - t_scan)
             if scan is None:
                 py_scan = self._scan_python(file, ro_offset, ro_meta, ro_reset, stat, cancelled, timings=timings)
@@ -1309,6 +1369,10 @@ class TranscriptRepository:
         write_timeout = FOREGROUND_LOCK_TIMEOUT_MS if fg_now else WRITE_BUSY_TIMEOUT_MS
         db = _open_connection(database, readonly=False, timeout_ms=write_timeout)
         try:
+            # Recursive branch selection and native inserts can run for many
+            # rows before the next Python projection checkpoint.
+            if not ephemeral and connect is _default_connect:
+                db.set_progress_handler(cancelled, 4096)
             if ephemeral:
                 db.execute('PRAGMA journal_mode=OFF')
                 db.execute('PRAGMA synchronous=OFF')
@@ -1460,6 +1524,8 @@ class TranscriptRepository:
             db.execute('DELETE FROM subagents WHERE seq >= (SELECT COUNT(*) FROM display)')
             t_proj = time.monotonic()
             self._project(db, file, cwd, rebuild, cancelled, workspace)
+            if cancelled():
+                raise Cancelled()
             _add_timing(timings, 'parse_ms', time.monotonic() - t_proj)
             if old_tail:
                 for old, current in zip(old_tail, db.execute(tail_sql, (stable_rows,))):
@@ -1467,7 +1533,12 @@ class TranscriptRepository:
                         break
                     stable_rows += 1
             count = db.execute('SELECT COUNT(*) FROM display').fetchone()[0]
+            # Upgrade existing caches on write without forcing a full reindex.
+            db.execute('CREATE TABLE IF NOT EXISTS display_changes(seq INTEGER PRIMARY KEY, revision INTEGER)')
+            db.execute('INSERT OR IGNORE INTO display_changes VALUES(0, ?)', (previous_revision,))
             if not append or stable_rows != count or count != int(meta['count']):
+                db.execute('DELETE FROM display_changes WHERE seq >= ?', (stable_rows,))
+                db.execute('INSERT INTO display_changes VALUES(?, ?)', (stable_rows, previous_revision + 1))
                 body_revision += 1
             native_count = db.execute('SELECT COUNT(*) FROM native').fetchone()[0]
             question_count = db.execute('SELECT COUNT(*) FROM questions').fetchone()[0]
@@ -1571,11 +1642,74 @@ class TranscriptRepository:
             return json.loads(source.read(value['length']))
         # Only display paths survive a group flush, never a projection pass.
         path_cache = {}
+        encode = json.JSONEncoder(ensure_ascii=False, separators=(',', ':')).encode
+        display, questions, children = [], [], []
+
+        def write_batch():
+            if cancelled():
+                raise Cancelled()
+            if display:
+                db.executemany('INSERT INTO display VALUES(?,?,?,?,?,?,?,?,?)', display)
+                display.clear()
+            if questions:
+                db.executemany('INSERT INTO questions VALUES(?,?,?)', questions)
+                questions.clear()
+            if children:
+                db.executemany('INSERT OR IGNORE INTO subagents VALUES(?,?)', children)
+                children.clear()
+
+        # Independent text turns can share presentation setup. Bound the
+        # pending input by both count and bytes, just like native groups.
+        plain, positions = [], {}
         with file.open('rb') as source:
+            def flush_plain():
+                if not plain:
+                    return
+                messages, _ = present(plain, cwd, active_compactions=None, _path_cache=path_cache)
+                projected = ChatModel.project(messages)
+                # Validate the entire batch before storing even its first row.
+                if (len(positions) == len(plain) == len(messages) == len(projected)
+                        and all(entry['id'] == msg.get('entryId') == row.get('entryId')
+                                for entry, msg, row in zip(plain, messages, projected))):
+                    for row in projected:
+                        pos = positions[row['entryId']]
+                        store(row, pos, pos, row['entryId'], False)
+                else:
+                    for entry in plain:
+                        pos = positions[entry['id']]
+                        project_group([entry], pos, pos, entry['id'], False)
+                plain.clear()
+                positions.clear()
+
             def flush():
-                nonlocal seq, question, group, weight
+                nonlocal group, weight
                 if not group:
                     return
+                if (PROJECTION_BATCH_ROWS > 1 and workspace is None and len(group) == 1 and not group_continuation
+                        and weight <= GROUP_BYTES // PROJECTION_BATCH_ROWS):
+                    entry = group[0]
+                    msg = entry.get('message') if isinstance(entry, dict) else None
+                    if (isinstance(msg, dict) and entry.get('type') == 'message'
+                            and entry.get('id') == logical and logical
+                            and msg.get('role') in ('user', 'assistant')
+                            and isinstance(msg.get('content'), str) and msg['content']
+                            and msg.get('stopReason') != 'length' and not msg.get('errorMessage')):
+                        if logical in positions:
+                            flush_plain()
+                            project_group(group, first, last, logical, False)
+                            group, weight = [], 0
+                            return
+                        positions[logical] = first
+                        plain.append(entry)
+                        group, weight = [], 0
+                        if len(plain) >= PROJECTION_BATCH_ROWS:
+                            flush_plain()
+                        return
+                flush_plain()
+                project_group(group, first, last, logical, group_continuation)
+                group, weight = [], 0
+
+            def project_group(group, first, last, logical, group_continuation):
                 calls, dependencies = [], []
                 for entry in group:
                     if not isinstance(entry, dict):
@@ -1601,22 +1735,36 @@ class TranscriptRepository:
                 if workspace is not None:
                     messages = display_rows(messages, workspace)
                 for row in ChatModel.project(messages):
-                    row_start = seq
-                    for part, value in enumerate(display_fragments(row)):
-                        hint = estimated_height(value)
-                        continuation = group_continuation or part > 0
-                        # Older child snapshots may contain split UTF-16 pairs.
-                        body = zlib.compress(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode(errors='replace'), 1)
-                        db.execute('INSERT INTO display VALUES(?,?,?,?,?,?,?,?,?)', (seq, first, last, row['role'], hint, body, logical, int(continuation), 1))
-                        db.executemany('INSERT OR IGNORE INTO subagents VALUES(?,?)', ((seq, child) for child in unfinished_children(value)))
-                        if seq and continuation:
+                    store(row, first, last, logical, group_continuation)
+
+            def store(row, first, last, logical, group_continuation):
+                nonlocal seq, question
+                if cancelled():
+                    raise Cancelled()
+                row_start = seq
+                for part, value in enumerate(display_fragments(row)):
+                    if len(display) >= PROJECTION_BATCH_ROWS:
+                        write_batch()
+                    hint = estimated_height(value)
+                    continuation = group_continuation or part > 0
+                    # Older child snapshots may contain split UTF-16 pairs.
+                    body = zlib.compress(encode(value).encode(errors='replace'), 1)
+                    if seq and continuation:
+                        if not display:
+                            # Previous batch or preserved append prefix.
                             db.execute('UPDATE display SET last=0 WHERE seq=? AND logical=?', (seq - 1, logical))
-                        seq += 1
-                    if row['role'] == 'user':
-                        title = re.sub(r'\s+', ' ', clip_text(row.get('text', '').strip(), 500)) or '、'.join(a.get('name', '') for a in row.get('attachments', [])) or '…'
-                        db.execute('INSERT INTO questions VALUES(?,?,?)', (question, row_start, title))
-                        question += 1
-                group, weight = [], 0
+                        elif display[-1][6] == logical:
+                            display[-1][-1] = 0
+                    display.append([seq, first, last, row['role'], hint, body, logical, int(continuation), 1])
+                    if value.get('tools') or value.get('activity'):
+                        for child in unfinished_children(value):
+                            children.append((seq, child))
+                    seq += 1
+                if row['role'] == 'user':
+                    title = re.sub(r'\s+', ' ', clip_text(row.get('text', '').strip(), 500)) or '、'.join(a.get('name', '') for a in row.get('attachments', [])) or '…'
+                    questions.append((question, row_start, title))
+                    question += 1
+
             for value in rows:
                 if cancelled():
                     raise Cancelled()
@@ -1642,3 +1790,5 @@ class TranscriptRepository:
                 previous_role, has_tools, stop = role, bool(value['tools']) if not merge else has_tools or bool(value['tools']), value['stop']
                 previous_notice = value['kind'] == 'custom'
             flush()
+            flush_plain()
+            write_batch()

@@ -102,6 +102,7 @@ class ChatModel(QAbstractListModel):
         self._previous_open = -1
         self._open_generation = 0
         self._first_frame = False
+        self._retry = None
         self._inflight_snapshot = None
         # View state, not part of the immutable index snapshot: the session's
         # queued or running children, and the indexed rows that store them.
@@ -206,7 +207,7 @@ class ChatModel(QAbstractListModel):
         self._source, self._source_count = None, 0
         self._preparing_index = None
 
-    def set_snapshot(self, snapshot):
+    def set_snapshot(self, snapshot, *, keep_live=False):
         if self.snapshot is snapshot:
             return
         if snapshot is not None and self.snapshot is not None and snapshot.extends is self.snapshot:
@@ -223,10 +224,14 @@ class ChatModel(QAbstractListModel):
         self._metadata.clear()
         self._heights.clear()
         self._height_keys.clear()
+        if keep_live:
+            shift = snapshot.count - self.base_count
+            self._questions = [{**value, 'row': value['row'] + shift} for value in self._questions]
+        else:
+            self._clear_live_rows()
         self.snapshot = snapshot
         self._subagent_index = (None, {})
         self._snapshot_weight = None
-        self._clear_live_rows()
         self._reset_groups()
         if snapshot and snapshot.count:
             focus = snapshot.focus_row if snapshot.focus_row >= 0 else snapshot.count - 1
@@ -450,6 +455,9 @@ class ChatModel(QAbstractListModel):
             members = range(self.groupFirst(group), self.groupLast(group) + 1)
             pages = [p for p in self._wanted if p in members and p not in self._failed and p not in self._prepared]
         snapshot, generation, first_frame = self.snapshot, self._generation, self._first_frame
+        retry = self._retry == (generation, page)
+        if retry:
+            self._retry = None
         live = self._live_subagents
         self._inflight_snapshot = snapshot
         self._job = generation, page
@@ -460,6 +468,11 @@ class ChatModel(QAbstractListModel):
             cancelled = lambda: (self._closed or self._suspended or generation != self._generation
                                  or not any(p in self._wanted for p in pages))
             if cancelled(): return {}
+            if retry:
+                current = snapshot.for_retry(page * RENDER_ROWS)
+                if current is not snapshot:
+                    # Rebind on the model thread before preparing any new rows.
+                    return current
             rows = {}
             for number in sorted({p * RENDER_ROWS // PAGE_ROWS for p in pages}):
                 if cancelled():
@@ -504,6 +517,10 @@ class ChatModel(QAbstractListModel):
         if not any(page in self._wanted for page in pages):
             self._pump()
             return
+        from .transcript_index import Snapshot
+        if isinstance(prepared, Snapshot):
+            self.set_snapshot(prepared, keep_live=True)
+            return
         if not error and not prepared:
             self._pump()
             return
@@ -520,6 +537,7 @@ class ChatModel(QAbstractListModel):
 
     @Slot(int)
     def retryPage(self, row):
+        self._retry = (self._generation, row // RENDER_ROWS)
         if self._group_height > 0:
             group = self.groupOf(row)
             self._failed.difference_update(range(self.groupFirst(group), self.groupLast(group) + 1))

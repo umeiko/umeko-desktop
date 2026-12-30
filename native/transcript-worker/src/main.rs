@@ -1,6 +1,6 @@
 //! Asynchronous Rust transcript scanner subprocess for Umeko Desktop.
 //!
-//! Offloads JSONL reverse-tail seeking, incremental line scanning, SHA-256 tail
+//! Offloads JSONL reverse-tail seeking, incremental line scanning, SHA-256 prefix
 //! verification, and background prefetching out of Python's GIL so session
 //! switching stays responsive even under Qt's `QSG_RENDER_LOOP=basic`.
 
@@ -297,10 +297,9 @@ fn file_stat(path: &Path) -> io::Result<(u64, u64)> {
     Ok((size, mtime_ns))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hex::encode(hasher.finalize())
+// Keep the wire field names, but distinguish old tail-only workers and indexes.
+fn prefix_digest(hasher: Sha256) -> String {
+    format!("prefix:{}", hex::encode(hasher.finalize()))
 }
 
 fn content_text(content: &Value) -> String {
@@ -644,26 +643,30 @@ fn do_scan_entries(
     let mut reset = size < offset;
 
     let mut file = File::open(path).map_err(|e| format!("open failed: {e}"))?;
+    let mut digest = Sha256::new();
     if offset > 0 && !reset {
-        let start = offset.saturating_sub(4096);
-        let len = (offset - start) as usize;
-        file.seek(SeekFrom::Start(start))
-            .map_err(|e| format!("seek failed: {e}"))?;
-        let mut buf = vec![0u8; len];
-        file.read_exact(&mut buf)
-            .map_err(|e| format!("read tail failed: {e}"))?;
-        if sha256_hex(&buf) != tail_hash {
-            reset = true;
-        } else if expected_size == Some(size) && expected_mtime_ns != Some(mtime_ns) {
-            reset = true;
+        let mut remaining = offset;
+        let mut buf = vec![0u8; 256 * 1024];
+        while remaining > 0 {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err("cancelled".to_string());
+            }
+            let len = remaining.min(buf.len() as u64) as usize;
+            file.read_exact(&mut buf[..len])
+                .map_err(|e| format!("read prefix failed: {e}"))?;
+            digest.update(&buf[..len]);
+            remaining -= len as u64;
         }
+        reset = prefix_digest(digest.clone()) != tail_hash
+            || (expected_size == Some(size) && expected_mtime_ns != Some(mtime_ns));
     }
     if reset {
         offset = 0;
+        digest = Sha256::new();
     }
 
     // Fast path: check in-RAM cache (only for full scan from offset 0)
-    if offset == 0 {
+    if offset == 0 && !reset {
         let cache_key = (file_str.to_string(), 0u64, size, mtime_ns);
         if let Ok(mut cache) = state.entries_cache.lock() {
             if let Some(mut cached) = cache.get(&cache_key) {
@@ -680,7 +683,9 @@ fn do_scan_entries(
         .map_err(|e| format!("seek scan failed: {e}"))?;
     let remaining = size.saturating_sub(offset) as usize;
     let mut raw = Vec::with_capacity(remaining);
-    file.read_to_end(&mut raw)
+    // Match the Python scanner's snapshot boundary. Bytes appended while
+    // parsing must remain visible to the next incremental scan.
+    (&mut file).take(remaining as u64).read_to_end(&mut raw)
         .map_err(|e| format!("read failed: {e}"))?;
     if cancelled.load(Ordering::Relaxed) {
         return Err("cancelled".to_string());
@@ -893,22 +898,9 @@ fn do_scan_entries(
         latest = entry_id.to_string();
     }
 
-    // Compute tail SHA-256 over last min(final_offset, 4096) bytes
-    let tail_start = final_offset.saturating_sub(4096);
-    let tail_len = (final_offset - tail_start) as usize;
-    let tail = if tail_len == 0 {
-        sha256_hex(&[])
-    } else if tail_start >= offset {
-        let rel = (tail_start - offset) as usize;
-        sha256_hex(&raw[rel..rel + tail_len])
-    } else {
-        file.seek(SeekFrom::Start(tail_start))
-            .map_err(|e| format!("tail seek failed: {e}"))?;
-        let mut tbuf = vec![0u8; tail_len];
-        file.read_exact(&mut tbuf)
-            .map_err(|e| format!("tail read failed: {e}"))?;
-        sha256_hex(&tbuf)
-    };
+    // Exclude any incomplete JSON line left for the next scan.
+    digest.update(&raw[..(final_offset - offset) as usize]);
+    let tail = prefix_digest(digest);
 
     let (end_size, end_mtime_ns) = file_stat(path).unwrap_or((size, mtime_ns));
     let payload = ScanEntriesPayload {
@@ -918,8 +910,8 @@ fn do_scan_entries(
         tail,
         cwd,
         latest,
-        size: end_size,
-        mtime_ns: end_mtime_ns,
+        size,
+        mtime_ns,
         entries,
         subagent_owners: subagent_owners.into_iter().collect(),
         compaction_events: compaction_events.into_iter().collect(),
@@ -1436,6 +1428,51 @@ mod tests {
             parent = Some(fid);
         }
         fs::write(path, out).expect("write fixture");
+    }
+
+    #[test]
+    fn scan_distinguishes_metadata_append_from_rewritten_prefix() {
+        let dir = unique_temp_dir("prefix");
+        let path = dir.join("history.jsonl");
+        let state = SharedState::new();
+        let cancel = AtomicBool::new(false);
+        let scan = |offset, digest: &str| {
+            do_scan_entries(path.to_str().unwrap(), offset, digest, None, None,
+                            "", "", &cancel, &state).unwrap()
+        };
+        let mut data = String::new();
+        for i in 1..=5000 {
+            let entry = serde_json::json!({"type":"message", "id":i.to_string(),
+                "parentId":(i > 1).then(|| (i - 1).to_string()),
+                "message":{"role":"user", "content":format!("row {i}")}});
+            data.push_str(&format!("{entry}\n"));
+        }
+        fs::write(&path, &data).unwrap();
+        let first = scan(0, "");
+        let metadata = concat!(
+            r#"{"type":"session_info","id":"a","parentId":"5000","name":"Review"}"#, "\n",
+            r#"{"type":"session_info","id":"b","parentId":"a","name":"Review2"}"#, "\n");
+        assert_eq!(metadata.len(), 132);
+        data.push_str(metadata);
+        fs::write(&path, &data).unwrap();
+        let appended = scan(first.offset, &first.tail);
+        assert!(!appended.reset);
+        assert_eq!(appended.parsed, 2);
+        for i in [1, 2, 2500] {
+            let row = &first.entries[i - 1];
+            let start = row.offset as usize;
+            let entry: Value = serde_json::from_str(&data[start..start + row.length as usize]).unwrap();
+            assert_eq!(entry["message"]["content"], format!("row {i}"));
+        }
+        let start = data.find("row 1").unwrap();
+        assert!(data.len() - start > 4096 + 5);
+        data.replace_range(start..start + 5, "WRONG");
+        data.push_str(r#"{"type":"message","id":"next","parentId":"b","message":{"role":"user","content":"new"}}"#);
+        fs::write(&path, data).unwrap();
+        let updated = scan(first.offset, &first.tail);
+        assert!(updated.reset);
+        assert_eq!(updated.entries[0].title, "WRONG");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

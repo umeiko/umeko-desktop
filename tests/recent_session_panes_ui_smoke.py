@@ -190,6 +190,17 @@ def exercise():
         # Let the initial tail finish asynchronous page and delegate loading
         # before counting editors created by a switch.
         drain(300)
+    # Interrupt a cold attachment before its first frame, with the returning
+    # viewport invalidated so it cannot take the synchronous reuse shortcut.
+    host.releaseBodies(panes["b"])
+    c.openSession("b")
+    assert host.property("revealPending") and panes["c"].property("holding")
+    panes["c"].setProperty("layoutDirty", True)
+    c.openSession("c")
+    assert panes["c"].isVisible() and panes["c"].opacity() == 1
+    wait(lambda: not host.property("revealPending"), "interrupted return")
+    switch("b")
+    switch("c")
     original = {name: editors(pane) for name, pane in panes.items()}
     assert all(original.values())
     selection = panes["c"].findChild(QObject, "chatSelection")
