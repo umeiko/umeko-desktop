@@ -844,7 +844,7 @@ class PiControllerMixin:
         if (getattr(catalog, 'platform', None) != '' or not catalog.busy
                 or getattr(self, '_catalog_wait_finished', False)
                 or not self.store.data['desktop'].get('computerUseEnabled', True)
-                or (record.terminal_owned and not record.acp_session)
+                or (getattr(record, "terminal_owned", False) and not record.acp_session)
                 or plugin_policy):
             return False
         if payload.get('type') == 'warm':
@@ -1064,13 +1064,13 @@ class PiControllerMixin:
                 payload['auxiliaryVision']['ocrFallback']['engines'] = [
                     selector for selector in ('quick-ocr', 'complex-ocr')
                     if 'ocr_image' in payload['cowork']['allowedTools'] and self._cowork.allows_ocr_assets(record, selector)]
-        elif not (record.global_agent or record.terminal_owned or plugin_policy or agent.get('safeMode')):
+        elif not (record.global_agent or getattr(record, "terminal_owned", False) or plugin_policy or agent.get('safeMode')):
             payload['webToolScope'] = self._cowork.webNetwork.coding_scope
             if getattr(record, 'workbench_starter', '') == 'office':
                 payload['officeWorkbench'] = True
         if record.initial_title and not record.file:
             payload['initialSessionTitle'] = record.initial_title
-        if record.terminal_owned:
+        if getattr(record, "terminal_owned", False):
             # ACP must start from the selected desktop session to register browser_use.
             # The desktop still owns consent and every write confirmation.
             payload.update(acpBrowserVisible=bool(record.acp_session and record is self._view))
@@ -1639,16 +1639,22 @@ class PiControllerMixin:
             if record is self._view:
                 self.chatChanged.emit()
             return True
+        desktop_takeover = terminal_record is None and getattr(record, "terminal_owned", False)
         if not record.busy:
+            if terminal_record is None:
+                record.active_hook_owner = None
+                if getattr(record, "terminal_hooks", False):
+                    record.terminal_hooks = False
+                    record.hooks_available = False
+                    record.stale = bool(record.process)
             if (not record.subagents_active and not record.background_jobs_active and
-                    terminal_record is None and record.terminal_owned and not record.terminal_clients):
+                    desktop_takeover and not record.terminal_clients):
                 record.terminal_owned = False
-                record.terminal_hooks = False
                 record.acp_session = False
                 record.stale = bool(record.process)
             # Changing terminal protocols must rebuild the tool set before this turn.
             if terminal_record is not None and not record.subagents_active and not record.background_jobs_active:
-                if not record.terminal_owned or record.acp_session != acp:
+                if not getattr(record, "terminal_owned", False) or record.acp_session != acp:
                     record.terminal_owned = True
                     record.acp_session = acp
                     record.stale = bool(record.process)
@@ -1700,6 +1706,11 @@ class PiControllerMixin:
         else:
             database_input, had_starter_target = {'databaseOrdinaryFiles': []}, False
         turn_input = {**ocr_input, **database_input}
+        if terminal_record is not None and getattr(record, "active_hook_owner", None) is not None:
+            turn_input["terminalHooks"] = True
+        elif desktop_takeover:
+            # Even after the last client detaches, this prompt must not run the old hooks.
+            turn_input["disableHooks"] = True
         # Only interactive local desktop and ACP turns can request computer control.
         if not _auto_resume and not record.task_attempt:
             if use_composer or _desktop_composer:
@@ -2899,7 +2910,7 @@ class PiControllerMixin:
             if not record.cancelled:
                 record.tool_status = event["text"]
         elif kind == "notice":
-            if visible:
+            if visible and not (event.get("source") == "user_hook" and getattr(record, "terminal_owned", False)):
                 self.toast.emit(event["message"])
         elif kind == "editor":
             record.draft = event["text"]

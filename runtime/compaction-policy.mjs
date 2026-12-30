@@ -358,6 +358,35 @@ export function boundedPreparation(api, branch, prep, window, force, report) {
   return selected;
 }
 
+// Count Unicode code points like the tool schema, without expanding unbounded history.
+const withinLength = (value, limit) => typeof value === "string" && value.length <= limit * 2 &&
+  [...value].length <= limit;
+
+// Imported tool results bypass the tool schema. Apply the same checks at both boundaries.
+export function validatePlan(args) {
+  if (!Array.isArray(args?.plan) || !args.plan.length) throw Error("Provide a non-empty plan array.");
+  if (args.plan.length > 32) throw Error("Provide at most 32 steps.");
+  if (Object.keys(args).some(key => key !== "plan" && key !== "explanation"))
+    throw Error("Unexpected update_plan field.");
+  if (args.explanation !== undefined && !withinLength(args.explanation, 500))
+    throw Error("Plan explanation must be a string of at most 500 characters.");
+  let active = false;
+  for (const item of args.plan) {
+    if (!withinLength(item?.step, 300)) throw Error("Plan steps must be strings of at most 300 characters.");
+    if (!item.step.trim()) throw Error("Plan steps must have non-empty text.");
+    if (Object.keys(item).some(key => key !== "step" && key !== "status") ||
+        !["pending", "in_progress", "completed"].includes(item.status))
+      throw Error("Validation failed for update_plan: invalid step.");
+    if (item.status === "in_progress") {
+      if (active) throw Error("Only one step may be in_progress.");
+      active = true;
+    }
+  }
+  if (Buffer.byteLength(JSON.stringify(args)) > 8192)
+    throw Error("update_plan payload must be at most 8192 UTF-8 bytes.");
+  return args;
+}
+
 export function registerPolicy(session, {api, config, beforeCompact, summaryModel=()=>session.model, jobs=()=>[], interactive=true, refresh=()=>{}, archiveAvailable=()=>false, resolveArchiveRef=()=>null}) {
   const {agent,sessionManager:manager}=session;
   const archiveIsAvailable=typeof archiveAvailable === "function" ? archiveAvailable : () => Boolean(archiveAvailable);
@@ -412,9 +441,12 @@ export function registerPolicy(session, {api, config, beforeCompact, summaryMode
     const branch=branchEntries ?? manager.getBranch();
     // The model summary and transient working-state excerpts can both omit steps.
     const edited = new Set(branch.filter(e => e.type === "context_edit").map(e => e.targetId));
-    const latestPlan = branch.findLast(e => e.type === "message" && !edited.has(e.id) &&
-      e.message.role === "toolResult" && e.message.toolName === "update_plan" &&
-      !e.message.isError && Array.isArray(e.message.details?.plan));
+    const latestPlan = branch.findLast(e => {
+      if (e.type !== "message" || edited.has(e.id) || e.message?.role !== "toolResult" ||
+          e.message.toolName !== "update_plan" || e.message.isError) return false;
+      try { return Boolean(validatePlan(e.message.details)); }
+      catch { return false; } // Keep looking for the last valid replacement.
+    });
     const planSuffix = latestPlan ? "\n\nupdate_plan\n" + JSON.stringify(latestPlan.message.details) : "";
     if (replacement) return {...replacement, summary:replacement.summary + planSuffix};
 

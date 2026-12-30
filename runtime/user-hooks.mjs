@@ -154,7 +154,7 @@ export function createUserHooks({getConfig, getPolicy, getRun, shellPath, emit, 
           if (output.block || signal?.aborted) break;
         }
         if (rows.length) emit({type:'hook_runs', rows});
-        if (output.feedback && !end) emit({type:'notice', message:output.feedback});
+        if (output.feedback && !end) emit({type:'notice', source:'user_hook', message:output.feedback});
         return output;
       }
       async function start(ctx) {

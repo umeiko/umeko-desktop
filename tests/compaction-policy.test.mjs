@@ -226,6 +226,22 @@ test("working block uses approved skill text, current plan and live identifiers 
   assert.equal(state.split('z').length-1,20000);
 });
 
+test('compaction restores only a schema-valid, bounded historical plan', async () => {
+  const valid = {plan:[{step:"Inspect",status:"in_progress"}],explanation:"Review changes"};
+  const entry = details => ({type:"message",message:{...result("p"),toolName:"update_plan",details}});
+  const steps = (n, length) => Array.from({length:n},()=>({step:"界".repeat(length),status:"pending"}));
+  const session = {agent:{},model:{contextWindow:128000},sessionManager:{getSessionId:()=>"plan"}};
+  const policy = registerPolicy(session,{api:{},config:()=>({}),beforeCompact:()=>({summary:"Summary"})});
+  try {
+    for (const bad of [{plan:steps(33,1)}, {plan:steps(10,300)}, {plan:steps(1,301)},
+      {...valid,explanation:"x".repeat(501)}, {plan:[null]}, {plan:[{step:"x",status:"unknown"}]},
+      {plan:[...valid.plan,...valid.plan]}, {plan:[]}, {...valid,extra:"untrusted"}]) {
+      const {summary} = await policy.run({reason:"manual",branchEntries:[entry(valid),entry(bad)]});
+      assert.equal(summary, "Summary\n\nupdate_plan\n"+JSON.stringify(valid));
+    }
+  } finally { policy.dispose(); }
+});
+
 test('post-compaction toolUse preserves provider usage and unknown state', async () => {
   const history = [{type:'message',message:{role:'assistant',content:[{...call('r'),arguments:{path:'file6'}}]}},
     {type:'message',message:result('r','old')},{type:'compaction',id:'c'}];

@@ -12,6 +12,7 @@ from PySide6.QtNetwork import QLocalServer
 
 from .legacy_history import is_history_only
 from .model_groups import GROUP_PROVIDER
+from .terminal_acp import _redact_error
 from .terminal_ipc import MAX_FRAME, encode, endpoint, frames
 from .terminal_transcript import TranscriptFeed
 from .transcript_index import StaleIndex
@@ -108,6 +109,8 @@ class TerminalHost(QObject):
         socket.deleteLater()
 
     def _abandon_turn(self, socket, record):
+        if getattr(record, "active_hook_owner", None) is socket:
+            record.active_hook_owner = None
         if getattr(record, "terminal_acp_owner", None) is not socket:
             return
         # Stop also withdraws Pi dialogs. Keep the owner until done/exit so
@@ -245,7 +248,7 @@ class TerminalHost(QObject):
             saved = next((row for row in c._sessions if row["id"] == identifier), None)
             meta = c.store.data["sessionMeta"].get(identifier, {})
             record = c._pool.find(identifier)
-            if (not saved and (record is None or not record.terminal_owned)) or meta.get("pluginSession") or (saved and is_history_only(saved)):
+            if (not saved and (record is None or not getattr(record, "terminal_owned", False))) or meta.get("pluginSession") or (saved and is_history_only(saved)):
                 raise ValueError("No matching Umeko Pi session")
             if identifier in c._session_files.pending or identifier in c._session_files.deleted:
                 raise ValueError("The session is being removed")
@@ -313,7 +316,8 @@ class TerminalHost(QObject):
             "stopping": _stopping(self, record), "cancelled": record.cancelled, "compacting": record.compaction_running,
             "historyError": self.history_error.get(record.key, ""),
             "historyEarlier": self._has_earlier(record),
-            "queue": [{**row, "text": row["text"][:500]} for row in [*record.queue, *self.pending.get(record.key, [])][:100]],
+            "queue": [{**{k: v for k, v in row.items() if k != "hook_owner"}, "text": row["text"][:500]}
+                      for row in [*record.queue, *self.pending.get(record.key, [])][:100]],
             "agents": [{"id": row.get("id"), "name": row.get("profileName") or row.get("name") or row.get("type") or "Subagent",
                         "status": row.get("status"), "task": str(row.get("task") or row.get("description") or row.get("prompt") or "")[:300],
                         "started": row.get("startedAt")}
@@ -376,6 +380,13 @@ class TerminalHost(QObject):
         owner = getattr(record, "terminal_acp_owner", None)
         if kind == "done" and event.get("action") == "background-job-results":
             return
+        if kind == "notice" and event.get("source") == "user_hook":
+            sender = getattr(record, "active_hook_owner", None)
+            if (sender is not None and sender in self.hook_peers and self.peers.get(sender) is record
+                    and getattr(record, "terminal_hooks", False) and (owner is None or owner is sender)):
+                self._write(sender, {"event": "notice", "source": "user_hook",
+                                     "message": _redact_error(event.get("message", ""))})
+            return
         if kind == "message" and event.get("role") == "assistant":
             # The controller's failed flag can outlive a recovered attempt.
             # None means no assistant outcome yet, "" means the latest succeeded.
@@ -385,7 +396,7 @@ class TerminalHost(QObject):
             call = event.get("id")
             if event.get("state") == "running" and event.get("args", {}).get("action") == "wait":
                 self.waiting.setdefault(record.key, set()).add(call)
-                if record.terminal_owned and record.queue and self._steerable(record.queue):
+                if getattr(record, "terminal_owned", False) and record.queue and self._steerable(record.queue):
                     self.controller._write_pi({"type": "terminal-steer"}, record)
             elif call in self.waiting.get(record.key, ()):
                 waits = self.waiting[record.key]
@@ -394,6 +405,7 @@ class TerminalHost(QObject):
                     del self.waiting[record.key]
         elif kind in ("done", "exit"):
             record.terminal_acp_owner = None
+            record.active_hook_owner = None
             assistant_error = record.terminal_assistant_error
             record.terminal_assistant_error = None
             self.stop_pending.discard(record.key)
@@ -479,6 +491,16 @@ class TerminalHost(QObject):
         if record.busy and (record.phase != "running" or record.action != "prompt"):
             return
         first = queue[0]
+        sender = first.get("hook_owner")
+        if sender is not None and (sender not in self.hook_peers or self.peers.get(sender) is not record):
+            sender = None
+        if record.busy and sender is not getattr(record, "active_hook_owner", None):
+            return
+        if not record.busy:
+            record.active_hook_owner = sender
+            if getattr(record, "terminal_hooks", False) != (sender is not None):
+                record.terminal_hooks = sender is not None
+                record.stale = bool(record.process)
         if first["mode"] == "compact":
             if record.busy or record.queue:
                 return
@@ -620,7 +642,7 @@ class TerminalHost(QObject):
         if operation in ("answer", "abort") and _competing_acp_peer(self, record, socket):
             raise ValueError("This Umeko session is already active")
         acp_peer = socket in getattr(self, "protocol_peers", ())
-        hooks = socket in getattr(self, "hook_peers", ())
+        hook_owner = socket if socket in getattr(self, "hook_peers", ()) else None
         if operation == "answer":
             if not record.approval or record.approval["id"] != request.get("approval"):
                 raise ValueError("This request has already been answered")
@@ -666,19 +688,20 @@ class TerminalHost(QObject):
                 raise ValueError("This Umeko session is already active")
             record.terminal_acp_owner = socket
             try:
-                self._input(record, operation, request["text"], bool(request.get("hold")), acp=True, hooks=hooks)
+                self._input(record, operation, request["text"], bool(request.get("hold")), acp=True, hook_owner=hook_owner)
             except Exception:
                 record.terminal_acp_owner = None
+                record.active_hook_owner = None
                 raise
         elif operation in ("send", "steer", "compact"):
             self._input(record, operation, request.get("text", ""), bool(request.get("hold")),
-                        acp=acp_peer, hooks=hooks)
+                        acp=acp_peer, hook_owner=hook_owner)
         else:
             raise ValueError("Unknown terminal operation")
         self._dirty(record)
         return True
 
-    def _input(self, record, operation, text, hold, *, acp=False, hooks=False):
+    def _input(self, record, operation, text, hold, *, acp=False, hook_owner=None):
         text = text.strip()
         if len(text) > 32_000:
             raise ValueError("Input is too large")
@@ -688,6 +711,9 @@ class TerminalHost(QObject):
             raise ValueError("Answer the pending request first")
         queue = self.pending.get(record.key, [])
         # Consent belongs to the client, never to a saved session or a previous peer.
+        hooks = hook_owner is not None
+        if hooks and record.busy and getattr(record, "active_hook_owner", None) is not hook_owner:
+            raise ValueError("Wait for the current hook owner to finish")
         if getattr(record, "terminal_hooks", False) != hooks:
             if record.busy or record.subagents_active or record.background_jobs_active or queue or record.queue:
                 raise ValueError("Wait for the session to finish before changing hook permissions")
@@ -717,23 +743,27 @@ class TerminalHost(QObject):
             return
         if not record.model and operation != "compact":
             raise ValueError("Choose or configure a model with /models.")
-        if not record.busy and not record.subagents_active and not record.terminal_owned:
+        if not record.busy and not record.subagents_active and not getattr(record, "terminal_owned", False):
             record.terminal_owned = True
             record.stale = bool(record.process)
         queue = self.pending.get(record.key)
         if not queue and record.key not in self.loading and not _stopping(self, record):
+            if not record.busy:
+                record.active_hook_owner = hook_owner
             if operation == "compact" and not record.busy:
                 if record.file and self.controller._request_compaction(record, text):
                     return
+                record.active_hook_owner = None
                 raise ValueError("No session context to compact")
             if operation != "compact" and self.controller._send(text, terminal_record=record, hold=hold, acp=acp):
                 return
             if not record.busy:
+                record.active_hook_owner = None
                 raise ValueError(self.controller._last_send_error or "Umeko could not start this turn")
         queue = self.pending.setdefault(record.key, [])
         if len(queue) >= 20:
             raise ValueError("The pending queue is full")
-        queue.append({"id": str(time.monotonic_ns()), "text": text, "mode": operation if operation == "compact" else "followUp",
+        queue.append({"id": str(time.monotonic_ns()), "hook_owner": hook_owner, "text": text, "mode": operation if operation == "compact" else "followUp",
                       "afterStop": _stopping(self, record), "hold": hold, "acp": acp, "autoSerial": record.auto_compaction_serial})
 
     def close(self):

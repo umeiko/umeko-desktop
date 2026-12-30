@@ -328,7 +328,7 @@ class GlobalAgents(QObject):
     def ordinary_session(self, key, record):
         meta = self.b.store.data.get('sessionMeta', {}).get(key, {})
         return (not meta.get('pluginSession') and
-                not (record and (record.global_agent or record.history_only or record.terminal_owned or record.im_channel)))
+                not (record and (record.global_agent or record.history_only or getattr(record, "terminal_owned", False) or record.im_channel)))
 
     def valid_pair(self, source, target):
         return (self.identifier(source) != self.identifier(target)

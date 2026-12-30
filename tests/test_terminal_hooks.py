@@ -51,12 +51,15 @@ class TerminalHooks(unittest.TestCase):
 
     def run_host(self, scenario):
         calls = []
+        desktop_calls = []
+        desktop_text = "Inspect again from desktop"
         release = threading.Event()
 
         class Provider(BaseHTTPRequestHandler):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                calls.append(body)
+                requests = desktop_calls if desktop_text in json.dumps(body["messages"]) else calls
+                requests.append(body)
                 if scenario == "error":
                     self.send_error(400, "Assistant request rejected")
                     return
@@ -68,7 +71,7 @@ class TerminalHooks(unittest.TestCase):
                         (scenario == "cancel_continuation" and len(calls) == 3))
                 if hold:
                     delta["content"] = "Waiting for cancellation"
-                elif len(calls) == 1:
+                elif len(requests) == 1:
                     delta["tool_calls"] = [{"index": 0, "id": "plan1", "type": "function", "function": {
                         "name": "update_plan", "arguments": json.dumps({"plan": [
                             {"step": "Inspect", "status": "completed"}]})}}]
@@ -95,6 +98,10 @@ class TerminalHooks(unittest.TestCase):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             with patch.dict(os.environ, UMEKO_DATA_DIR=str(profile), PI_CODING_AGENT_DIR=str(root / "agent")):
                 os.environ.pop("UMEKO_ENABLE_HOOKS", None)
+                # A timer-driven pet greeting would share the test provider.
+                plugins = profile / "desktop-plugins/settings.json"
+                plugins.parent.mkdir(parents=True, exist_ok=True)
+                plugins.write_text(json.dumps({"enabled": {"desktop-pet": False}}), encoding="utf-8")
                 seed = Store()
                 seed.data["desktop"].update(autoTitleEnabled=False, composerSuggestions=False)
                 seed.data["agent"].update(agentDir=str(root / "agent"), toolPermissionMode="auto")
@@ -139,9 +146,41 @@ class TerminalHooks(unittest.TestCase):
                             self.assertEqual(len(calls), 1)
                             self.assertFalse(events.exists())
                         return
+
+                    def desktop_follow_up():
+                        record = next(iter(host.peers.values()))
+                        self.assertEqual(record.terminal_clients, 1)
+                        self.assertTrue(record.terminal_hooks)
+                        self.assertFalse(record.busy)
+                        controller._activate(record)
+                        loop = QEventLoop()
+                        timer = QTimer(singleShot=True)
+                        timer.timeout.connect(loop.quit)
+
+                        def completed(current, event):
+                            if current is record and event.get("type") == "done" and event.get("action") == "prompt":
+                                loop.quit()
+
+                        controller._pool.event.connect(completed)
+                        try:
+                            self.assertTrue(controller._send(desktop_text))
+                            timer.start(45000)
+                            loop.exec()
+                            self.assertTrue(timer.isActive(), "Desktop prompt timed out")
+                        finally:
+                            controller._pool.event.disconnect(completed)
+                        self.assertEqual(record.terminal_clients, 1)
+                        self.assertFalse(record.terminal_hooks)
+                        self.assertIsNone(record.active_hook_owner)
+                        self.assertEqual(len(desktop_calls), 2)
+                        result = desktop_calls[1]["messages"][-1]
+                        self.assertEqual(result["role"], "tool")
+                        self.assertIn("Inspect", result["content"])
+                        self.assertCountEqual(events.read_text().splitlines(), ["user", "workspace", "Stop"])
+
                     for enabled in (False, True):
                         calls.clear()
-                        replies = self.prompt(workspace, enabled)
+                        replies = self.prompt(workspace, enabled, follow_up=desktop_follow_up if enabled else None)
                         self.assertEqual(replies[-1].get("result"), {"stopReason": "end_turn"}, replies)
                         self.assertEqual(len(calls), 3 if enabled else 2, replies)
                         self.assertIn("Inspect", json.dumps(calls[1]["messages"]))
@@ -161,7 +200,7 @@ class TerminalHooks(unittest.TestCase):
                     server.shutdown()
                     app.processEvents()
 
-    def prompt(self, workspace, enabled, *, cancel=False):
+    def prompt(self, workspace, enabled, *, cancel=False, follow_up=None):
         loop = QEventLoop()
         replies = []
         command = [sys.executable, "main.py", "--umeko-cli", "acp", "--connect-only"]
@@ -191,7 +230,6 @@ class TerminalHooks(unittest.TestCase):
                             if replies[-1].get("id") == index:
                                 break
                 finally:
-                    child.stdin.close()
                     loop.quit()
 
             worker = threading.Thread(target=exchange)
@@ -204,6 +242,11 @@ class TerminalHooks(unittest.TestCase):
                 child.kill()
                 self.fail(f"ACP timeout: {replies}")
             worker.join()
+            try:
+                if follow_up:
+                    follow_up()
+            finally:
+                child.stdin.close()
             self.assertEqual(child.wait(timeout=10), 0)
         return replies
 

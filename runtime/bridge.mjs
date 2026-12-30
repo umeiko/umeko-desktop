@@ -61,7 +61,7 @@ import { createMultimodalToolsExtension } from "./multimodal-tools.mjs";
 import { createSystemPromptController, desktopPromptExtension, restoredInstructions } from "./system-prompt.mjs";
 import { createCoordinatorSkills, manageCoordinator, activeCoordinatorState } from "./coordinator-skills.mjs";
 import { applyRecoveryBudget, recoverContext } from "./context-recovery.mjs";
-import { registerPolicy, policyFor, compactionExtension } from "./compaction-policy.mjs";
+import { registerPolicy, policyFor, compactionExtension, validatePlan } from "./compaction-policy.mjs";
 import { createAsyncCompactionController } from "./async-compaction.mjs";
 import { createSideChat, SIDE_IDENTITY, SPEC_MAIN_CHAT } from "./side-chat.mjs";
 import { Worker, parentPort, workerData } from "node:worker_threads";
@@ -845,17 +845,9 @@ const planExtension = {
       }), {maxItems: 32}),
       explanation: Type.Optional(Type.String({maxLength: 500})),
     }),
-    prepareArguments(args) {
-      if (!Array.isArray(args?.plan) || !args.plan.length) throw Error("Provide a non-empty plan array.");
-      if (Buffer.byteLength(JSON.stringify(args)) > 8192)
-        throw Error("update_plan payload must be at most 8192 UTF-8 bytes.");
-      return args;
-    },
-    async execute(_id, {plan, explanation}) {
-      if (plan.some(item => !item.step.trim())) throw Error("Plan steps must have non-empty text.");
-      if (plan.filter(item => item.status === "in_progress").length > 1)
-        throw Error("Only one step may be in_progress.");
-      const details = {plan, explanation};
+    prepareArguments: validatePlan,
+    async execute(_id, args) {
+      const details = validatePlan(args);
       return {content: [{type: "text", text: JSON.stringify(details)}], details};
     },
   }),
@@ -3231,6 +3223,10 @@ async function executeInContext(input, replay) {
     return;
   }
   if (["follow-up", "native-steer", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
+    if (currentRun?.hooks && config?.userHooks?.terminal && (input.desktopComposer || input.disableHooks)) {
+      currentRun.hooks = false;
+      userHooks.cancel();
+    }
     if (currentRun?.desktopPrompt && (input.type.startsWith("terminal-") || (input.text && !input.desktopComposer))) {
       currentRun.desktopPrompt = false;
       currentRun.hooks = false;
@@ -3414,8 +3410,9 @@ async function executeInContext(input, replay) {
   // Background jobs can finish after another input has reopened the session.
   generationTaskContext.getStore().turnSignal = run.abortController.signal;
   run.generationContextId = typeof input.generationContextId === "string" ? input.generationContextId : "";
-  const terminalPrompt = input.type === "prompt" && (config ?? input).userHooks?.terminal === true;
-  run.hooks = ((run.desktopPrompt || terminalPrompt) && !input.trackTask) || input.type === "compact";
+  const terminal = (config ?? input).userHooks?.terminal === true;
+  const authorized = terminal ? input.terminalHooks === true && !input.desktopComposer : run.desktopPrompt && !run.acpPrompt;
+  run.hooks = (input.type === "prompt" && authorized && !input.disableHooks && !input.trackTask) || input.type === "compact";
   currentRun = run;
   adoptedRun = input.type === "agent-run" || input.promotedFromQueue === true ||
     (input.type === "background-job-results" && !blockedSessions.has(runtime?.session) && !!runtime?.session.model);
