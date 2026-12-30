@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import subprocess
@@ -100,6 +101,46 @@ class DraftRuntimeControllerTests(unittest.TestCase):
         c._draft_cache.update(c._draft_scope(record, "subagent", "child"), text="child", attachments=[item])
         c._draft_cache.flush(wait=True)
         return c, record, side, key
+
+    def test_side_attachment_refused_under_exclusive_lock(self):
+        c = self._workspace()
+        side, cache = c.sideChat, c._draft_cache
+        side.open()
+        side.setDraft("保留")
+        cache.flush(wait=True)
+        scope = side._scope(c._view)
+        path = Path(self.directory) / "note.txt"
+        path.write_text("note", encoding="utf-8")
+        urls = json.dumps([path.as_uri()])
+        db = sqlite3.connect(cache.repository.path)
+        self.addCleanup(db.close)
+
+        def saved():
+            row = db.execute("SELECT payload_json FROM drafts WHERE scope_key=?",
+                             (scope.encode(),)).fetchone()
+            return json.loads(row[0])
+
+        with db:
+            db.execute("BEGIN EXCLUSIVE")
+            self.assertFalse(side.addAttachments(urls))
+            self.assertTrue(side.state["loadFailed"])
+            self.assertEqual(side.state["attachments"], [])
+            self.assertEqual(side.state["draft"], "保留")
+        self.assertEqual(saved()["attachments"], [])
+        side.closeView()
+        side.open()
+        self.assertFalse(side.state["loadFailed"])
+        self.assertEqual(side.state["attachments"], [])
+        self.assertTrue(side.addAttachments(urls))
+        cache.flush(wait=True)
+        payload = saved()
+        self.assertEqual(payload["text"], "保留")
+        self.assertEqual([item["path"] for item in payload["attachments"]], [str(path)])
+        side.closeView()
+        side.states.pop(c._view.key)
+        side.open()
+        self.assertFalse(side.state["loadFailed"])
+        self.assertEqual([item["path"] for item in side.state["attachments"]], [str(path)])
 
     def test_side_rejected_snapshot_keeps_last_accepted_text(self):
         c = self._workspace()

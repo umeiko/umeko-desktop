@@ -13,7 +13,7 @@ os.environ.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
 
 import shiboken6
 from PySide6.QtCore import QCoreApplication, QObject, QEvent, QPoint, Qt
-from PySide6.QtGui import QFocusEvent, QInputMethodEvent
+from PySide6.QtGui import QFocusEvent, QInputMethodEvent, QKeyEvent
 from PySide6.QtQml import QQmlExpression, QQmlEngine
 from PySide6.QtTest import QSignalSpy, QTest
 from main import create_application
@@ -204,11 +204,55 @@ def exercise_navigation(editor, controller):
     controller.newSession()
 
 
+def exercise_rebound_composition(window, editor, controller):
+    raw = "ni'hao"
+    cache = controller._draft_cache
+    for typed, key, preedit, candidate, expected in (
+            ("b", None, "", "你好", "b"),
+            ("b", None, raw, "你好", "b"),
+            ("", None, raw, "你好", ""),
+            ("", None, "zhong", "中", "中"),
+            ("", Qt.Key_Z, "zhong", "中", "中"),
+            ("", Qt.Key_N, raw, "你好", "你好")):
+        editor.forceActiveFocus()
+        editor.setProperty("text", "original")
+        source = controller._view
+        QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
+        assert editor.property("preeditText") == raw
+        controller.newSession()
+        QTest.qWait(30)
+        target = controller._view
+        assert target is not source and editor.hasActiveFocus()
+        if typed:
+            QTest.keyClick(window, typed)
+            assert editor.property("text") == typed
+        stale = expected == typed
+        if stale:
+            QTest.qWait(650)
+        if key:
+            QCoreApplication.sendEvent(editor, QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier, ""))
+        if preedit:
+            QCoreApplication.sendEvent(editor, QInputMethodEvent(preedit, []))
+            assert editor.property("preeditText") == ("" if stale else preedit)
+        commit_text(editor, candidate)
+        cache.flush(wait=True)
+        assert editor.property("text") == target.draft == expected, (preedit, target.draft)
+        assert source.draft == "original"
+        with closing(sqlite3.connect(cache.repository.path)) as db:
+            row = db.execute("SELECT json_extract(payload_json, '$.text') FROM drafts WHERE scope_key=?",
+                             (target.draft_scope.encode(),)).fetchone()
+            assert (row[0] if row else "") == expected, row
+        controller.newSession()
+        cache.delete_scope(source.draft_scope)
+        cache.delete_scope(target.draft_scope)
+
+
 def exercise(window, controller):
     window.setProperty("page", "chat")
     QTest.qWait(100)
     editor = window.findChild(QObject, "promptInput")
     assert editor and editor.property("boundScopeKey")
+    exercise_rebound_composition(window, editor, controller)
     for late_preedit in (False, True):
         editor.forceActiveFocus()
         editor.setProperty("text", "original")

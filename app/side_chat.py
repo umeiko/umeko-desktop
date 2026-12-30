@@ -158,10 +158,7 @@ class SideChat(QObject):
         if scope is None or updater is None:
             return True
         try:
-            revision = updater(scope, **fields)
-            # Duplicate notifications for a pristine composer also return zero.
-            if revision != 0 or (state and all(getattr(state, "draft" if k == "text" else k, None) == v
-                                               for k, v in fields.items())):
+            if updater(scope, acknowledge_unchanged=True, **fields) != 0:
                 return True
         except (TypeError, ValueError, OSError):
             pass
@@ -489,7 +486,7 @@ class SideChat(QObject):
         state = self._state(record)
         if state.draft_read_failed:
             return False
-        items = state.attachments
+        items = list(state.attachments)
         accepted = False
         for url in urls:
             if not isinstance(url, str):
@@ -509,7 +506,11 @@ class SideChat(QObject):
             accepted = True
         if accepted:
             from .remote_attachments import stage_pane_attachments
-            stage_pane_attachments(self, record, record, lambda: state.attachments, self.changed.emit)
+            if not self._persist_draft(record, attachments=items):
+                return False
+            state.attachments = items
+            stage_pane_attachments(self, record, record, lambda: state.attachments, self.changed.emit,
+                                   already_saved=True)
         return accepted
 
     @Slot(str)

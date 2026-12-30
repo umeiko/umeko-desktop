@@ -39,6 +39,29 @@ class DraftCompositionTests(unittest.TestCase):
         event.setCommitString(text)
         return self.filter(event)
 
+    def test_rebound_orphan_after_ascii(self):
+        self.editor.setProperty("bindingGeneration", 1)
+        self.assertFalse(self.filter(QKeyEvent(QEvent.KeyPress, Qt.Key_B, Qt.NoModifier, "b")))
+        self.assertTrue(self.commit("你好"))
+
+    def test_rebound_stale_preedit(self):
+        self.editor.setProperty("bindingGeneration", 1)
+        self.filter(QKeyEvent(QEvent.KeyPress, Qt.Key_B, Qt.NoModifier, "b"))
+        self.assertTrue(self.filter(QInputMethodEvent(self.raw, [])))
+        self.assertTrue(self.commit("你好"))
+
+    def test_rebound_new_compositions(self):
+        for generation, (key, raw, text) in enumerate((
+                (None, "zhong", "中"), (Qt.Key_Z, "zhong", "中"),
+                (Qt.Key_N, self.raw, "你好")), 1):
+            with self.subTest(key=key):
+                self.dismiss()
+                self.editor.setProperty("bindingGeneration", generation)
+                if key:
+                    self.assertFalse(self.filter(QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier, "")))
+                self.assertFalse(self.filter(QInputMethodEvent(raw, [])))
+                self.assertFalse(self.commit(text))
+
     def test_empty_reset_and_focus_return_keep_one_echo(self):
         self.filter(QFocusEvent(QEvent.FocusIn))
         self.assertTrue(self.commit(self.raw))

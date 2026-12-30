@@ -16,6 +16,7 @@ class DraftComposition(QObject):
         # draft before the platform delivers the dismissed composition.
         self.dismissed_preedit = ""
         self.dismissed_binding = None
+        self.ime_key_binding = None
         self.dismissed_at = QElapsedTimer()
         self.outside = self.cancelling = False
         self.finish = QTimer(self)
@@ -54,6 +55,7 @@ class DraftComposition(QObject):
     def _forget(self):
         self.dismissed_binding = None
         self.dismissed_preedit = ""
+        self.ime_key_binding = None
 
     def cancel(self):
         if not self.editor.property("preeditText"):
@@ -89,15 +91,28 @@ class DraftComposition(QObject):
         elif kind in (QEvent.FocusIn, QEvent.MouseButtonPress) and self.dismissed_binding != self._binding():
             self._forget()
         elif kind == QEvent.KeyPress:
-            if (event.text().isprintable() and event.text()) or event.key() in (
+            if self.dismissed_binding is not None and self.dismissed_binding != self._binding():
+                # A printable key edits the new draft but cannot identify the
+                # owner of a late candidate. An IME key only arms a preedit.
+                ime_key = not event.text() and Qt.Key_A <= event.key() <= Qt.Key_Z
+                self.ime_key_binding = self._binding() if ime_key else None
+            elif (event.text().isprintable() and event.text()) or event.key() in (
                     Qt.Key_Backspace, Qt.Key_Delete, Qt.Key_Return, Qt.Key_Enter,
                     Qt.Key_Tab, Qt.Key_Escape, Qt.Key_Insert):
                 self._forget()
         elif kind == QEvent.InputMethod:
-            if (self.dismissed_binding is not None and self.dismissed_binding != self._binding()
-                    and (event.preeditString() or event.commitString() or event.replacementLength())):
-                event.accept()
-                return True
+            if self.dismissed_binding is not None and self.dismissed_binding != self._binding():
+                preedit = event.preeditString()
+                if event.commitString() or event.replacementLength():
+                    # The dismissed composition ended without a new preedit.
+                    self._forget()
+                    event.accept()
+                    return True
+                if preedit == self.dismissed_preedit and self.ime_key_binding != self._binding():
+                    event.accept()
+                    return True
+                # A distinct or explicitly restarted preedit now owns the
+                # editor. The normal preedit path admits its future commit.
             if event.preeditString():
                 self._forget()
                 self.finish.stop()

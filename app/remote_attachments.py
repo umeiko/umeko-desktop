@@ -500,7 +500,7 @@ class RemoteAttachments(QObject):
             worker.join(max(0, deadline - time.monotonic()))
 
 
-def stage_pane_attachments(pane, record, key, holder, emit):
+def stage_pane_attachments(pane, record, key, holder, emit, *, already_saved=False):
     """Publish new attachments even for panes without persistent drafts."""
     from copy import deepcopy
 
@@ -518,7 +518,10 @@ def stage_pane_attachments(pane, record, key, holder, emit):
         emit()
 
     if not service(pane.controller).stage(record, holder, changed, persist=save):
-        changed()
+        if already_saved:
+            emit()
+        else:
+            changed()
 
 
 def service(controller) -> RemoteAttachments:

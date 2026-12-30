@@ -124,7 +124,7 @@ class DraftCoordinator(QObject):
             return 0
         return self.update(scope, text=text, attachments=cleaned, immediate=True, recovery_save=recovery_save)
 
-    def update(self, scope, *, immediate=False, recovery_save=False, **fields):
+    def update(self, scope, *, immediate=False, recovery_save=False, acknowledge_unchanged=False, **fields):
         if not scope or self._closed:
             return 0
         # Only an explicit read may re-enable writes after a failed restore.
@@ -173,6 +173,10 @@ class DraftCoordinator(QObject):
         comparable = ('text', 'attachments', 'cursorPosition', 'selectionStart',
                       'selectionEnd', 'composerScrollY')
         if all(state.get(key) == previous.get(key) for key in comparable):
+            # Callers needing an acknowledgement must distinguish a pristine
+            # duplicate (revision zero) from refused reads and writes.
+            if acknowledge_unchanged:
+                return True
             return int(previous.get('revision', 0))
         state['version'] = 1
         state['updatedAt'] = _now_ms()
