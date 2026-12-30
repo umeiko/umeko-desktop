@@ -430,14 +430,35 @@ test('cleanup protects the installer, stops the hung parent and clears a late wo
     const first=await launch(worker,job.installDir);
     if (process.platform!=='win32') {
       // The installer runs separately so these workers are not its own children.
+      const unrelated=await launch(process.execPath,base);
       await fs.writeFile(jobFile,JSON.stringify(job));
-      const engine=spawn(process.execPath,[fileURLToPath(new URL('../runtime/update-engine.mjs',import.meta.url)),
+      // Deny only the unrelated process's exe link. Keep real discovery,
+      // identity checks, signals, archive replacement and logging intact.
+      const preload=`import fs from 'node:fs';
+        const readlink=fs.readlinkSync;
+        fs.readlinkSync=(file,...args)=>{
+          if(file==='/proc/${unrelated.pid}/exe') throw Object.assign(Error('denied'),{code:'EACCES'});
+          return readlink(file,...args);
+        };`;
+      const args=process.platform==='linux'?['--import','data:text/javascript,'+encodeURIComponent(preload)]:[];
+      const engine=spawn(process.execPath,[...args,fileURLToPath(new URL('../runtime/update-engine.mjs',import.meta.url)),
         'install',jobFile],{windowsHide:true});
       workers.push(engine);
       let output='';
       engine.stdout.on('data',data=>{output+=data;});
       assert.deepEqual(await once(engine,'exit'),[0,null],output);
       assert.doesNotMatch(output,/"blocked"/);
+      assert.doesNotMatch(output,/workerImage is not defined/);
+      if (process.platform==='linux') {
+        for (const text of [output,await fs.readFile(jobFile+'.log','utf8')]) {
+          const event=text.trim().split('\n').map(line=>JSON.parse(line)).find(row=>row.discoveryIncomplete);
+          assert.equal(event?.state,'cleaning');
+          assert.ok(event.inaccessibleCount>=1);
+          assert.ok(event.denied.includes(unrelated.pid));
+        }
+      }
+      assert.equal(unrelated.exitCode,null);
+      assert.equal(unrelated.signalCode,null);
       assert.equal(parent.signalCode,'SIGKILL');
       assert.equal(first.signalCode,'SIGKILL');
       assert.equal(installer.signalCode,null);

@@ -1414,7 +1414,8 @@ async function installWithGuard(job, jobFile, installDir, guard, onBlocked) {
     // may already have exited by the time we observe its commit marker.
     for (const rows of [initial,snapshot()]) {
       for (const {pid,start,image} of posixCleanupTargets(cleanupJob,rows,parent)) {
-        if (pid !== job.parentPid && start && image && workerImage.test(path.posix.basename(image)))
+        // Only retain script hosts already proven owned by posixCleanupTargets.
+        if (pid !== job.parentPid && start && image && scriptHost.test(path.posix.basename(image)))
           cleanupJob.managedProcesses.push({pid,start,image});
       }
     }
@@ -1434,11 +1435,14 @@ async function installWithGuard(job, jobFile, installDir, guard, onBlocked) {
   }
   const cleanup = async () => {
     await checkCancel();
-    status('cleaning', job.language === 'en' ? 'Stopping background Umeko processes…' : '正在清理后台 Umeko 及相关进程…');
+    const message = job.language === 'en' ? 'Stopping background Umeko processes…' : '正在清理后台 Umeko 及相关进程…';
+    status('cleaning', message);
     let exited;
     if (guard) exited = await guard.stopUmekoProcesses?.(cleanupJob.managedProcesses);
     else {
-      await stopPosix(cleanupJob,parent);
+      const {discoveryIncomplete, inaccessibleCount = 0, discoveryFailed, denied} = await stopPosix(cleanupJob,parent);
+      if (discoveryIncomplete || inaccessibleCount > 0 || discoveryFailed)
+        status('cleaning', message, -1, {discoveryIncomplete:true, inaccessibleCount, discoveryFailed, denied});
       exited = !alive(job.parentPid);
     }
     if (exited === false) {

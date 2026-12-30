@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -63,15 +64,34 @@ def _managed_processes(controller):
         return method() if callable(method) else None
 
     api = None
-    if os.name == 'nt':
+    if sys.platform == 'win32':
         from .update_windows import WindowsAPI
         api = WindowsAPI()
-    result = {}
+    candidates = {}
     for child in children:
         try:
             pid = pid_of(child)
-            if type(pid) is not int or pid <= 1 or pid == os.getpid() or pid in result:
-                continue
+            if type(pid) is int and pid > 1 and pid != os.getpid():
+                candidates.setdefault(pid, child)
+        except (OSError, RuntimeError, TypeError):
+            continue
+
+    records = {}
+    if candidates and not api and not sys.platform.startswith('linux'):
+        try:
+            output = subprocess.check_output(
+                ['/bin/ps', '-ww', '-p', ','.join(map(str, candidates)), '-o', 'pid=,lstart=,comm='],
+                env={**os.environ, 'LC_ALL': 'C'}, text=True, errors='replace', timeout=0.25)
+        except (OSError, subprocess.SubprocessError):
+            return []
+        for line in output.splitlines():
+            fields = line.split(None, 1)
+            if len(fields) == 2 and fields[0].isdecimal() and len(fields[1]) > 24:
+                records[int(fields[0])] = fields[1]
+
+    result = {}
+    for pid, child in candidates.items():
+        try:
             if api:
                 handle = api.open_parent(pid)
                 if not handle:
@@ -85,9 +105,7 @@ def _managed_processes(controller):
                 start = (base / 'stat').read_text(errors='replace').rsplit(')', 1)[1].split()[19]
                 image = os.path.realpath(os.readlink(base / 'exe'))
             else:
-                record = subprocess.check_output(
-                    ['/bin/ps', '-ww', '-p', str(pid), '-o', 'lstart=,comm='],
-                    env={**os.environ, 'LC_ALL': 'C'}, text=True, timeout=1.5).strip()
+                record = records.get(pid, '')
                 start, image = record[:24], record[24:].strip()
                 if os.path.isabs(image):
                     image = os.path.realpath(image)
@@ -302,6 +320,7 @@ class AppUpdater(QObject):
         self._obsolete = False
         self._next_stage = None
         self._installer = None
+        self._handoff_payload = dict(confirmed=True)
         self._reaping = None
         self._deferred_after_reap = None
         self.buffer = b''
@@ -743,6 +762,9 @@ class AppUpdater(QObject):
         try:
             job = json.loads(self.job_file.read_text(encoding='utf-8'))
             environment = update_environment()
+            self._handoff_payload = dict(confirmed=True)
+            if self.job.get('operation') != 'data-migration':
+                self._handoff_payload['managedProcesses'] = _managed_processes(self.controller)
             self._installer = subprocess.Popen(
                 [job['helperExe'], *job.get('helperArgs', []), '--install-update', str(self.job_file)],
                 cwd=Path(job['helperExe']).parent,
@@ -850,17 +872,14 @@ class AppUpdater(QObject):
             self.controller.persist_shutdown_recovery('update_restart')
         except (OSError, RuntimeError):
             return self._abort_handoff('无法保存任务恢复记录，当前程序保持运行。')
-        if not _installer_alive(child, pid):
-            return self._abort_handoff(failed)
         message = self._handoff_failure()
         if message:
             return self._abort_handoff(message)
         commit = Path(str(self.job_file) + '.commit')
+        if not _installer_alive(child, pid):
+            return self._abort_handoff(failed)
         try:
-            payload = dict(confirmed=True)
-            if self.job.get('operation') != 'data-migration':
-                payload['managedProcesses'] = _managed_processes(self.controller)
-            save_job(commit, payload)
+            save_job(commit, self._handoff_payload)
         except (OSError, RuntimeError):
             return self._abort_handoff('无法确认安装交接，当前程序保持运行。')
         # Ownership has transferred. A disappearing window cannot undo commit.
@@ -964,7 +983,7 @@ class UpdateInstaller(QObject):
         self.process.setProcessEnvironment(update_environment())
         self._window_rendered = self._ready_sent = False
         self._engine_waiting = False
-        self.process.readyReadStandardError.connect(self.process.readAllStandardError)
+        self.process.readyReadStandardError.connect(self.log_stderr)
         self.process.readyReadStandardOutput.connect(self.consume)
         self.process.errorOccurred.connect(lambda _: self.set_error('安装引擎启动失败：' + self.process.errorString()))
         self.process.finished.connect(self.finished)
@@ -1207,6 +1226,13 @@ class UpdateInstaller(QObject):
         if not self.prepareClose():
             logging.warning('Could not delete the installer package on exit: %s', self.archive)
 
+    def log_stderr(self):
+        detail = bytes(self.process.readAllStandardError()).decode('utf-8', 'replace').strip()
+        if detail:
+            detail = re.sub(r'(?i)https?://\S+|(?:bearer|basic)\s+\S+|'
+                            r'(?:token|password|secret|api[_-]?key)\s*[:=]\s*\S+', '[redacted]', detail)
+            logging.warning('Installer stderr: %s', detail[:4096])
+
     def consume(self):
         self.buffer += bytes(self.process.readAllStandardOutput())
         while b'\n' in self.buffer:
@@ -1217,6 +1243,10 @@ class UpdateInstaller(QObject):
             except (ValueError, TypeError, KeyError):
                 self.set_error('安装状态信息无效')
                 return
+            if self._status.get('discoveryIncomplete') or self._status.get('inaccessibleCount'):
+                logging.warning('Installer discoveryIncomplete=%s inaccessibleCount=%s discoveryFailed=%s',
+                                self._status.get('discoveryIncomplete'), self._status.get('inaccessibleCount'),
+                                self._status.get('discoveryFailed'))
             if state == 'waiting':
                 self._engine_waiting = True
             elif state == 'error':

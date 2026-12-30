@@ -230,6 +230,37 @@ class NativeProcessTests(unittest.TestCase):
             child.terminate()
         child.wait(timeout=10)
 
+    def test_explicit_breakaway_survives_job_owner_exit_and_auto_cleanup(self):
+        launcher = """
+import ctypes, subprocess, sys, time
+from app import windows_job
+job = windows_job.create_kill_on_close_job(allow_breakaway=True)
+windows_job.expect(windows_job.assign_job(job, ctypes.c_void_p(-1)))
+def launch(flags):
+    return subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
+                            creationflags=subprocess.CREATE_NO_WINDOW | flags,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+external = launch(subprocess.CREATE_BREAKAWAY_FROM_JOB)
+managed = launch(0)
+print(external.pid, managed.pid, flush=True)
+time.sleep(60)
+"""
+        parent = subprocess.Popen([sys._base_executable, '-c', launcher],
+                                  creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.PIPE)
+        self.addCleanup(parent.stdout.close)
+        self.addCleanup(self._stop_child, parent)
+        external, managed = map(int, parent.stdout.readline().split())
+        owner, survivor, worker = handles = [self.api.open_parent(pid) for pid in (parent.pid, external, managed)]
+        for handle in handles:
+            self.addCleanup(self.api.close, handle)
+        self.addCleanup(self.api.kernel32.TerminateProcess, survivor, 1)
+        self._stop_child(parent)
+        self.assertEqual(self.api.wait(worker, 3000), "exited")
+        self.assertEqual(self.api.wait(survivor, 0), "timeout")
+        self.api.stop_umeko_processes(self.workspace.name, parent_pid=parent.pid,
+                                      parent_handle=owner, match_names=False)
+        self.assertEqual(self.api.wait(survivor, 0), "timeout")
+
     def test_auto_cleanup_owns_tree_and_managed_helpers_but_not_cwd(self):
         base = Path(self.workspace.name)
         install, profile = base / "app", base / "profile"
