@@ -137,9 +137,12 @@ try:
     search.setProperty('text','');wait(lambda:find('piManagerWidget').property('query')=='' and ready(),'Search did not settle')
     click('piPreset_full');wait(lambda:ready() and backend._view.pi_capabilities['preset']=='full','Full preset did not reset overrides')
     click('piExtension_builtin:pi-tools');wait(lambda:find('piToolSwitch_read') is not None and ready(),'Native tools did not expand')
-    for preset,count in [('minimal',4),('standard',12)]:
+    minimal = {'read', 'bash', 'edit', 'write'}
+    standard = minimal | {'powershell', 'grep', 'find', 'ls', 'session_archive_grep', 'session_archive_expand', 'update_plan', 'symbol_outline', 'find_references'}
+    for preset,expected in [('minimal',minimal),('standard',standard)]:
         click('piPreset_'+preset);wait(lambda:ready() and backend._view.pi_capabilities.get('preset')==preset,'Preset did not apply')
-        assert len(backend._view.resources['tools'])==count,backend._view.resources['tools']
+        tools = backend._view.resources['tools']
+        assert len(tools) == len(expected) and set(tools) == expected, tools
     click('piToolSwitch_grep');wait(lambda:ready() and backend._view.pi_capabilities.get('preset')=='custom','Tool switch did not create a custom profile')
     assert 'grep' not in backend._view.resources['tools']
     assert find('piToolSwitch_grep') is not None,'Disabled tool cannot be re-enabled'

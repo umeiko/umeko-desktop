@@ -15,7 +15,9 @@
 
 ## 协议
 
-只在本地编程和 Cowork 的交互场景运行。默认排除子智能体，显式设 `subagents:true` 才包含同一工作区的子智能体。不用于定时任务、全局智能体、群聊、侧聊、历史回放、远程工作区、CLI 或 ACP。
+默认只在本地编程和 Cowork 的交互场景运行。默认排除子智能体，显式设 `subagents:true` 才包含同一工作区的子智能体。不用于定时任务、全局智能体、群聊、侧聊、历史回放、远程工作区。
+
+CLI 和 ACP 默认关闭钩子。仅对可信本地项目使用 `umeko chat --enable-hooks`、`umeko session resume <ID> --enable-hooks` 或 `umeko acp --enable-hooks`，也可仅为该次命令设置环境变量 `UMEKO_ENABLE_HOOKS=1`。ACP 开关适用于该进程连接的所有工作区。仅主会话执行当前工作区已逐项批准的用户级和工作区级 `PostToolUse`、`Stop`，不加载 Widget 或扩展的钩子。仍受命令权限、超时和沙箱限制。ACP 会在同一次提问中等待最多一次核验续跑结束后再返回。
 
 命令在工作区执行，`shell` 可选 `bash`（默认）或 Windows `powershell`。stdin 收到一份 JSON，含 `name`、`workspace`、`sessionId`、`subagent`。环境变量 `UMEKO_HOOK_EVENT` 为事件名，`UMEKO_HOOK_DEPTH=1` 阻止递归。可选的 `tool` 与 `path` 都是 Rust 正则表达式，分别匹配工具名与输入中的 path、file_path 或 filePath，需同时满足。
 

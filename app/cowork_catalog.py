@@ -49,6 +49,7 @@ TOOL_LABELS = {
     'write': ('写入文件', 'Write files'),
     'edit': ('编辑文件', 'Edit files'),
     'ls': ('列出目录', 'List directories'),
+    'update_plan': ('更新计划', 'Update plan'),
     'bash': ('运行命令', 'Run commands'),
     'powershell': ('PowerShell', 'PowerShell'),
     'background_job': ('后台任务', 'Background jobs'),

@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const bridge=fileURLToPath(new URL('../runtime/releases/coding-1.5.2/bridge.mjs',import.meta.url));
-const core=['bash','edit','find','find_references','grep','ls','powershell','read','symbol_outline','write'];
+const core=['bash','edit','find','find_references','grep','ls','powershell','read','symbol_outline','update_plan','write'];
 test('projected TypeBox preserves public exports and shared types', async () => {
   const pkg = new URL('../runtime/releases/coding-1.5.2/node_modules/typebox/', import.meta.url);
   const source = new URL('../runtime/node_modules/typebox/', import.meta.url);

@@ -82,6 +82,7 @@ runtime_files = (
     'pi-commands.mjs',
     'umeko-control.mjs',
     'user-hooks.mjs',
+    'visible-text.mjs',
     'umeko-documents.mjs',
     'umeko-operations.json',
     'webview-component.mjs',

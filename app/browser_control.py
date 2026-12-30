@@ -231,7 +231,7 @@ class BrowserControl(QObject):
         b = self._backend
         return (b.webviewAvailable and b.desktopSettings.get('browserUseEnabled', True)
                 and not b.windowsSandbox.state['enabled'] and not b.store.data['agent'].get('safeMode')
-                and (not record.terminal_owned or (getattr(record, 'acp_session', False) and (record is b._view or record is self._owner)))
+                and (not getattr(record, "terminal_owned", False) or (getattr(record, 'acp_session', False) and (record is b._view or record is self._owner)))
                 and not (record.global_agent or record.im_channel or record.cowork
                          or record.cowork_builder or record.external_pi or getattr(record, '_plugin_policy', None))
                 and not b._remote_project_for_workspace(record.workspace))

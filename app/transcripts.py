@@ -185,7 +185,7 @@ def content_text(content):
         return ""
     parts = []
     for block in content:
-        if isinstance(block, dict) and block.get("type") == "text":
+        if isinstance(block, dict) and block.get("type") == "text" and block.get("umekoHookFeedback") is not True:
             value = block.get("text", "")
             if isinstance(value, str):
                 parts.append(value)

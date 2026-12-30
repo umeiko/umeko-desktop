@@ -209,7 +209,7 @@ class SessionFiles(QObject):
         if self._workspace(source_workspace) == self._workspace(target_workspace):
             return
         record = b._pool.find(identifier)
-        if identifier in b._management_jobs or record and (b._pool.protected(record) or record.terminal_owned):
+        if identifier in b._management_jobs or record and (b._pool.protected(record) or getattr(record, "terminal_owned", False)):
             b.toast.emit('请等待会话结束后再移动或克隆')
             return
         self._busy = True
@@ -299,7 +299,7 @@ class SessionFiles(QObject):
         if not identifiers:
             return
         records = [r for r in b._pool.records.values() if r.id in identifiers]
-        if identifiers & b._management_jobs or any(b._pool.protected(r) or r.terminal_owned for r in records):
+        if identifiers & b._management_jobs or any(b._pool.protected(r) or getattr(r, "terminal_owned", False) for r in records):
             b.toast.emit('请等待会话任务结束后再迁移')
             return
         self._busy = True
@@ -378,7 +378,7 @@ class SessionFiles(QObject):
         session = next((dict(s) for s in self.b._sessions if s['id'] == identifier), None)
         if session is None and finished is not None:
             record = self.b._pool.find(identifier)
-            if record is not None and record.terminal_owned:
+            if record is not None and getattr(record, "terminal_owned", False):
                 session = {'id': identifier, 'file': record.file}
         if session is not None:
             self._delete([session], '', finished=finished, replace_current=replace_current)

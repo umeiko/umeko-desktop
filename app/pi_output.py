@@ -99,7 +99,7 @@ class PiOutput:
             return line
         record = self.record
         if (record.phase == "running" and record.action == "prompt" and not record.terminal_clients
-                and not record.terminal_owned and not getattr(record, "_plugin_policy", None)):
+                and not getattr(record, "terminal_owned", False) and not getattr(record, "_plugin_policy", None)):
             return json.dumps({"type": "delta", "text": text}).encode()
 
         # Plugin and terminal observers need the original token-major signal order.

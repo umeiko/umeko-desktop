@@ -8,6 +8,7 @@ const artwork = {
     apply_patch: "tool-patch",
     symbol_outline: "tool-code",
     find_references: "tool-search",
+    update_plan: "tool-badge-list",
     grep: "tool-grep",
     find: "tool-find",
     ls: "sidebar-folder",

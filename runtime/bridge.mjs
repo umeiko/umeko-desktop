@@ -1,3 +1,4 @@
+import { visibleText as textOf } from "./visible-text.mjs";
 import { boundedState, desktopEventWriter } from "./desktop-output.mjs";
 import { createMcpToolName, mcpNamespace } from "@earendil-works/pi-mcp";
 import { registerSessionResourceCleanup, uuidv7 } from "@earendil-works/pi-ai";
@@ -64,7 +65,7 @@ import { createMultimodalToolsExtension } from "./multimodal-tools.mjs";
 import { createSystemPromptController, desktopPromptExtension, restoredInstructions } from "./system-prompt.mjs";
 import { createCoordinatorSkills, manageCoordinator, activeCoordinatorState } from "./coordinator-skills.mjs";
 import { applyRecoveryBudget, recoverContext } from "./context-recovery.mjs";
-import { registerPolicy, policyFor, compactionExtension } from "./compaction-policy.mjs";
+import { registerPolicy, policyFor, compactionExtension, validatePlan } from "./compaction-policy.mjs";
 import { createAsyncCompactionController } from "./async-compaction.mjs";
 import { createSideChat, SIDE_IDENTITY, SPEC_MAIN_CHAT } from "./side-chat.mjs";
 import { Worker, parentPort, workerData } from "node:worker_threads";
@@ -491,7 +492,7 @@ globalThis[Symbol.for("umeko:search-command")] = (file, args, cwd, workspace, si
     policy: windowsSandbox, bundledBin, signal });
 const umekoControl = createUmekoControl({
   emit,
-  canManageHooks: () => eligibleForHooks(config, sideWorker) && currentRun?.hooks,
+  canManageHooks: () => !config?.terminalOwned && eligibleForHooks(config, sideWorker) && currentRun?.hooks,
   isQuickOcr: () => !!config?.auxiliaryVision?.ocrFallback,
   getSandbox: () => windowsSandbox,
   refreshShellEnvironment: ctx => shellSnapshots.refresh(ctx.sessionManager.getSessionId()),
@@ -584,7 +585,6 @@ const subagentOptions = { emit, restoreSession: restoreSubagentSession,
   getAdmission: () => config?.desktopSubagentAdmission === true ? subagentAdmission : null };
 const nativeSubagents = createSubagentExtension(subagentOptions);
 let subagents = nativeSubagents;
-const textOf = content => typeof content === "string" ? content : (content || []).filter(c => c.type === "text").map(c => c.text).join("\n");
 const thinkingOf = content => Array.isArray(content) ? content.filter(c => c.type === "thinking").map(c => c.thinking || "").join("\n") : "";
 const isThinkingSummary = block => block?.type === "thinking" && block.thinkingSignature === "google.thought";
 const summaryFields = content => Array.isArray(content) && content.some(isThinkingSummary) ? {thinkingSummary:true} : {};
@@ -839,6 +839,34 @@ const currentToolPolicy = () => ({ ...permissionPolicy,
   generation: generationTaskContext.getStore()?.config.generation ?? permissionPolicy.generation,
   powerShellEnabled: powerShellEnabled() });
 const permissionExtension = createToolPermissionExtension({ getPolicy: currentToolPolicy, suggestPrefixes: true });
+// Each session owns its successful tool results. Never cache a plan on the shared factory.
+const planExtension = {
+  name: "umeko-plan", hidden: true, replaceable: false,
+  factory: pi => pi.registerTool({
+    name: "update_plan", label: "Update plan", exposure: "direct",
+    description: "Replace the task plan. At most one step may be in progress.",
+    annotations: {readOnlyHint: true, destructiveHint: false},
+    parameters: Type.Object({
+      plan: Type.Array(Type.Object({
+        step: Type.String({maxLength: 300}), status: Type.String({enum: ["pending", "in_progress", "completed"]}),
+      }), {maxItems: 32}),
+      explanation: Type.Optional(Type.String({maxLength: 500})),
+    }),
+    prepareArguments: validatePlan,
+    async execute(_id, args) {
+      const details = validatePlan(args);
+      return {content: [{type: "text", text: JSON.stringify(details)}], details};
+    },
+  }),
+};
+
+function childPlanExtensions(profile) {
+  const policy = config?.pluginSessionPolicy;
+  if (policy?.isolatedContext || (policy && !policy.allowedTools.includes("update_plan")) ||
+      (profile && !coworkSubagentTools(profile).includes("update_plan"))) return [];
+  return [planExtension];
+}
+
 const userHooks = createUserHooks({
   getConfig: () => eligibleForHooks(config, sideWorker) ? config.userHooks : undefined,
   getRun: () => currentRun, getPolicy: () => ({...currentToolPolicy(), windowsSandbox}), emit,
@@ -1006,6 +1034,7 @@ globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolP
   hooks: () => userHooks.extension(true) };
 
 globalThis[Symbol.for("umeko:tool-visibility-host")] = {
+  childPlanExtensions,
   getBlockedTools: () => blockedToolNames(config?.blockedTools),
   getDesktopBlockedTools: desktopBlockedTools,
   editFactory: cwd => workspaceEditFactory(config?.remoteWorkspace, cwd),
@@ -1749,6 +1778,7 @@ async function restoreSubagentSession(child, context, customTools) {
       compactionExtension,
       desktopPromptExtension(process.platform === "win32" && !remoteProject ? getPowerShellConfig : undefined),
       ...(scoped?.extensionFactories || []),
+      ...childPlanExtensions(profile),
       ...(restoredMcpTools.length ? [{
         name: "child-mcp", hidden: true, replaceable: false, factory: childMcpFactory(config, restoredMcpTools),
       }] : []),
@@ -2070,6 +2100,7 @@ async function init(input, testExtensions = []) {
           compactionExtension,
           desktopPromptExtension(process.platform === "win32" && !isRemoteWorkspace ? getPowerShellConfig : undefined),
           ...(archive ? [createArchiveExtension(archive, Type)] : []),
+          ...(!isolatedPlugin ? [planExtension] : []),
           ...testExtensions,
           ...(sideWorker ? [{name: "side-chat", hidden: true, replaceable: false, factory: pi => pi.registerTool({
             name: SPEC_MAIN_CHAT, label: "Inspect main chat", parameters: Type.Object({}),
@@ -3207,6 +3238,10 @@ async function executeInContext(input, replay) {
     return;
   }
   if (["follow-up", "native-steer", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
+    if (currentRun?.hooks && config?.userHooks?.terminal && (input.desktopComposer || input.disableHooks)) {
+      currentRun.hooks = false;
+      userHooks.cancel();
+    }
     if (currentRun?.desktopPrompt && (input.type.startsWith("terminal-") || (input.text && !input.desktopComposer))) {
       currentRun.desktopPrompt = false;
       currentRun.hooks = false;
@@ -3390,7 +3425,9 @@ async function executeInContext(input, replay) {
   // Background jobs can finish after another input has reopened the session.
   generationTaskContext.getStore().turnSignal = run.abortController.signal;
   run.generationContextId = typeof input.generationContextId === "string" ? input.generationContextId : "";
-  run.hooks = (run.desktopPrompt && !input.trackTask) || input.type === "compact";
+  const terminal = (config ?? input).userHooks?.terminal === true;
+  const authorized = terminal ? input.terminalHooks === true && !input.desktopComposer : run.desktopPrompt && !run.acpPrompt;
+  run.hooks = (input.type === "prompt" && authorized && !input.disableHooks && !input.trackTask) || input.type === "compact";
   currentRun = run;
   adoptedRun = input.type === "agent-run" || input.promotedFromQueue === true ||
     (input.type === "background-job-results" && !blockedSessions.has(runtime?.session) && !!runtime?.session.model);

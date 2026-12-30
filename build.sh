@@ -62,6 +62,7 @@ fi
     --add-data 'runtime/bridge.mjs:runtime' --add-data 'runtime/desktop-output.mjs:runtime' --add-data 'runtime/input-queue.mjs:runtime' --add-data 'runtime/widget-messages.mjs:runtime' --add-data 'runtime/background-jobs.mjs:runtime' --add-data 'runtime/tool-failures.mjs:runtime' --add-data 'runtime/shell-snapshot.mjs:runtime' --add-data 'runtime/session-scratch.mjs:runtime' --add-data 'runtime/command-process.mjs:runtime' --add-data 'runtime/process-guard.mjs:runtime' --add-data 'runtime/tool-permissions.mjs:runtime' --add-data 'runtime/apply-patch.mjs:runtime' --add-data 'runtime/edit-tool.mjs:runtime' --add-data 'runtime/editable-text.mjs:runtime' --add-data 'runtime/read-text.mjs:runtime' --add-data 'runtime/subagents.mjs:runtime' --add-data 'runtime/batch.mjs:runtime' --add-data 'runtime/subagent-admission.mjs:runtime' --add-data 'runtime/subagent-sdk.mjs:runtime' --add-data 'runtime/subagent-settings.mjs:runtime' --add-data 'runtime/rpc-ui.mjs:runtime' --add-data 'runtime/provider-policy.mjs:runtime' \
     --add-data 'runtime/subagent-defaults.mjs:runtime' \
     --add-data 'runtime/resources.mjs:runtime' --add-data 'runtime/chatbox.mjs:runtime' --add-data 'runtime/network-retry.mjs:runtime' --add-data 'runtime/pi-commands.mjs:runtime' --add-data 'runtime/umeko-control.mjs:runtime' --add-data 'runtime/user-hooks.mjs:runtime' --add-data 'runtime/umeko-documents.mjs:runtime' --add-data 'runtime/umeko-operations.json:runtime' --add-data 'runtime/umeko-docs:runtime/umeko-docs' --add-data 'runtime/webview-component.mjs:runtime' --add-data 'runtime/webview-component.json:runtime' --add-data 'build/webview-support:webview-support' \
+    --add-data 'runtime/visible-text.mjs:runtime' \
     --add-data 'runtime/package-install.mjs:runtime' --add-data 'runtime/windows-sandbox.mjs:runtime' --add-data 'runtime/computer-use.mjs:runtime' --add-data 'runtime/browser-use.mjs:runtime' \
     --add-data 'runtime/powershell-text-files.ps1:runtime' \
     --add-data 'runtime/powershell-script.mjs:runtime' \
@@ -96,7 +97,7 @@ for target in targets:
         shutil.copytree(root / 'runtime/node', target / 'runtime/node', dirs_exist_ok=True, symlinks=True)
         shutil.copy2(root / 'runtime/preview-network.mjs', target / 'runtime/preview-network.mjs')
         shutil.copy2(root / 'runtime/package.json', target / 'runtime/package.json')
-        for source in [*(root / 'runtime').glob('remote-*.mjs'), root / 'runtime/remote-exec-assets.json', root / 'runtime/session-scratch.mjs']:
+        for source in [*(root / 'runtime').glob('remote-*.mjs'), root / 'runtime/remote-exec-assets.json']:
             shutil.copy2(source, target / 'runtime')
         # Non-code files belong in Resources on macOS. Placing the receipt in
         # Frameworks gives it a separate signature stored in extended attributes.

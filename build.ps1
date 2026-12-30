@@ -78,6 +78,7 @@ Copy-Item -LiteralPath 'runtime/node' -Destination (Join-Path $buildDestination 
 Copy-Item -LiteralPath 'runtime/tool-failures.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -LiteralPath 'runtime/subagent-defaults.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -LiteralPath 'runtime/preview-network.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
+Copy-Item -LiteralPath 'runtime/user-hooks.mjs','runtime/visible-text.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -LiteralPath 'runtime/package-install.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -Path 'runtime/remote-*.mjs','runtime/remote-exec-assets.json' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -LiteralPath 'runtime/windows-sandbox.mjs','runtime/session-scratch.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force

@@ -62,6 +62,39 @@ function makeService(f, { freshQuota = false, maxCalls } = {}) {
     ...(freshQuota ? { freshQuota: true } : {}), ...(maxCalls ? { maxCalls } : {}) });
 }
 
+test('archive tools never expose PostToolUse feedback in search or expansion', async t => {
+  const f = await archiveFixture(t);
+  const entryId = f.sessionManager.appendMessage({
+    role: 'toolResult', toolCallId: 'read-output', toolName: 'read', isError: false, timestamp: Date.now(),
+    content: [
+      { type: 'text', text: 'ordinaryOutput' },
+      { type: 'text', text: 'privateFeedback', umekoHookFeedback: true },
+      { type: 'text', text: 'remainingOutput' },
+    ],
+  });
+  const service = makeService(f);
+  const tools = new Map();
+  const { Type } = createRequire(new URL('../runtime/releases/coding-1.5.2/bridge.mjs', import.meta.url))('typebox');
+  createArchiveExtension(service, Type).factory({ registerTool: tool => tools.set(tool.name, tool), on() {} });
+  try {
+    const grep = tools.get('session_archive_grep');
+    const found = await grep.execute('search', { query: 'ordinaryOutput', scope: 'tool_outputs' });
+    const hidden = await grep.execute('hidden', { query: 'privateFeedback' });
+    const expanded = await tools.get('session_archive_expand').execute('expand', { fromEntryId: entryId });
+    for (const reply of [found, hidden, expanded]) assert.equal(reply.structuredContent.ok, true);
+    assert.equal(found.structuredContent.results[0].entryId, entryId);
+    assert.deepEqual({
+      hookInPreview: JSON.stringify([found, expanded]).includes('privateFeedback'),
+      hookMatches: hidden.structuredContent.results.length,
+      snippet: found.structuredContent.results[0].snippet,
+      expanded: expanded.structuredContent.entries[0].text,
+    }, {
+      hookInPreview: false, hookMatches: 0,
+      snippet: 'ordinaryOutput\nremainingOutput', expanded: 'ordinaryOutput\nremainingOutput',
+    });
+  } finally { await service.close(); }
+});
+
 test('archive service fixture enforces persistent-session availability', async t => {
   const f = await archiveFixture(t);
   assert.equal(isArchiveEnabled({ config: {}, session: f.session, currentRun: {} }), false);

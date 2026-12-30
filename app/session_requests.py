@@ -43,7 +43,7 @@ class SessionRequests:
 
     def ordinary(self, record):
         return not (record.global_agent or record.cowork or record.history_only or record.im_channel
-                    or record.terminal_owned or self.b.store.data['sessionMeta'].get(record.id, {}).get('pluginSession'))
+                    or getattr(record, "terminal_owned", False) or self.b.store.data['sessionMeta'].get(record.id, {}).get('pluginSession'))
 
     def target(self, identifier, sessions=None):
         row = (self.b.sessionGroup.sessions() if sessions is None else sessions).get(identifier)
