@@ -155,7 +155,10 @@ class ACPFaultTests(unittest.TestCase):
                 attempts = [code for path, model, code, prompt in server.requests
                             if path == "/v1/chat/completions" and model == "fault-test"
                             and server.prompt in str(prompt)]
-                self.assertGreaterEqual(len(attempts), 2 if status == 500 else 1, reply)
+                if status == 400:
+                    self.assertEqual(attempts, [400], reply)
+                else:
+                    self.assertGreaterEqual(len(attempts), 2, reply)
                 self.assertEqual(attempts, [status] * len(attempts))
                 self.assertNotIn("result", reply)
                 self.assertEqual(reply["error"]["code"], -32603)

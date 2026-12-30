@@ -21,7 +21,9 @@ def _redact_error(message):
         (\bbearer\s+|\b(?:x-api-key|api[_-]?key|(?:access[_-]?|refresh[_-]?)?token)
         ["']?\s*[:=]\s*["']?)[^\s"'&,;}\]]+
     """, r"\1[redacted]", text)
-    return re.sub(r"\bsk-[\w-]+", "[redacted]", text, flags=re.I)
+    text = re.sub(r"""(?i)([?&](?:api[_-]?key|key|token|access_token|secret)=)[^&\s"'<>]+""",
+                  r"\1[redacted]", text)
+    return re.sub(r"\bsk-(?:[A-Za-z0-9._-]{8,}|[\w-]+)", "[redacted]", text, flags=re.I)
 
 
 class ACP:

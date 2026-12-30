@@ -39,6 +39,11 @@ def _stopping(host, record):
     return is_stopping(record) or record.key in host.stop_pending
 
 
+def _competing_acp_peer(host, record, socket):
+    return (socket in host.protocol_peers and record.terminal_acp_owner is not None
+            and record.terminal_acp_owner is not socket)
+
+
 class TerminalHost(QObject):
     historyReady = Signal(object, object, object)
 
@@ -276,6 +281,11 @@ class TerminalHost(QObject):
             self.peers[socket] = record
             record.terminal_clients += 1
         c._pool.touch(record, dirty=False)
+        return self._peer_state(record, socket)
+
+    def _peer_state(self, record, socket):
+        if record.approval and _competing_acp_peer(self, record, socket):
+            return {**self._state(record, include_messages=False), "approval": {}, "messages": []}
         return self._state(record, include_messages=socket not in self.tui_peers)
 
     def _messages(self, record):
@@ -432,6 +442,8 @@ class TerminalHost(QObject):
             for socket, attached in tuple(self.peers.items()):
                 if record is not attached:
                     continue
+                if record.approval and _competing_acp_peer(self, record, socket):
+                    continue
                 if socket in self.tui_peers:
                     feed = self.transcripts.get(socket)
                     if feed is None:
@@ -586,7 +598,7 @@ class TerminalHost(QObject):
         if record.id in c._session_files.pending or record.id in c._session_files.deleted:
             raise ValueError("The session is being removed")
         if operation == "state":
-            return self._state(record, include_messages=socket not in self.tui_peers)
+            return self._peer_state(record, socket)
         if operation == "transcript" and socket in self.tui_peers:
             self.transcripts.setdefault(socket, TranscriptFeed())
             self._dirty(record)
@@ -598,6 +610,8 @@ class TerminalHost(QObject):
             return True
         if operation == "efforts":
             return ["off", *[level for level in c._reasoning_levels(record) if level != "off"]]
+        if operation in ("answer", "abort") and _competing_acp_peer(self, record, socket):
+            raise ValueError("This Umeko session is already active")
         if operation == "answer":
             if not record.approval or record.approval["id"] != request.get("approval"):
                 raise ValueError("This request has already been answered")
@@ -611,9 +625,6 @@ class TerminalHost(QObject):
             if c._view is record:
                 c.approvalChanged.emit()
         elif operation == "abort":
-            if (socket in self.protocol_peers and record.terminal_acp_owner is not None
-                    and record.terminal_acp_owner is not socket):
-                raise ValueError("This Umeko session is already active")
             if not _stopping(self, record):
                 self._return_pending(record)
             if record.phase == "loading":

@@ -6,11 +6,55 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
-from app.terminal_acp import ACP
+from app.terminal_acp import ACP, _redact_error
 from app.terminal_client import TerminalClient, main, parser
 
 
 class TerminalACPTests(unittest.TestCase):
+    def test_error_redaction_preserves_http_diagnostics(self):
+        self.assertEqual(_redact_error(
+            "400 invalid request https://user:pass@example.org/v1?key=first&mode=chat&key=second&SECRET=third "
+            "500 upstream failure sk-abc.def.123456 Bearer abc.def"),
+            "400 invalid request https://[redacted]@example.org/v1?key=[redacted]&mode=chat&key=[redacted]&SECRET=[redacted] "
+            "500 upstream failure [redacted] Bearer [redacted]")
+
+    def test_only_owning_acp_peer_can_see_and_answer_approval(self):
+        from app.pi_sessions import SessionState
+        from app.terminal_host import TerminalHost
+
+        owner, other, cli = object(), object(), object()
+        approval = {"id": "choice", "method": "select", "detail": "Pick", "options": ["one", "two"]}
+        record = SessionState(id="s", model="demo", terminal_clients=3, terminal_acp_owner=owner,
+                              phase="running", approval=approval, messages=[{"role": "user", "text": "Pick"}])
+        host = TerminalHost.__new__(TerminalHost)
+        host.controller = Mock()
+        host.controller._pool.records = {record.key: record}
+        host.controller._session_files.pending = host.controller._session_files.deleted = set()
+        host.peers = dict.fromkeys((owner, other, cli), record)
+        host.protocol_peers, host.tui_peers = {owner, other}, set()
+        host.dirty, host.loading, host.stop_pending = {record.key}, set(), set()
+        host.pending, host.waiting, host.history_error, host.index_views = {}, {}, {}, {}
+        host._write, host._dirty = Mock(), Mock()
+        host._publish()
+        states = {peer: event["state"] for (peer, event), _ in host._write.call_args_list}
+        self.assertEqual(states[owner]["approval"], approval)
+        self.assertEqual(states[cli], states[owner])
+        with self.subTest("broadcast"):
+            self.assertNotIn(other, states)
+        with self.subTest("snapshot"):
+            snapshot = host._handle(other, {"op": "state"})
+            self.assertEqual(snapshot["approval"], {})
+            self.assertEqual(snapshot["messages"], [])
+        answer = {"op": "answer", "approval": "choice", "value": "one"}
+        with self.assertRaisesRegex(ValueError, "already active"):
+            host._handle(other, answer)
+        host.controller._write_pi.assert_not_called()
+        self.assertEqual(record.approval, approval)
+        host._handle(owner, answer)
+        host.controller._write_pi.assert_called_once_with(
+            {"type": "ui_response", "id": "choice", "value": "one"}, record)
+        self.assertFalse(record.approval)
+
     def test_state_call_preserves_earlier_send_rejection(self):
         from PySide6.QtNetwork import QLocalSocket
         from app.terminal_ipc import encode
