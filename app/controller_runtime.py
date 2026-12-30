@@ -724,6 +724,11 @@ class PiControllerMixin:
     def _pi_command_payload(self, record, action, plugin_policy=None, **values):
         payload = {"type": action, "model": record.model or self.store.data["selectedModel"],
                    "reasoningEffort": record.reasoning_effort, **values}
+        if action == 'prompt' and not plugin_policy and getattr(record, 'approval_notices', None):
+            # The selection can change again while the session is idle.
+            payload['restoredApprovals'] = [
+                {'vision': self._auxiliary_vision()} if notice.get('vision') else notice
+                for notice in record.approval_notices]
         # The registry owns the immutable settings snapshot.  Pi receives only
         # an opaque reference so a live settings edit cannot affect this task.
         if getattr(record, "generation_context_id", ""):
@@ -1186,6 +1191,8 @@ class PiControllerMixin:
                 self._pool.touch(record, dirty=False)
             else:
                 self._start_pi(record, payload, plugin_policy)
+            if payload.get('restoredApprovals'):
+                record.approval_notices.clear()
         except (RuntimeError, OSError) as error:
             if contexts is not None:
                 contexts.release(record.generation_context_id)
@@ -1984,6 +1991,69 @@ class PiControllerMixin:
                 self._pool.retire(record)
         self._pool.request_trim()
 
+    def _replace_deferred_approval(self, record, request, side_turn):
+        # A fresh request for the same action supersedes an old reminder,
+        # including when the user denies or answers it before the new deadline.
+        pending = getattr(record, 'deferred_approvals', None)
+        if not pending:
+            return
+        key = 'visionSetup' if request.get('visionSetup') else 'approvalKey' if request.get('approvalKey') else 'reviewKey'
+        if not request.get(key):
+            return
+        before = len(pending)
+        pending[:] = [old for old in pending if old['sideTurn'] != side_turn or old.get(key) != request[key]]
+        if len(pending) != before and record is self._view:
+            self.approvalChanged.emit()
+
+    def _defer_approval(self, record, request, side_turn=''):
+        # Keep only reviewable requests in memory, independent of the live
+        # dialog and crash recovery. A timeout never stores a permission rule.
+        if not (request.get('visionSetup') or request.get('approvalKey') or request.get('reviewKey')):
+            return
+        item = {**request, 'deferred': True, 'sideTurn': side_turn}
+        for field in ('expiresAt', 'rememberPrefix'):
+            item.pop(field, None)
+        self._replace_deferred_approval(record, request, side_turn)
+        pending = record.deferred_approvals
+        pending.append(item)
+        del pending[:-12]
+        if item.get('visionSetup') and self._auxiliary_vision()['model']:
+            # Settings may have been saved while the expiry was in transit.
+            self._restore_vision_approvals()
+        elif record is self._view:
+            self.approvalChanged.emit()
+
+    def _restore_approval(self, record, item):
+        if item.get('visionSetup'):
+            payload = {'vision': self._auxiliary_vision()}
+        elif item.get('reviewKey'):
+            payload = {'reviewKey': item['reviewKey']}
+        else:
+            payload = {'approvalKey': item['approvalKey'], 'approvalTool': item['approvalTool']}
+        command = {'type': 'approval_restored', **payload}
+        if item['sideTurn']:
+            self._side_chat._respond(record, item['sideTurn'], command)
+        elif (record.busy and record.process and not record.cancelled and not record.stop_token
+              and record.action in ('prompt', 'agent-run', 'resume-model', 'staged-continue', 'widget-notify')):
+            self._write_pi(command, record)
+        else:
+            # Idle sessions get the notice at their next user prompt. Never
+            # wake a completed turn or launch the old command on the user's behalf.
+            record.approval_notices.append({'vision': True} if item.get('visionSetup') else payload)
+            del record.approval_notices[:-12]
+
+    def _restore_vision_approvals(self):
+        notified = False
+        for record in tuple(self._pool.records.values()):
+            for item in list(record.deferred_approvals):
+                if item.get('visionSetup'):
+                    record.deferred_approvals.remove(item)
+                    self._restore_approval(record, item)
+                    notified = True
+                    if record is self._view:
+                        self.approvalChanged.emit()
+        return notified
+
     def _clear_pi_approval(self, record):
         child_request = record.approval.get("subagent")
         record.approval = {}
@@ -2096,12 +2166,23 @@ class PiControllerMixin:
             self._browser_sessions.finish(record)
             if kind == 'browser_end':
                 return
-        if kind in ('ui_request', 'ui_request_cleared', 'done', 'exit', 'side_done') and self._vision_setup.waiting:
+        if kind in ('ui_request', 'ui_request_cleared', 'side_approval_cleared', 'done', 'exit', 'side_done') and self._vision_setup.waiting:
             self._vision_setup.discard(record, event)
+        if kind in ('ui_request_cleared', 'side_approval_cleared'):
+            cleared = event['approval'] if kind == 'side_approval_cleared' else event
+            if cleared.get('expired'):
+                self._defer_approval(record, cleared['expired'], event['id'] if kind == 'side_approval_cleared' else '')
+        if kind in ('side_done', 'exit') and getattr(record, 'deferred_approvals', None):
+            record.deferred_approvals[:] = [item for item in record.deferred_approvals
+                                            if not item['sideTurn'] or (kind != 'exit' and item['sideTurn'] != event['id'])]
+            if visible:
+                self.approvalChanged.emit()
         if kind in ('ui_request', 'side_approval'):
             request = event['approval'] if kind == 'side_approval' else event
+            side_turn = event['id'] if kind == 'side_approval' else ''
+            self._replace_deferred_approval(record, request, side_turn)
             if request.get('visionSetup') and request.get('desktopOnly'):
-                self._vision_setup.request(record, request, event['id'] if kind == 'side_approval' else '')
+                self._vision_setup.request(record, request, side_turn)
                 return
         if kind in ("database_activate", "database_rollback", "database_trace",
                     "database_set_enabled", "database_reset_transport"):

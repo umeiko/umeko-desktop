@@ -161,7 +161,10 @@ export function registerComputerUse(pi, {entry, canRun, language, model, autoApp
       let allowed = false;
       try {
         allowed = await ui.confirm(title, detail, {signal:call.controller.signal, desktopOnly:true, computerUse:true}) === true;
-      } catch { /* A dismissed dialog never grants access. */ }
+      } catch (error) {
+        // A timeout leaves consent undecided. Only an explicit denial requires a reset.
+        if (error?.code === 'UMEKO_APPROVAL_TIMEOUT') return call.finish(error);
+      }
       if (pending !== call) return;
       if (!canRun()) return stop();
       consent = allowed;

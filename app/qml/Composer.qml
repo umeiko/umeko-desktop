@@ -12,7 +12,7 @@ Item {
     signal setupVoiceInput()
     readonly property Item modelAnchor: modelButton
     readonly property alias contextMenu: contextIndicator
-    readonly property int queueOffset: queued.height
+    readonly property int queueOffset: queued.height + deferred.height
     readonly property var attachmentItems: backend ? backend.attachments : []
     // Local files attached in a remote project are uploaded first; send waits.
     readonly property bool uploadingAttachments: attachmentItems.some(item => !!item.uploading || !!item.indexing)
@@ -161,8 +161,52 @@ Item {
         query: prompt.text
         onChosen: entry => root.chooseSlash(entry)
     }
+    Loader {
+        id: deferred
+        readonly property var request: backend?.deferredApproval || ({})
+        active: !root.launchMode && !!request.id
+        width: parent.width
+        height: active ? Theme.control(44) : 0
+        sourceComponent: Item {
+            Rectangle {
+                width: parent.width
+                height: parent.height - Theme.control(6)
+                color: Theme.accentBg
+                radius: Theme.control(10)
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.control(12)
+                    anchors.rightMargin: Theme.control(5)
+                    spacing: Theme.control(6)
+                    Glyph { name: "clock"; color: Theme.muted; Layout.preferredWidth: Theme.icon(15); Layout.preferredHeight: Theme.icon(15) }
+                    Text {
+                        objectName: "deferredApprovalSummary"
+                        Layout.fillWidth: true; Layout.minimumWidth: 0
+                        text: deferred.request.visionSetup ? I18n.t("等待配置超时，本次未识图")
+                            : deferred.request.reviewKey ? I18n.t("等待确认超时，本次已跳过")
+                            : I18n.t("等待审批超时，%1 未执行").arg(deferred.request.approvalTool || "")
+                        textFormat: Text.PlainText; elide: Text.ElideRight
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible); color: Theme.ink
+                    }
+                    ActionButton {
+                        objectName: "reviewDeferredApproval"
+                        quiet: true
+                        text: deferred.request.visionSetup ? I18n.t("去设置") : I18n.t("查看审批")
+                        onClicked: backend.reviewDeferredApproval(deferred.request.id, true)
+                    }
+                    ActionButton {
+                        objectName: "dismissDeferredApproval"
+                        quiet: true; glyph: "x"; hint: I18n.t("忽略"); Accessible.name: hint
+                        implicitWidth: Theme.control(30); implicitHeight: implicitWidth
+                        onClicked: backend.reviewDeferredApproval(deferred.request.id, false)
+                    }
+                }
+            }
+        }
+    }
     QueuedMessages {
         id: queued
+        y: deferred.height
         width: parent.width
         messageHoverHint: I18n.t("Ctrl+S 立即发送")
     }

@@ -23,7 +23,7 @@ Column {
     Component.onCompleted: initialized = true
     // Completing a partial transcript renumbers existing rows in place.
     // A saved entry keeps its identity across that prepend.
-    onMessageIndexChanged: if (!messageId) resetHistory()
+    onMessageIndexChanged: if (!messageId && !selectionController?.prependingHistory) resetHistory()
     onViewKeyChanged: resetHistory()
     onMessageIdChanged: {
         // A live reply receives its first native entry ID after streaming starts.

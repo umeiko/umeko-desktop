@@ -77,6 +77,25 @@ Item {
     readonly property bool canAskAboutSelection: sideQuestionAvailable && hasSelection && Math.abs(anchor.row - cursor.row) <= 100
     property var selectionActionAnchor: null
     property var expandedDetails: ({})
+    property bool prependingHistory: false
+    function shiftRows(count) {
+        function shifted(point) {
+            return point && {row: point.row + count, block: point.block, offset: point.offset}
+        }
+        const details = {}
+        for (const key in expandedDetails) {
+            const colon = key.indexOf(":")
+            details[(Number(key.slice(0, colon)) + count) + key.slice(colon)] = expandedDetails[key]
+        }
+        expandedDetails = details
+        if (unitAnchor)
+            unitAnchor = {start: shifted(unitAnchor.start), end: shifted(unitAnchor.end)}
+        if (anchor || cursor) {
+            anchor = shifted(anchor)
+            cursor = shifted(cursor)
+            refreshSoon()
+        }
+    }
     function compare(a, b) { return a.row - b.row || a.block - b.block || a.offset - b.offset }
     function attach(editor) { editors.push(editor); refreshSoon() }
     function detach(editor) {

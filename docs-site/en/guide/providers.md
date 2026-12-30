@@ -1,5 +1,7 @@
 # Accounts & models {#accounts-models}
 
+Adding your first provider? Follow the illustrated guide for [DeepSeek’s official API](../start/quick-start#deepseek) or [a URL, key and model ID](../start/quick-start#custom-api), then [send a test message](../start/quick-start#test-provider).
+
 ## Three entry points {#three-entry-points}
 
 In **Settings → Models & Providers**, choose:

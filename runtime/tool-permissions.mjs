@@ -39,7 +39,7 @@ SOFTWARE.
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {APPLY_PATCH, APPLY_PATCH_REMOTE_DISABLED, preparePatchPermission} from './apply-patch.mjs';
 import {POWERSHELL_DISABLED} from './windows-sandbox.mjs';
 
@@ -666,11 +666,16 @@ export function createToolCheck({getPolicy,classify=classifyCommand,pi}) {
        }
        const title=language==='zh'?'批准工具操作':'Approve tool operation';
        const message=language==='zh'?`原因：${reason}\n\n原始${shell?'命令':'路径/输入'}：\n${approvalInput}`:`Reason: ${reason}\n\nOriginal ${shell?'command':'path/input'}:\n${approvalInput}`;
+       // A late decision only matches the same tool, full arguments and approval
+       // context, never a displayed/truncated path or a shell prefix.
+       const opts={approvalKey:createHash('sha256').update(JSON.stringify([
+         ctx.sessionManager?.getSessionId?.(),baseCwd,name,input,hit.category,message
+       ])).digest('hex'),approvalTool:name};
        const approved=hit.category>=1&&hit.category<=7&&typeof ctx.ui.confirmDangerous==='function'
-         ? await ctx.ui.confirmDangerous(title,message,hit.category)
+         ? await ctx.ui.confirmDangerous(title,message,hit.category,opts)
          : remember&&typeof ctx.ui.confirmCommand==='function'
-           ? await ctx.ui.confirmCommand(title,message,remember)
-           : await ctx.ui.confirm(title,message);
+           ? await ctx.ui.confirmCommand(title,message,remember,opts)
+           : await ctx.ui.confirm(title,message,opts);
        if(approved==='alwaysAllow'&&remember){
          changeCommandRule('add',{scope:'user',pattern:remember,decision:'allow',shell:commandShell},ruleContext);
          return undefined;
@@ -679,6 +684,7 @@ export function createToolCheck({getPolicy,classify=classifyCommand,pi}) {
        patch?.approve();
        return undefined;
      }catch(error){
+       if(error?.code==='UMEKO_APPROVAL_TIMEOUT')return {block:true,reason:error.message};
        const detail=error instanceof Error?error.message:String(error);
        const reason=language==='zh'?`权限检查失败，工具未执行：${detail}`:`Permission check failed; tool was not executed: ${detail}`;
        notify(reason);return {block:true,reason};

@@ -140,6 +140,7 @@ export function createSideChat({ emit, startWorker }) {
             break;
           case "tool": send("side_tool", {tool: event}); break;
           case "ui_request": send("side_approval", {approval: event}); break;
+          case "ui_request_cleared": send("side_approval_cleared", {approval: event}); break;
           case "umeko_request": send("side_host_request", {request: event}); break;
           case "windows_sandbox_prepare": send("side_sandbox_prepare"); break;
           case "network_retry": send("side_retry", event); break;

@@ -105,6 +105,64 @@ class AuxiliaryVisionTests(unittest.TestCase):
             self.assertEqual(side['response']['value'], main['value'])
             self.assertNotIn('key', main['value'])
 
+    def test_expiry_in_settings_keeps_a_notification_for_the_original_session(self):
+        b = self.b
+        owner = b._view
+        self.request_setup()
+        request = b.pendingApproval
+        b.respondApproval(True)
+        b._handle_pi_event(owner, dict(type='ui_request_cleared', id='setup', expired=request))
+        self.assertFalse(b.pendingApproval or b._vision_setup.configuring or b._vision_setup.waiting)
+        self.assertNotIn('visionSetupDeclined', b.store.data['ui'])
+        self.assertTrue(b.deferredApproval['visionSetup'])
+        b.reviewDeferredApproval('setup', False)
+        self.assertFalse(b.deferredApproval)
+        with patch.object(b, '_write_pi') as send:
+            self.assertFalse(b.saveAuxiliaryVision('{"providerId":"p","model":"text"}'))
+            self.assertFalse(owner.approval_notices)
+            self.assertTrue(b.saveAuxiliaryVision('{"providerId":"p","model":"eyes"}'))
+            self.assertTrue(b.saveAuxiliaryVision('{"providerId":"p","model":"eyes"}'))
+            send.assert_not_called()
+        self.assertFalse(owner.deferred_approvals)
+        self.assertEqual(owner.approval_notices, [{'vision':True}])
+        self.assertNotIn('restoredApprovals', b._pi_command_payload(owner, 'inspect'))
+        notices = b._pi_command_payload(owner, 'prompt')['restoredApprovals']
+        self.assertEqual(notices[0]['vision']['model'], 'eyes')
+        self.assertNotIn('key', notices[0]['vision'])
+        self.assertTrue(b.saveAuxiliaryVision('{"providerId":"","model":""}'))
+        self.assertFalse(b._pi_command_payload(owner, 'prompt')['restoredApprovals'][0]['vision']['model'])
+
+    def test_late_approval_is_reviewed_explicitly_and_never_remembers_a_prefix(self):
+        b = self.b
+        owner = b._view
+        request = dict(type='ui_request', method='confirm', id='a', approvalKey='hash',
+                       approvalTool='bash', rememberPrefix='git push', dangerCategory=1)
+        with patch.object(b, '_write_pi') as send:
+            b._handle_pi_event(owner, request)
+            b._handle_pi_event(owner, dict(type='ui_request_cleared', id='a', expired=request))
+            self.assertFalse(b.pendingApproval)
+            b.reviewDeferredApproval('wrong', True)
+            self.assertFalse(b.pendingApproval)
+            b.reviewDeferredApproval('a', True)
+            self.assertTrue(b.pendingApproval['deferred'])
+            self.assertFalse(b.canGrantDangerousApproval)
+            self.assertNotIn('rememberPrefix', b.pendingApproval)
+            b.respondApproval(True)
+            self.assertFalse(b.pendingApproval or b.deferredApproval)
+            self.assertEqual(owner.approval_notices, [{'approvalKey':'hash','approvalTool':'bash'}])
+            send.assert_not_called()
+
+    def test_replaced_approval_does_not_keep_a_stale_retry_after_denial(self):
+        b = self.b
+        request = dict(type='ui_request', method='confirm', id='old', approvalKey='same', approvalTool='write')
+        b._handle_pi_event(b._view, dict(type='ui_request_cleared', id='old', expired=request))
+        self.assertTrue(b.deferredApproval)
+        b._handle_pi_event(b._view, {**request, 'id':'new'})
+        with patch.object(b, '_write_pi') as send:
+            b.respondApproval(False)
+            self.assertEqual(send.call_args.args[0], {'type':'ui_response', 'id':'new', 'value':False})
+        self.assertFalse(b.deferredApproval or b._view.approval_notices)
+
     def test_setup_cancel_and_abort_do_not_remember_a_refusal(self):
         b = self.b
         with patch.object(b, '_write_pi') as send:

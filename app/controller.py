@@ -63,7 +63,6 @@ from .database_knowledge import DOCUMENT_SUFFIXES
 from .app_about import AppAbout
 from .themes import BASES, BASE_PALETTES, LIMIT as THEME_LIMIT, theme_library, read_theme
 from .theme_packages import export_theme_package, unpack_theme_package
-from .theme_catalog import ThemeMarketplace
 from .session_diagnostics import SessionOpenTrace, sanitize_token
 from .session_preview import SessionPreview
 from .chat_state import ScopeKey, capture, resolve_viewport
@@ -614,7 +613,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._imported_fonts = restore_fonts(self.store.directory)
         self._owns_profile_lock = owns_profile_lock
         self._chat_wallpaper = ChatWallpaper(self.store, self)
-        self._theme_marketplace = ThemeMarketplace(self)
+        self._theme_marketplace = None
         self.store.external_change = self._settings_changed_externally
         self._remote_environments = RemoteEnvironments(self.store, self.remoteEnvironmentsChanged.emit)
         self._remote_service = RemoteServiceClient(self)
@@ -773,8 +772,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .browser_control import BrowserSessions
         self._browser_sessions = BrowserSessions(self)
         self._document_preview = DocumentPreview(self, store=self.store)
-        from .briefing_playback import BriefingPlayback
-        self._briefing_playback = BriefingPlayback(self)
+        self._briefing_playback = None
         self._subagents = Subagents(self)
         self._pool.has_pending_input = self._subagents.has_pending_input
         from .side_chat import SideChat
@@ -1125,6 +1123,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property(QObject, constant=True)
     def briefingPlayback(self):
+        if self._briefing_playback is None:
+            from .briefing_playback import BriefingPlayback
+            self._briefing_playback = BriefingPlayback(self)
         return self._briefing_playback
 
     @Property(QObject, constant=True)
@@ -1209,6 +1210,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         t_model = time.monotonic() if trace is not None else 0.0
         self._session_preview.cancel()
         previous = self._view
+        if previous is not record and self.deferredApproval:
+            self.deferredApproval.pop('reviewing', None)
         if previous is not record and previous.speculative and not self._pool.protected(previous):
             self._pool.retire(previous)
         self._streaming_timer.stop()
@@ -3773,7 +3776,29 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Property("QVariantMap", notify=approvalChanged)
     def pendingApproval(self):
-        return self._view.approval or self._vision_setup.pending
+        item = self.deferredApproval
+        return self._view.approval or self._vision_setup.pending or (item if item.get('reviewing') else {})
+
+    @Property("QVariantMap", notify=approvalChanged)
+    def deferredApproval(self):
+        return next((item for item in getattr(self._view, 'deferred_approvals', ()) if not item.get('hidden')), {})
+
+    @Slot(str, bool)
+    def reviewDeferredApproval(self, request_id, review):
+        item = self.deferredApproval
+        if item.get('id') != request_id:
+            return
+        if not review:
+            if item.get('visionSetup'):
+                item['hidden'] = True
+            else:
+                self._view.deferred_approvals.remove(item)
+        elif item.get('visionSetup'):
+            self.openVisionSettingsRequested.emit()
+            return
+        else:
+            item['reviewing'] = True
+        self.approvalChanged.emit()
 
     def _dangerous_allowed(self, record):
         if record.history_only: return False
@@ -3894,6 +3919,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(bool)
     def respondApproval(self, allowed):
+        if self.pendingApproval.get('deferred'):
+            item = self.deferredApproval
+            self._view.deferred_approvals.remove(item)
+            if allowed:
+                self._restore_approval(self._view, item)
+            self.approvalChanged.emit()
+            return
         if self.pendingApproval.get('visionSetup'):
             self._vision_setup.answer(allowed)
             return
@@ -4648,7 +4680,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         )
         self.store.save()
         self.changed.emit()
-        self._theme_marketplace.sync_state()
+        self.themeMarketplace.sync_state()
 
     @Slot(str)
     def setThemeVariant(self, variant):
@@ -4663,10 +4695,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         )
         self.store.save()
         self.changed.emit()
-        self._theme_marketplace.sync_state()
+        self.themeMarketplace.sync_state()
 
     @Property(QObject, constant=True)
     def themeMarketplace(self):
+        if self._theme_marketplace is None:
+            from .theme_catalog import ThemeMarketplace
+            self._theme_marketplace = ThemeMarketplace(self)
         return self._theme_marketplace
 
     @Slot(str)
@@ -4713,7 +4748,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     @Property('QVariantList', notify=changed)
     def customThemes(self):
         rows = []
-        catalog = getattr(self, '_theme_marketplace', None)
+        catalog = self.themeMarketplace if self.store.data.get('themes') else None
         for row in theme_library(self.store.data.get('themes')):
             item = dict(row, id='custom:' + row['id'])
             variants = row.get('variants') if isinstance(row.get('variants'), dict) else {}
@@ -4776,16 +4811,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                                 cand = self.chatWallpaper._directory / stored_wp['asset']
                                 if cand.is_file():
                                     wp_source = cand
-                        self._theme_marketplace.catalog.save_theme_assets(
+                        self.themeMarketplace.catalog.save_theme_assets(
                             tid,
                             preview_source=preview[1] if preview is not None else None,
                             wallpaper_source=wp_source,
                             wallpaper_config=staged.get('wallpaper_config') if wp_source is not None else None,
                             replace=True,
                         )
-                        self._theme_marketplace.catalog.forget_installed(tid)
+                        self.themeMarketplace.catalog.forget_installed(tid)
                     self.changed.emit()
-                    self._theme_marketplace.sync_state()
+                    self.themeMarketplace.sync_state()
                     self.toast.emit('主题和聊天背景已导入' if staged.get('has_wallpaper') else '主题包已导入并应用')
                 completed(error)
             finally:
@@ -4817,10 +4852,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.store.data = previous
             self.toast.emit('主题导入失败：' + str(error))
             return False
-        self._theme_marketplace.catalog.remove_theme_assets(item['id'])
-        self._theme_marketplace.catalog.forget_installed(item['id'])
+        self.themeMarketplace.catalog.remove_theme_assets(item['id'])
+        self.themeMarketplace.catalog.forget_installed(item['id'])
         self.changed.emit()
-        self._theme_marketplace.sync_state()
+        self.themeMarketplace.sync_state()
         self.toast.emit('主题已导入并应用')
         return True
 
@@ -4841,7 +4876,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                     }
                 else:
                     raise ValueError('未找到要导出的自定义主题')
-            assets = self._theme_marketplace.catalog.theme_asset_info(theme['id'])
+            assets = self.themeMarketplace.catalog.theme_asset_info(theme['id'])
             export_theme_package(
                 theme,
                 dest,
@@ -4870,10 +4905,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         except (OSError, RuntimeError):
             self.store.data = previous
             return self.toast.emit('无法保存主题设置')
-        self._theme_marketplace.catalog.remove_theme_assets(raw_id)
-        self._theme_marketplace.catalog.forget_installed(raw_id)
+        self.themeMarketplace.catalog.remove_theme_assets(raw_id)
+        self.themeMarketplace.catalog.forget_installed(raw_id)
         self.changed.emit()
-        self._theme_marketplace.sync_state()
+        self.themeMarketplace.sync_state()
 
     @Slot()
     def copyThemePrompt(self):
@@ -6384,7 +6419,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 pass
         self._closing = True
         self._sidebar_inputs = None
-        self._briefing_playback.close()
+        if self._briefing_playback is not None:
+            self._briefing_playback.close()
         scheduler = getattr(self, '_startup_scheduler', None)
         if scheduler is not None:
             scheduler.close()
@@ -6407,7 +6443,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._voice_input.close()
         self._task_completion_sound.stop()
         self._chat_wallpaper.close()
-        self._theme_marketplace.close()
+        if self._theme_marketplace is not None:
+            self._theme_marketplace.close()
         self._cancel_pi_warmup()
         self._reasoning_discovery.close()
         self._desktop_plugins.close()

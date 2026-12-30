@@ -56,6 +56,17 @@ Use `--section core` to refresh general screenshots or `--section workflows` for
 
 The capture script creates disposable profiles with synthetic data and captures the current QML and Widget interfaces without model calls. The database fixture demonstrates the three scopes with synthetic metadata. Browser tabs are sample titles. These captures verify layout, not live queries or website navigation. It applies `public/examples/pure-white.umeko-theme.json` in both languages. Each manifest records the source commit, app version, language, theme and image hashes. The site build verifies them and keeps each language on its own images. Regenerate both sets when the UI changes. Keep personal profiles and credentials out of captures. Markdown images load lazily with reserved dimensions and link to full-size originals.
 
+### First-run provider forms
+
+The Quick start examples need a new profile with no providers. Capture them separately from the full desktop screenshots, using the same source checkout for both languages.
+
+```bash
+.venv/bin/python docs-site/scripts/capture-provider-setup.py --language zh
+.venv/bin/python docs-site/scripts/capture-provider-setup.py --language en
+```
+
+The script renders the welcome cards and composer directly from Qt at twice their display size. It uses a dummy key, disables model discovery when saving and leaves the test message unsent. The build checks both `capture-setup-*.json` manifests, including each control's dimensions and SHA-256.
+
 ## GitHub Pages
 
 The `Documentation` workflow builds and validates on relevant PRs, main pushes and manual runs. PR runs use read-only permissions and only build. Main pushes deploy after the documentation build passes, independently of desktop packaging and Releases. A manual run can build only or deploy main.

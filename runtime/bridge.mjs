@@ -264,6 +264,8 @@ function createRun(input = {}) {
     id: crypto.randomUUID(),
     cancelled: false,
     interrupted: false,
+    expiredApprovals: new Set(),
+    retryApprovals: new Set(),
     cleanupFailures: [],
     abortController: new AbortController(),
     bodyDone,
@@ -835,11 +837,59 @@ function runPiCommand(command, options, ctx) {
   return piCommands.run(command, options);
 }
 
-function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix, {signal, desktopOnly, visionSetup, batchLimit, batchTotal, computerUse} = {}) {
+function approvalTimeout(vision) {
+  const en = permissionPolicy.language?.startsWith("en");
+  const message = en
+    ? (vision ? "Timed out waiting for auxiliary vision setup. No image was sent." : "Timed out waiting for user approval. The action was not executed.")
+      + " Continue with other permitted steps. Do not bypass approval or repeat this request until notified."
+    : (vision ? "等待用户配置辅助视觉超时，未执行识图，未发送图片。" : "等待用户审批超时，本次操作未执行。")
+      + "请继续其他可行步骤，不要绕过授权或重复申请，收到恢复通知后再判断是否需要重试。";
+  return Object.assign(new Error(message), {code:"UMEKO_APPROVAL_TIMEOUT"});
+}
+
+async function restoreApproval({vision, approvalKey, approvalTool, reviewKey}) {
+  const session = runtime?.session;
+  if (!session || !currentRun || currentRun.cancelled || blockedSessions.has(session)) return;
+  const en = permissionPolicy.language?.startsWith("en");
+  let content;
+  if (vision?.model && vision.providerId) {
+    config.auxiliaryVision = vision;
+    currentRun.expiredApprovals.delete("vision");
+    content = en ? "Auxiliary vision is now configured. analyze_image is available."
+      : "用户已配置辅助视觉，analyze_image 现已可用。";
+  } else if (reviewKey) {
+    currentRun.expiredApprovals.delete(reviewKey);
+    content = en ? "The user is ready to review the timed-out request. Ask again if still needed. No permission has been granted."
+      : "用户现在可以处理此前超时的确认请求。如仍有必要，可再次申请，尚未授权。";
+  } else if (approvalKey) {
+    currentRun.expiredApprovals.delete(approvalKey);
+    currentRun.retryApprovals.add(approvalKey);
+    content = en ? "The user approved one retry of " + approvalTool + " with identical arguments during this turn."
+      : "用户已允许在本轮用完全相同的参数重试一次 " + approvalTool + "。";
+  } else return;
+  content += en ? " The timed-out call never ran. Only retry if still needed. Do not repeat completed work."
+    : "超时的调用未执行。请按当前进度判断是否还需要调用，避免重复已完成的工作。";
+  // Never start a new model turn just because a setting was saved.
+  await session.sendCustomMessage({customType:"umeko-approval-restored", display:false, content},
+    {triggerTurn:session.isStreaming, deliverAs:"steer"});
+}
+
+function ask(subagent, method, title, detail = "", options = [], dangerCategory, rememberPrefix, {signal, desktopOnly, visionSetup, batchLimit, batchTotal, computerUse, approvalKey, approvalTool} = {}) {
   if (signal?.aborted) return Promise.resolve(undefined);
+  const run = currentRun;
+  // Generic extension dialogs do not expose the original action. Match their
+  // text only to suppress duplicates, never to authorize execution.
+  const timed = method === "confirm" && !batchLimit && !config?.pluginSessionPolicy;
+  const reviewKey = timed && !visionSetup && !approvalKey
+    ? createHash("sha256").update(JSON.stringify([subagent, title, detail])).digest("hex") : undefined;
+  const key = visionSetup ? "vision" : approvalKey || reviewKey;
+  if (approvalKey && run?.retryApprovals.delete(approvalKey)) return Promise.resolve(true);
+  if (key && run?.expiredApprovals.has(key)) return Promise.reject(approvalTimeout(visionSetup));
   const id = crypto.randomUUID();
-  return new Promise(resolve => {
+  return new Promise((resolve, reject) => {
     const event = { type: "ui_request", id, method, title, detail, options };
+    if (approvalKey) Object.assign(event, {approvalKey, approvalTool});
+    if (reviewKey) event.reviewKey = reviewKey;
     if (desktopOnly) event.desktopOnly = true;
     if (batchLimit) Object.assign(event, {batchLimit, batchTotal});
     if (visionSetup) event.visionSetup = true;
@@ -847,14 +897,33 @@ function ask(subagent, method, title, detail = "", options = [], dangerCategory,
     if (subagent) event.subagent = true;
     if (Number.isInteger(dangerCategory) && dangerCategory >= 1 && dangerCategory <= 7) event.dangerCategory = dangerCategory;
     if (rememberPrefix) event.rememberPrefix = rememberPrefix.join(" ");
-    function abort() {
+    let timer;
+    function cleanup() {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    }
+    function withdraw(expired) {
       const visible = dialogs.keys().next().value === id;
       if (!dialogs.delete(id)) return;
-      resolve(undefined);
-      if (visible) emit(dialogs.values().next().value?.event || {type:"ui_request_cleared", id});
+      cleanup();
+      if (expired) {
+        if (key) run?.expiredApprovals.add(key);
+        emit({type:"ui_request_cleared", id, expired:event});
+        reject(approvalTimeout(visionSetup));
+      } else resolve(undefined);
+      if (visible && dialogs.size) emit(dialogs.values().next().value.event);
+      else if (visible && !expired) emit({type:"ui_request_cleared", id});
+    }
+    function abort() { withdraw(false); }
+    // Batch admission precedes the agent loop. Plugin sessions own their own
+    // deadline. Bound queued confirmations too, even when another is visible.
+    if (timed) {
+      const ms = config?.approvalTimeoutMs > 0 ? config.approvalTimeoutMs : 60_000;
+      event.expiresAt = Date.now() + ms;
+      timer = setTimeout(() => withdraw(true), ms);
     }
     signal?.addEventListener("abort", abort, {once:true});
-    dialogs.set(id, { resolve(value) { signal?.removeEventListener("abort", abort); resolve(value); }, event });
+    dialogs.set(id, { resolve(value) { cleanup(); resolve(value); }, expire:() => withdraw(true), event });
     if (dialogs.size === 1) emit(event);
   });
 }
@@ -881,8 +950,8 @@ function canonicalPath(path) {
 const dialogActions = subagent => ({
   select: (title, options) => ask(subagent, "select", title, "", options),
   confirm: async (title, detail, opts) => (await ask(subagent, "confirm", title, detail, [], undefined, undefined, opts)) === true,
-  confirmDangerous: async (title, detail, category) => (await ask(subagent, "confirm", title, detail, [], category)) === true,
-  confirmCommand: (title, detail, prefix) => ask(subagent, "confirm", title, detail, [], undefined, prefix),
+  confirmDangerous: async (title, detail, category, opts) => (await ask(subagent, "confirm", title, detail, [], category, undefined, opts)) === true,
+  confirmCommand: (title, detail, prefix, opts) => ask(subagent, "confirm", title, detail, [], undefined, prefix, opts),
   input: (title, placeholder) => ask(subagent, "input", title, placeholder),
   editor: (title, prefill) => ask(subagent, "editor", title, prefill),
 });
@@ -3122,9 +3191,14 @@ async function executeInContext(input, replay) {
     permissionPolicy = {...permissionPolicy, dangerousAllowed: !config?.pluginSessionPolicy && !config?.cowork && input.allowed === true};
     return;
   }
+  if (input.type === "approval_restored") {
+    await restoreApproval(input);
+    return;
+  }
   if (input.type === "ui_response") {
     const dialog = dialogs.get(input.id);
     if (!dialog || dialogs.keys().next().value !== input.id) return;
+    if (dialog.event.expiresAt <= Date.now()) return dialog.expire();
     dialogs.delete(input.id); dialog.resolve(input.value);
     const next = dialogs.values().next().value;
     if (next) emit(next.event);
@@ -3276,6 +3350,7 @@ async function executeInContext(input, replay) {
       if (!manager.getSessionName()) runtime.session.setSessionName(input.fallbackTitle || clipText(input.text.replace(/\s+/g, " "), 28).trim());
       const allowTitle = Boolean(input.titleKey && !manuallyRenamedSessions.has(manager.getSessionId()));
       emit({ type: "session", session: sessionInfo(), titleFile: allowTitle ? manager.getSessionFile() : false });
+      for (const notice of input.restoredApprovals || []) await restoreApproval(notice);
       await promptWithInterrupts(input);
     }
     else if (input.type === "plugin-session-acquire") {

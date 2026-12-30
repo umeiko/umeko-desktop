@@ -10,8 +10,6 @@ Column {
     readonly property int selectedIndex: Math.max(0, choices.findIndex(row => row.providerId === config.providerId && row.model === config.model))
     readonly property var videoChoices: [{providerId:"", model:"", label:I18n.t("不使用视频理解")}].concat(backend.auxiliaryVideoModels)
     readonly property int videoSelectedIndex: Math.max(0, videoChoices.findIndex(row => row.providerId === (config.videoProviderId || "") && row.model === (config.videoModel || "")))
-    onSelectedIndexChanged: Qt.callLater(() => models.sync())
-    onVideoSelectedIndexChanged: Qt.callLater(() => videoModels.sync())
     spacing: 18
 
     SectionCard {
@@ -28,6 +26,7 @@ Column {
                 id: models; objectName: "auxiliaryVisionModel"; Layout.fillWidth: true
                 model: root.choices.map(row => row.label)
                 function sync() { currentIndex = root.selectedIndex }
+                Connections { target: root; function onSelectedIndexChanged() { Qt.callLater(models.sync) } }
                 Component.onCompleted: Qt.callLater(sync)
                 onModelChanged: Qt.callLater(sync)
                 Connections { target: backend; function onChanged() { Qt.callLater(models.sync) } }
@@ -56,6 +55,7 @@ Column {
                 id: videoModels; objectName: "auxiliaryVideoModel"; Layout.fillWidth: true
                 model: root.videoChoices.map(row => row.label)
                 function sync() { currentIndex = root.videoSelectedIndex }
+                Connections { target: root; function onVideoSelectedIndexChanged() { Qt.callLater(videoModels.sync) } }
                 Component.onCompleted: Qt.callLater(sync)
                 onModelChanged: Qt.callLater(sync)
                 Connections { target: backend; function onChanged() { Qt.callLater(videoModels.sync) } }
