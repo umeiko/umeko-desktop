@@ -415,7 +415,7 @@ class AppAbout(QObject):
             return True
         lc = getattr(controller, '_local_capabilities', None) or getattr(controller, 'localCapabilities', None)
         if lc is not None:
-            if getattr(lc, 'busy', False):
+            if getattr(lc, 'busy', False) and (not hasattr(lc, 'blocks_update') or lc.blocks_update()):
                 return True
             migration = getattr(lc, 'migration', None)
             if isinstance(migration, dict):

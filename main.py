@@ -24,7 +24,7 @@ def initialize_app_style(app):
 
 def run_installer(job_file, *, preflight=False):
     os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
-    from PySide6.QtCore import QTimer, QUrl
+    from PySide6.QtCore import Qt, QTimer, QUrl
     from PySide6.QtGui import QGuiApplication, QIcon
     from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
     from app.update import UpdateInstaller
@@ -57,6 +57,8 @@ def run_installer(job_file, *, preflight=False):
     engine.load(url)
     if not engine.rootObjects():
         return 1
+    window = engine.rootObjects()[0]
+    window.frameSwapped.connect(installer.windowRendered, Qt.QueuedConnection)
     app.aboutToQuit.connect(installer.cleanupOnQuit)
     QTimer.singleShot(0, installer.begin)
     return app.exec()

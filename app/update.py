@@ -68,8 +68,14 @@ def update_environment():
 
 
 def save_job(file, job):
-    file.write_text(json.dumps(job), encoding='utf-8')
-    file.chmod(0o600)
+    stream = tempfile.NamedTemporaryFile('w', dir=file.parent, encoding='utf-8', delete=False)
+    temp = Path(stream.name)
+    try:
+        with stream:
+            json.dump(job, stream)
+        temp.replace(file)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def _read_delete_package_preference(profile, default=True):
@@ -179,6 +185,26 @@ def start_update_cleanup(root, profile, *, low_priority=True):
         return None
 
 
+def _runtime_sizes(directory):
+    # Scandir supplies sizes on Windows without opening each DLL. Never descend
+    # into junctions or symlinks, even if a recorded file still has the right size.
+    def visit(folder, prefix):
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                if getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise ValueError('Unexpected runtime link')
+                name = os.path.join(prefix, entry.name)
+                if stat.S_ISDIR(info.st_mode):
+                    yield from visit(entry.path, name)
+                elif stat.S_ISREG(info.st_mode):
+                    yield name, info.st_size
+                else:
+                    raise ValueError('Unexpected runtime entry')
+
+    return dict(visit(directory, ''))
+
+
 class AppUpdater(QObject):
     stagingFinished = Signal(bool)
     changed = Signal(object)
@@ -196,7 +222,6 @@ class AppUpdater(QObject):
         self._obsolete = False
         self._next_stage = None
         self._installer = None
-        self._warm = None
         self.buffer = b''
 
     def publish(self, **value):
@@ -296,7 +321,15 @@ class AppUpdater(QObject):
             return
         self._silent = False
         if success and not self._obsolete:
-            self._staged = (self.job, self.job_file)
+            try:
+                # Keep the original receipt so editing or shortening the manifest
+                # cannot remove files from the click-time check.
+                receipt = self.job_file.with_suffix('.json.prepared').read_bytes()
+                prepared = json.loads(self.job_file.read_text(encoding='utf-8'))
+                self._staged = (self.job, self.job_file, receipt, prepared, archive_identity(Path(self.job['archive'])))
+            except (OSError, ValueError, KeyError):
+                self._discard(self.job_file)
+                success = False
         else:
             self._discard(self.job_file)
         pending, self._pending_install = self._pending_install, None
@@ -327,6 +360,53 @@ class AppUpdater(QObject):
         timeout.start(30000)
         probe.start(str(exe), ['--check-installer', str(self.job_file)])
 
+    def _reuse_stage(self, staged):
+        if len(staged) != 5:
+            return False
+        original, file, receipt, prepared, archive = staged
+        identity = ('installDir', 'executable', 'resourceRelative', 'version', 'archive', 'sha256')
+        if any(self.job[key] != original.get(key) for key in identity):
+            return False
+        try:
+            cache = file.parent.resolve(strict=True)
+            runtime = cache / 'installer-runtime'
+            exe = Path(self.job['executable']).name
+            if (not isinstance(prepared, dict) or runtime.resolve(strict=True) != runtime or not runtime.is_dir()
+                    or archive_identity(Path(self.job['archive'])) != archive
+                    or file.with_suffix('.json.prepared').read_bytes() != receipt
+                    or json.loads(file.read_text(encoding='utf-8')) != prepared
+                    or Path(prepared['helperExe']) != runtime / exe
+                    or any(prepared.get(k) != original[k] for k in ('version', 'archive', 'sha256', 'resourceRelative'))
+                    or any(Path(prepared[k]) != Path(original[k]).resolve(strict=True) for k in ('installDir', 'executable'))):
+                return False
+            saved = json.loads(receipt)
+            if type(saved['archiveSize']) is not int or saved['archiveSize'] != archive[2]:
+                return False
+            sizes = _runtime_sizes(runtime)
+            manifest = saved['manifest']
+            if (not isinstance(manifest, list) or not manifest
+                    or not all(type(size) is int and sizes.get(name) == size for name, size in manifest)
+                    or exe not in dict(manifest)):
+                return False
+            for key, root in [('source', Path(self.job['installDir'])), ('runtime', runtime)]:
+                install, version, digest, package, stamps = json.loads(saved[key])
+                if (Path(install) != Path(self.job['installDir']) or version != self.job['version']
+                        or digest != self.job['sha256'] or package != self.job['archive'] or not stamps):
+                    return False
+                for name, size, modified, inode in stamps:
+                    if name not in sizes:
+                        return False
+                    info = (root / name).lstat()
+                    if (not stat.S_ISREG(info.st_mode) or info.st_size != size
+                            or abs(info.st_mtime_ns / 1e6 - modified) > 0.001 or float(info.st_ino) != float(inode)):
+                        return False
+            refreshed = {**prepared, **self.job, 'cache': str(file.parent)}
+            save_job(file, refreshed)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, OverflowError):
+            return False
+        self.job_file, self.job = file, refreshed
+        return True
+
     def _prepare(self, release, download, auto_launch):
         if self.process or self.handoff_active(): return
         if is_msi_install():
@@ -350,16 +430,12 @@ class AppUpdater(QObject):
                 restartArgs=[], profileDir=str(self.controller.store.directory),
                 profileOverride=os.environ.get('UMEKO_DATA_DIR'), language=self.controller.language,
                 deleteArchiveOnExit=delete_package, autoLaunch=bool(auto_launch))
-            self._warm = None
             staged, self._staged = self._staged, None
-            identity = ('installDir', 'executable', 'resourceRelative', 'version', 'archive', 'sha256')
-            if staged and all(self.job[k] == staged[0][k] for k in identity):
-                # Recheck the source and helper under the engine lock. Use current
-                # language and deletion preferences even for a warm launch.
-                self._warm = staged
-                cache = staged[1].parent
-                self.job['cache'] = str(cache)
-            elif staged:
+            if staged:
+                if self._reuse_stage(staged):
+                    self.publish(state='prepared', busy=True)
+                    self.launch_installer()
+                    return
                 self._discard(staged[1])
             cache.mkdir(parents=True, mode=0o700, exist_ok=True)
             self.job_file = cache / 'job.json'
@@ -413,12 +489,7 @@ class AppUpdater(QObject):
         if self._silent:
             self._finish_staging(not code and status == QProcess.NormalExit and self.state == 'prepared')
             return
-        warm, self._warm = self._warm, None
         if code or status != QProcess.NormalExit:
-            if warm:
-                # Retain the receipt on contention. Every retry still validates it
-                # under the engine lock before a process can launch.
-                self._staged = warm
             if self.state == 'error':
                 self.publish(busy=False)
             else:
@@ -455,7 +526,7 @@ class AppUpdater(QObject):
                 start_new_session=os.name != 'nt')
             self._ready_since = None
             self.deadline = time.monotonic() + 30
-            self.timer = QTimer(self); self.timer.timeout.connect(self.wait_ready); self.timer.start(40)
+            self.timer = QTimer(self); self.timer.timeout.connect(self.wait_ready); self.timer.start(15)
             return True
         except (OSError, ValueError, KeyError):
             self.publish(state='error', message='独立安装器启动失败，当前程序保持运行。', busy=False)
@@ -465,7 +536,7 @@ class AppUpdater(QObject):
         self.timer.stop()
         try:
             save_job(Path(str(self.job_file) + '.cancel'), dict(cancelled=True))
-        except OSError:
+        except (OSError, RuntimeError):
             logging.warning('Could not cancel installer handoff')
         child, self._installer = self._installer, None
         if child and child.poll() is None:
@@ -495,7 +566,7 @@ class AppUpdater(QObject):
         # Let an immediately exiting child report its status without blocking Qt.
         if self._ready_since is None:
             self._ready_since = now
-        if now - self._ready_since < 0.08:
+        if now - self._ready_since < 0.025:
             return
         self.timer.stop()
         try:
@@ -513,10 +584,13 @@ class AppUpdater(QObject):
             return self._abort_handoff('无法确认安装交接，当前程序保持运行。')
         if not _installer_alive(child, pid):
             return self._abort_handoff(failed)
+        try:
+            self.controller.hideForUpdate()
+        except (OSError, RuntimeError):
+            return self._abort_handoff(failed)
         detach_subprocess(child)
         self._installer = None
         self.controller._update_recovery_saved = True
-        self.controller.hideForUpdate()
         self.publish(message='正在停止所有 Agent 并保存工作记录…')
         from .task_recovery import close_controller_with_reason
         close_controller_with_reason(self.controller, reason='update_restart')
@@ -601,6 +675,8 @@ class UpdateInstaller(QObject):
         self._auto_launch_timer.timeout.connect(self._auto_launch_timeout)
         self.process = manage_qprocess(QProcess(self))
         self.process.setProcessEnvironment(update_environment())
+        self._window_rendered = self._ready_sent = False
+        self.process.started.connect(self.ready)
         self.process.readyReadStandardOutput.connect(self.consume)
         self.process.errorOccurred.connect(lambda _: self.set_error('安装引擎启动失败：' + self.process.errorString()))
         self.process.finished.connect(self.finished)
@@ -650,9 +726,32 @@ class UpdateInstaller(QObject):
         except (OSError, ValueError, RuntimeError) as error:
             self.set_error(str(error))
 
+    @Slot()
+    def windowRendered(self):
+        if not self.migration and not self._window_rendered:
+            self._window_rendered = True
+            self.ready()
+
+    @Slot()
     def ready(self):
-        try: save_job(Path(str(self.job_file) + '.ready'), dict(pid=os.getpid()))
-        except OSError as error:
+        if self._ready_sent or self.closing or self.terminal_status or self._status['state'] == 'error':
+            return
+        if not self.migration and (not self._window_rendered or self.process.state() != QProcess.Running):
+            return
+        try:
+            if not self.migration and os.name == 'nt':
+                # QProcess can still say Running before Qt dispatches a queued exit.
+                from .update_windows import WindowsAPI
+                api = WindowsAPI()
+                handle = api.open_parent(self.process.processId())
+                try:
+                    if api.wait(handle, 0) != 'timeout':
+                        return
+                finally:
+                    api.close(handle)
+            self._ready_sent = True
+            save_job(Path(str(self.job_file) + '.ready'), dict(pid=os.getpid()))
+        except (OSError, RuntimeError) as error:
             if self.migration:
                 self.worker.requestInterruption()
             else:

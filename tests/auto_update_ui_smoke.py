@@ -193,8 +193,15 @@ try:
         assert updater.launch_installer()
     Path(str(updater.job_file)+'.ready').write_text('{"pid":42}')
     updater._ready_since=time.monotonic()-1
+    if app.platformName() == 'windows':
+        import ctypes
+        hwnd = ctypes.c_void_p(int(window.winId()))
+        assert ctypes.windll.user32.IsWindowVisible(hwnd)
     def on_close(*, reason):
+        if app.platformName() == 'windows':
+            assert not ctypes.windll.user32.IsWindowVisible(hwnd)
         assert reason=='update_restart' and not window.isVisible()
+        assert not any(w.isVisible() and w.objectName().startswith('desktopPet') for w in app.topLevelWindows())
         assert Path(str(updater.job_file)+'.commit').is_file()
     with patch.object(backend,'close',side_effect=on_close) as close, patch('app.update.QGuiApplication.instance') as application:
         updater.wait_ready()

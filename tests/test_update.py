@@ -80,6 +80,48 @@ runpy.run_path('main.py', run_name='__main__')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse(Path(str(job) + '.ready').exists())
 
+    def test_failed_commit_and_installer_exit_keep_main_window_open(self):
+        for failure in ('commit', 'exit'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
+                host, updater, _ = self.setup_updater(Path(temp))
+                host.persist_shutdown_recovery = Mock()
+                host.hideForUpdate = Mock()
+                host.close = Mock()
+                updater.timer = Mock()
+                updater._installer = Mock(pid=42)
+                updater._installer.poll.return_value = None
+                updater._ready_since = time.monotonic() - 1
+                updater.deadline = time.monotonic() + 10
+                Path(str(updater.job_file) + '.ready').write_text('{"pid":42}')
+                commit = Path(str(updater.job_file) + '.commit')
+                if failure == 'commit':
+                    commit.mkdir()
+                with patch('app.update._installer_alive', side_effect=[True, True, False]):
+                    updater.wait_ready()
+                host.persist_shutdown_recovery.assert_called_once_with('update_restart')
+                self.assertTrue(Path(str(updater.job_file) + '.cancel').exists())
+                self.assertEqual(updater.state, 'error')
+                host.hideForUpdate.assert_not_called()
+                host.close.assert_not_called()
+
+    def test_engine_failure_before_first_frame_never_acknowledges(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            job = root / 'job.json'
+            job.write_text('{"autoLaunch":false}')
+            (root / 'runtime').mkdir()
+            (root / 'runtime/update-engine.mjs').write_text('process.exit(1)')
+            for missing in (True, False):
+                installer = UpdateInstaller(root, job)
+                if missing:
+                    installer.windowRendered()
+                program = str(root / 'missing') if missing else node_executable()
+                with patch('app.update.node_executable', return_value=program):
+                    installer.begin()
+                self.wait(lambda: installer.status['state'] == 'error')
+                installer.windowRendered()
+                self.assertFalse(Path(str(job) + '.ready').exists())
+
     def test_child_exiting_after_ready_never_commits_shutdown(self):
         with tempfile.TemporaryDirectory() as temp:
             host, updater, _ = self.setup_updater(Path(temp))
@@ -143,6 +185,13 @@ sys.stdin.read()
     def test_warm_click_preserves_preflighted_helper(self):
         self.exercise_staging('warm')
 
+    def test_damaged_stage_is_replaced_before_launch(self):
+        for damage in ('missing', 'truncated', 'qml', 'manifest', 'archive', 'junction'):
+            if damage == 'junction' and os.name != 'nt':
+                continue
+            with self.subTest(damage=damage):
+                self.exercise_staging(damage)
+
     def test_failed_preflight_discards_copy_and_manual_retry_succeeds(self):
         self.exercise_staging('failed')
 
@@ -178,6 +227,11 @@ sys.stdin.read()
                 shutil.copyfile(runtime / name, script.with_name(name))
             release = dict(version='v2')
             download = dict(path=str(base / 'update.zip'), sha256='a' * 64)
+            Path(download['path']).write_bytes(b'package')
+            for name in ('PySide6/Qt6Network.dll', 'base_library.zip', 'app/qml/Installer.qml'):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'original')
             original_python = sys.executable
             node_executable_path = node_executable()
             events = []
@@ -211,24 +265,46 @@ sys.stdin.read()
                         self.assertFalse(results)
                         self.assertIsNone(updater._staged)
                         return
-                    self.assertEqual(results, [scenario == 'warm'])
+                    self.assertEqual(results, [scenario != 'failed'])
                     if scenario == 'failed':
                         self.wait(lambda: not staged.parent.exists())
                     else:
                         helper = Path(json.loads(staged.read_text())['helperExe'])
                         sentinel = helper.parent / 'warm'
                         sentinel.touch()
-                started = time.monotonic()
-                updater.install(release, download)
+                        if scenario == 'missing':
+                            (helper.parent / 'PySide6/Qt6Network.dll').unlink()
+                        elif scenario == 'truncated':
+                            (helper.parent / 'base_library.zip').write_bytes(b'x')
+                        elif scenario == 'qml':
+                            (helper.parent / 'app/qml/Installer.qml').write_bytes(b'')
+                        elif scenario == 'manifest':
+                            staged.with_suffix('.json.prepared').write_text('{}')
+                        elif scenario == 'archive':
+                            Path(download['path']).write_bytes(b'changed package')
+                        elif scenario == 'junction':
+                            import _winapi
+                            directory = helper.parent / 'PySide6'
+                            directory.rename(base / 'outside')
+                            _winapi.CreateJunction(str(base / 'outside'), str(directory))
+                started = time.perf_counter()
+                with patch.object(updater, 'run', wraps=updater.run) as run:
+                    updater.install(release, download)
+                    if scenario in ('join', 'warm'):
+                        run.assert_not_called()
+                    else:
+                        run.assert_called_once_with('prepare')
+                latency = time.perf_counter() - started
                 self.assertTrue(events[-1]['busy'])
                 self.wait(lambda: updater.process is None and (launch.called or updater.state == 'error'))
                 self.assertNotEqual(updater.state, 'error', events)
                 launch.assert_called_once_with()
-                if scenario == 'failed':
+                if scenario not in ('warm', 'join'):
+                    self.wait(lambda: not staged.parent.exists())
                     self.assertNotEqual(updater.job_file, staged)
                     return
                 if scenario == 'warm':
-                    print(f'Warm click to launch request: {time.monotonic() - started:.3f}s')
+                    print(f'Warm click to launch request: {latency * 1000:.2f} ms')
                     self.assertTrue(sentinel.is_file())
                 self.assertEqual(updater.job_file, staged)
                 prepared = json.loads(staged.read_text())

@@ -304,6 +304,41 @@ class SilentBackgroundUpdateTests(unittest.TestCase):
             host.jobDone.emit("app-update-check", {"ok": True, "value": release})
             self.assertEqual(len(host.jobs), 2)
 
+    def test_startup_asset_scan_and_speculative_download_are_not_user_work(self):
+        from app.local_capabilities import LocalCapabilities
+
+        class Assets:
+            busy = True
+            blocks_update = LocalCapabilities.blocks_update
+            _pending_login = False
+            _download_queue = {}
+            _pending_automatic = False
+            activeOperation = 'refresh'
+            activeAsset = ''
+
+        with tempfile.TemporaryDirectory() as temp:
+            host = FakeHost(Path(temp))
+            about = AppAbout(host)
+            about._download = {'state': 'ready'}
+            assets = host._local_capabilities = Assets()
+            with patch.object(about.updater, 'install') as install:
+                self.assertFalse(about.hasActiveTasks)
+                assets.activeOperation = 'download'
+                assets.activeAsset = 'remote-engine-linux-x64'
+                assets._pending_automatic = True
+                self.assertFalse(about.hasActiveTasks)
+                self.assertTrue(about.restartToUpdate())
+                install.assert_called_once()
+                assets._download_queue = {'ocr': 'download'}
+                self.assertTrue(about.hasActiveTasks)
+                assets._download_queue = {}
+                assets._pending_automatic = False
+                for operation in ('download', 'installProvider', 'moveRoot', 'update'):
+                    assets.activeOperation = operation
+                    self.assertTrue(about.hasActiveTasks)
+                    self.assertFalse(about.restartToUpdate())
+                install.assert_called_once()
+
     def test_restart_to_update_skips_confirmation_when_idle_and_requires_confirm_when_busy(self):
         with tempfile.TemporaryDirectory() as temp:
             host = FakeHost(Path(temp))

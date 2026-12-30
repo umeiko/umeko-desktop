@@ -46,7 +46,10 @@ def run_case(bad_hash, blocked=False, exit_action='launch', delete_archive=True,
                    version='v0.3.0',payloadRelative='Umeko',resourceRelative='_internal',parentPid=child.pid,
                    autoLaunch=auto_launch,autoLaunchDelayMs=120)
         job_file = base / 'job.json'; job_file.write_text(json.dumps(job))
-        Path(str(job_file)+'.commit').write_text('{}')
+        ready = Path(str(job_file)+'.ready')
+        commit = Path(str(job_file)+'.commit')
+        if auto_launch:
+            commit.write_text('{}')
         environment = update_environment()
         held = base / 'held'
         if blocked:
@@ -71,6 +74,7 @@ def run_case(bad_hash, blocked=False, exit_action='launch', delete_archive=True,
         engine.load(QUrl.fromLocalFile(str(ROOT / 'app/qml/Installer.qml')))
         assert engine.rootObjects()
         window = engine.rootObjects()[0]
+        window.frameSwapped.connect(installer.windowRendered, Qt.QueuedConnection)
         QTest.qWait(100)
         def find(name):
             stack=[window.contentItem()]
@@ -147,7 +151,13 @@ def run_case(bad_hash, blocked=False, exit_action='launch', delete_archive=True,
             return
 
         installer.begin()
-
+        for _ in range(100):
+            if ready.exists():
+                break
+            QTest.qWait(5)
+        assert ready.exists() and installer.status['state'] == 'preparing', installer.status
+        assert installer.process.state() == QProcess.Running
+        commit.write_text('{}')
         if blocked:
             wait_for('blocked', 'error')
             assert installer.status['state'] == 'blocked', installer.status

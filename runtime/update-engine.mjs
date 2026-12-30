@@ -913,7 +913,8 @@ export async function prepare(job, jobFile) {
       try {
         await fsp.cp(install,helper,{recursive:true,dereference:false,verbatimSymlinks:true,preserveTimestamps:true,
           filter:process.platform === 'win32' ? file=>installerFile(file,resources) : undefined});
-        await writeJSON(receipt,{source,runtime:await runtimeIdentity(job,install,files,helper),
+        const archiveSize = (await fsp.stat(job.archive)).size;
+        await writeJSON(receipt,{source,archiveSize,runtime:await runtimeIdentity(job,install,files,helper),
           manifest:Array.from(await runtimeManifest(helper))});
       } catch (error) {
         await fsp.rm(helper,{recursive:true,force:true}).catch(()=>{});
@@ -928,7 +929,7 @@ export async function prepare(job, jobFile) {
 
 }
 
-// Capture the Windows process handle before announcing readiness to the parent.
+// The UI may already have committed. A missing parent is treated as exited.
 // The worker keeps that same handle through waiting and directory replacement.
 export async function windowsProcessGuard(job, jobFile) {
   const executable = job.helperExe || 'py';
@@ -1104,8 +1105,8 @@ export async function install(job, jobFile, options = {}) {
   finally {await guard?.close();}
 }
 async function installWithGuard(job, jobFile, guard, onBlocked, lockWait) {
-  // The UI creates this marker only after it has loaded successfully. The parent
-  // quits only after seeing it, so a failed helper launch never closes the app.
+  // Commit is atomically published before parent shutdown. Never clear an
+  // early commit on startup, and check cancellation again after the wait.
   status('waiting','正在等待主程序与所有 agent 退出…');
   const until = Date.now() + 120000;
   if (guard) {
@@ -1113,13 +1114,13 @@ async function installWithGuard(job, jobFile, guard, onBlocked, lockWait) {
     if (!await guard.wait(Math.max(0,until-Date.now()))) throw Error(job.language === 'en' ?
       'The previous version has not fully exited. Restart your computer before updating again.' :
       '旧版本进程没有完全退出，请重启电脑后再更新。');
-    if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
   } else while (true) {
     if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
     try {process.kill(job.parentPid,0);} catch (error) {if (error.code === 'ESRCH') break; throw error;}
     if (Date.now() > until) throw Error('主程序尚未退出，未修改安装文件。请关闭其他窗口后重试。');
     await sleep(200);
   }
+  if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
   if (!await exists(jobFile+'.commit')) throw Error('主程序未确认安装交接，未修改现有版本。');
   const installDir = await fsp.realpath(job.installDir);
   // One installer per destination. A startup cleanup killed with the old
