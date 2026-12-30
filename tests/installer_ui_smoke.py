@@ -80,6 +80,23 @@ def run_case(bad_hash, blocked=False, exit_action='launch', delete_archive=True,
                 stack.extend(item.childItems())
             raise AssertionError(name)
         assert find('installerMascot').property('source').toString().endswith('yanami-installing.png')
+        assert window.property('statusText') == '正在准备更新…'
+        initial = installer._status
+        for state, zh, en in (
+            ('preparing', '正在准备更新…', 'Preparing update…'),
+            ('waiting', '正在等待主程序保存并退出…', 'Waiting for Umeko to save and exit…'),
+            ('verifying', '正在校验安装包…', 'Verifying the package…'),
+            ('extracting', '正在解压安装包…', 'Extracting the package…'),
+            ('installing', '正在安装新版本…', 'Installing the new version…'),
+        ):
+            installer._status = dict(state=state)
+            for language, expected in (('zh', zh), ('en', en)):
+                installer.job['language'] = language
+                installer.changed.emit()
+                assert window.property('statusText') == expected
+        installer.job.pop('language')
+        installer._status = initial
+        installer.changed.emit()
         assert not window.close(), 'Closing during installation must be blocked'
         retry = find('retryInstallationButton')
         assert not retry.isVisible()

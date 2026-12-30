@@ -23,16 +23,20 @@ ApplicationWindow {
         case "complete": return installer.status.archiveError || installer.status.launchError || (migrating
             ? (english ? "Migration complete" : "迁移完成")
             : installer.autoLaunching
-                ? (english ? "Installed. Reopening Umeko…" : "安装完成，正在重新打开 Umeko…")
+                ? (english ? "Starting the new version…" : "正在启动新版本…")
                 : (english ? "Installed" : "安装完成"))
         case "blocked":
         case "error": return installer.status.message || (english ? "Installation failed" : "安装失败")
         case "stopping": return installer.status.message || (english ? "Stopping programs…" : "正在停止占用程序…")
-        case "waiting": return english ? "Waiting for Umeko…" : "等待退出…"
+        case "preparing": return english ? "Preparing update…" : "正在准备更新…"
+        case "waiting": return english ? "Waiting for Umeko to save and exit…" : "正在等待主程序保存并退出…"
         case "scanning": return english ? "Scanning data…" : "正在读取目录…"
         case "copying": return english ? "Copying data…" : "正在迁移数据…"
         case "activating": return english ? "Saving the new location…" : "正在切换目录…"
-        case "verifying": return english ? "Verifying…" : "校验中…"
+        case "verifying": return english ? "Verifying the package…" : "正在校验安装包…"
+        case "extracting": return english ? "Extracting the package…" : "正在解压安装包…"
+        case "installing":
+        case "finishing": return english ? "Installing the new version…" : "正在安装新版本…"
         default: return english ? "Installing…" : "安装中…"
         }
     }

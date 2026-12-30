@@ -2223,6 +2223,12 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if url:
             return {"id": uuid.uuid4().hex, "name": QUrl(url).host(), "kind": "web", "path": url, "url": url}
 
+    def hideForUpdate(self):
+        for window in QGuiApplication.topLevelWindows():
+            if window.objectName() == "mainWindow":
+                window.hide()
+                break
+
     @Slot()
     def activateChatWindow(self):
         window = next((w for w in QGuiApplication.topLevelWindows() if w.objectName() == "mainWindow"), None)

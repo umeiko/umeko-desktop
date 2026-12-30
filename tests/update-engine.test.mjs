@@ -236,6 +236,24 @@ test('prepare copies the helper executable and runtime outside the install direc
   assert.equal(await fs.readFile(prepared.helperExe,'utf8'),'old app');
 });
 
+test('a warm helper is reused only for the same build and verified target',async t=>{
+  const {job,jobFile}=await fixture(t,zip(entries()));
+  const build=path.join(job.installDir,'build-info.json');
+  await fs.writeFile(build,JSON.stringify(info));
+  const modules=path.join(job.installDir,'runtime','pi','node_modules');
+  await fs.mkdir(modules,{recursive:true});
+  await prepare(job,jobFile);
+  const {helperExe}=JSON.parse(await fs.readFile(jobFile,'utf8'));
+  const before=await fs.stat(helperExe);
+  await prepare(job,jobFile);
+  assert.equal((await fs.stat(helperExe)).ino,before.ino);
+  if(process.platform==='win32')
+    assert.equal(await present(path.join(path.dirname(helperExe),'runtime','pi')),false);
+  await assert.rejects(prepare({...job,sha256:'b'.repeat(64)},jobFile),/安装任务/);
+  await fs.appendFile(build,' ');
+  await assert.rejects(prepare(job,jobFile),/安装任务/);
+});
+
 test('an uncommitted or cancelled handoff never replaces the application',async t=>{
   for(const cancelled of [false,true]) {
     const {job,jobFile}=await fixture(t,zip(entries()));

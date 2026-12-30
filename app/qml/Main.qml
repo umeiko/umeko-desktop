@@ -1011,6 +1011,8 @@ ApplicationWindow {
     Rectangle { anchors.fill: parent; color: "transparent"; border.color: Theme.line; z: 30 }
     WindowResizeHandles { anchors.fill: parent; z: 100; targetWindow: window }
 
+    AppInstallDialog { id: installConfirmation; about: backend.appAbout }
+
     Item {
         id: header
         objectName: "windowTopBar"
@@ -1071,6 +1073,8 @@ ApplicationWindow {
 
         Row {
             id: headerTitleRow
+            clip: true
+            width: Math.max(0, workspacePageTitleText.rightEdge - x)
             x: Math.max(sidebarToggle.x + sidebarToggle.width + 10, sidebar.width + 16)
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
@@ -1193,15 +1197,28 @@ ApplicationWindow {
         ActionButton {
             id: headerUpdateReady
             objectName: "headerUpdateReadyButton"
-            visible: backend.appAbout.download.state === "ready" && !backend.appAbout.notificationDismissed
+            readonly property var about: backend.appAbout
+            readonly property string phase: about.download.state || ""
+            readonly property bool ready: phase === "ready"
+            readonly property bool transferring: phase === "downloading" || phase === "verifying"
+            readonly property bool starting: ready && about.busy && ["preparing", "prepared", "starting"].includes(about.installation.state)
+            visible: ready || transferring || about.release.state === "available"
+            text: starting ? I18n.t(about.installation.message || "正在准备更新…")
+                  : ready ? I18n.t("重启更新")
+                  : phase === "verifying" ? I18n.t("正在校验更新包…")
+                  : transferring ? (about.download.progress || 0) + "%"
+                  : about.msiManaged ? I18n.t("查看 MSI 安装包")
+                  : phase === "paused" ? I18n.t("继续下载") : I18n.t("下载更新")
             anchors.right: windowControls.visible ? windowControls.left : parent.right
             anchors.rightMargin: windowControls.visible ? 10 : 14
             anchors.verticalCenter: parent.verticalCenter
-            implicitHeight: Theme.control(26)
+            implicitHeight: Math.min(header.height - 4, Theme.control(26))
             implicitWidth: headerUpdateRow.implicitWidth + 18
-            enabled: !backend.appAbout.busy
-            hint: I18n.t("新版本已就绪，重启即可更新") + (backend.appAbout.release.version ? " (" + backend.appAbout.release.version + ")" : "")
-            Accessible.name: I18n.t("重启更新")
+            enabled: !about.busy && !transferring
+            opacity: 1
+            hint: ready && !starting ? I18n.t("新版本已就绪，重启即可更新") + " " + (about.release.version || "")
+                  : phase === "downloading" ? I18n.t("正在后台下载更新") + " " + text : text
+            Accessible.name: hint
             background: Rectangle {
                 radius: height / 2
                 color: headerUpdateReady.down ? Qt.alpha(Theme.accent, 0.24) : headerUpdateReady.interactionHovered ? Qt.alpha(Theme.accent, 0.18) : Theme.accentBg
@@ -1213,13 +1230,34 @@ ApplicationWindow {
                     id: headerUpdateRow
                     anchors.centerIn: parent
                     spacing: 5
-                    Glyph { name: "refresh"; color: Theme.accent; width: Theme.icon(13); height: width; anchors.verticalCenter: parent.verticalCenter }
-                    Text { font.family: Theme.fontFamily; text: I18n.t("重启更新"); color: Theme.accent; font.pixelSize: Theme.font(11, visible); font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                    Glyph {
+                        name: headerUpdateReady.ready ? "refresh" : "download"
+                        color: Theme.accent
+                        width: Theme.icon(13); height: width
+                        anchors.verticalCenter: parent.verticalCenter
+                        RotationAnimator on rotation {
+                            running: headerUpdateReady.starting
+                            from: 0; to: 360; duration: 1000; loops: Animation.Infinite
+                        }
+                    }
+                    Text {
+                        font.family: Theme.fontFamily
+                        text: headerUpdateReady.text
+                        color: Theme.accent
+                        width: Math.min(implicitWidth, header.width * 0.22)
+                        elide: Text.ElideRight
+                        font.pixelSize: Theme.font(11, visible)
+                        font.weight: Font.DemiBold
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
                 }
             }
             onClicked: {
-                if (backend.appAbout.busy || backend.appAbout.download.state !== "ready") return
-                if (!backend.appAbout.restartToUpdate()) appUpdateBadge.openInstallConfirmation()
+                if (ready) {
+                    if (!about.restartToUpdate()) installConfirmation.open()
+                } else {
+                    about.downloadUpdate()
+                }
             }
         }
         SubagentIndicator {
@@ -2285,7 +2323,7 @@ ApplicationWindow {
                         Text { objectName: "sidebarSettingsLabel"; font.family: Theme.fontFamily; text: I18n.t("设置"); color: Theme.ink; font.pixelSize: Theme.font(12, visible); Layout.fillWidth: true; elide: Text.ElideRight; Layout.alignment: Qt.AlignVCenter }
                     }
                 }
-                AppUpdateBadge { id: appUpdateBadge; compact: settingsButton.width < 220 || Theme.fontScale > 1.15; anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter }
+                AppUpdateBadge { id: appUpdateBadge; anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter }
             }
             }
             ConversationSearch {

@@ -788,6 +788,31 @@ function insideDirectory(root, file) {
   const relative = path.relative(root, file);
   return relative !== '' && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
 }
+// Keep the frozen Python/Qt libraries, platform plugins and QML imports.
+// The standalone window needs only its QML, icons and the two Node modules.
+function installerFile(source, resources) {
+  const relative = path.relative(resources,source).split(path.sep).join('/');
+  if (/^(?:resources|plugins|characters|sandbox|umeko-plugins|plugin-runtime|desktop-plugin-resources|provider-resources|bundled-skills|cowork-skills|local-capabilities|webview-support)(?:\/|$)/i.test(relative)) return false;
+  if (/^(?:.*\/)?(?:node_modules|Qt6?Web(?:Engine|View)[^/]*)$/i.test(relative)) return false;
+  if (relative.startsWith('runtime/'))
+    return ['runtime/node','runtime/node/node.exe','runtime/update-engine.mjs','runtime/update-cleanup.mjs'].includes(relative);
+  if (relative.startsWith('app/'))
+    return ['app/icons','app/qml','app/qml/Installer.qml'].includes(relative) || relative.startsWith('app/icons/');
+  return true;
+}
+
+async function runtimeIdentity(job, install, executable, root) {
+  const files = [path.relative(install, executable), path.join(job.resourceRelative,'build-info.json')];
+  if (process.platform === 'win32' && job.resourceRelative === '_internal')
+    files.push(...['node/node.exe','update-engine.mjs','update-cleanup.mjs'].map(name=>path.join(job.resourceRelative,'runtime',name)));
+  const stamps = await Promise.all(files.map(async name=>{
+    const stat = await fsp.lstat(path.join(root,name));
+    if (!stat.isFile()) throw Error('安装任务无效');
+    return [name,stat.size,stat.mtimeMs,stat.ino];
+  }));
+  return JSON.stringify([install,job.version,job.sha256,job.archive,stamps]);
+}
+
 export async function prepare(job, jobFile) {
   const install = await fsp.realpath(job.installDir), executable = await fsp.realpath(job.executable);
   if (job.profileDir) {
@@ -799,14 +824,35 @@ export async function prepare(job, jobFile) {
   // Copy the running app and libraries out of the destination before Windows locks them.
   const helper = path.join(await fsp.realpath(path.dirname(jobFile)),'installer-runtime' + (process.platform === 'darwin' ? '.app' : ''));
   if (insideDirectory(install,helper)) throw Error('更新缓存目录不能位于安装目录内');
-  if (await exists(helper)) throw Error('安装任务已存在，请重新下载');
-  status('preparing','正在准备独立安装器…');
-  await fsp.access(path.dirname(install),fs.constants.W_OK);
-  await fsp.cp(install,helper,{recursive:true,dereference:false,verbatimSymlinks:true,preserveTimestamps:true});
-  const helperExe = path.join(helper,path.relative(install,executable));
-  const autoLaunch = job.autoLaunch !== false;
-  await writeJSON(jobFile,{...job,autoLaunch,installDir:install,executable,helperExe});
-  status('prepared','独立安装器已准备就绪',1,{jobFile,helperExe,autoLaunch});
+  const {held} = await acquireUpdateLock(updateLockPath(install),'prepare',{wait:25000});
+  if (!held) throw Error(updateLockBusyMessage(job.language));
+  try {
+    status('preparing','正在准备独立安装器…');
+    await fsp.access(path.dirname(install),fs.constants.W_OK);
+    const source = await runtimeIdentity(job,install,executable,install);
+    const receipt = jobFile+'.prepared';
+    if (await exists(helper)) {
+      const saved = await readJSON(receipt).catch(()=>null);
+      if (!saved || saved.source !== source || (await fsp.lstat(helper)).isSymbolicLink()
+          || saved.runtime !== await runtimeIdentity(job,install,executable,helper))
+        throw Error('安装任务已存在，请重新下载');
+    } else {
+      const resources = path.join(install,job.resourceRelative);
+      try {
+        await fsp.cp(install,helper,{recursive:true,dereference:false,verbatimSymlinks:true,preserveTimestamps:true,
+          filter:process.platform === 'win32' ? file=>installerFile(file,resources) : undefined});
+        await writeJSON(receipt,{source,runtime:await runtimeIdentity(job,install,executable,helper)});
+      } catch (error) {
+        await fsp.rm(helper,{recursive:true,force:true}).catch(()=>{});
+        throw error;
+      }
+    }
+    const helperExe = path.join(helper,path.relative(install,executable));
+    const autoLaunch = job.autoLaunch !== false;
+    await writeJSON(jobFile,{...job,autoLaunch,installDir:install,executable,helperExe});
+    status('prepared','独立安装器已准备就绪',1,{jobFile,helperExe,autoLaunch});
+  } finally {await held.release();}
+
 }
 
 // Capture the Windows process handle before announcing readiness to the parent.
@@ -1015,6 +1061,7 @@ async function installWithGuard(job, jobFile, guard, onBlocked, lockWait) {
     await writeJSON(jobFile,{...job,stage});
     status('verifying','安装前再次校验 SHA-256…',0.05);
     if (await digest(job.archive) !== job.sha256) throw Error('安装包已改变，SHA-256 校验失败');
+    status('extracting','正在解压安装包…',0.3);
     const archiveName = job.archiveName || path.basename(job.archive);
     if (archiveName.endsWith('.zip')) await extractZip(job.archive,stage);
     else if (archiveName.endsWith('.tar.gz')) await extractTar(job.archive,stage);

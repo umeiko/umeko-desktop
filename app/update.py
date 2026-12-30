@@ -85,6 +85,8 @@ def stop_update_cleanup(app=None, *, wait_ms=1500, scheduler=None):
                 process.closeWriteChannel()
             except RuntimeError:
                 pass
+            if wait_ms == 0:
+                continue
             if not process.waitForFinished(max(50, int(wait_ms))):
                 if sys.platform == 'win32':
                     process.kill()
@@ -161,16 +163,23 @@ class AppUpdater(QObject):
         self.job = {}
         self.job_file = None
         self.state = ''
+        self._silent = False
+        self._pending_install = None
+        self._staged = None
         self.buffer = b''
 
     def publish(self, **value):
         self.state = value.get('state', self.state)
         if self.state == 'error' and 'message' in value: self._error = value['message']
+        if self._silent:
+            return
         if self.job.get('operation') == 'data-migration':
             if self.state == 'error':
                 self.controller.toast.emit(value.get('message', '数据目录迁移失败。'))
         else:
             self.changed.emit(value)
+            if value.get('state') == 'error' and hasattr(self.controller, 'toast'):
+                self.controller.toast.emit(value.get('message', self.last_error))
 
     def handoff_active(self):
         return hasattr(self, 'timer') and self.timer.isActive()
@@ -212,19 +221,59 @@ class AppUpdater(QObject):
             self.publish(state='error', message=str(error), busy=False)
             return False
 
+    def prestage(self, release, download):
+        if (sys.platform != 'win32' or not getattr(sys, 'frozen', False)
+                or is_msi_install() or self.process or self.handoff_active()):
+            return
+        self._silent = True
+        self._prepare(release, download, True)
+
     def install(self, release, download, *, auto_launch=True):
+        if self._silent:
+            # A click during the copy joins it. Never start competing writers.
+            self._pending_install = (dict(release), dict(download), auto_launch)
+            self.changed.emit(dict(state='preparing', message='正在准备更新…', busy=True, progress=-1))
+            return
+        self._prepare(release, download, auto_launch)
+
+    def _finish_staging(self, success):
+        self._silent = False
+        if success:
+            self._staged = (self.job, self.job_file)
+        pending, self._pending_install = self._pending_install, None
+        if pending:
+            self._prepare(*pending)
+        elif success:
+            self._preflight_installer()
+
+    def _preflight_installer(self):
+        # Warm the freshly copied DLLs without keeping a second GUI resident.
+        # A click can launch independently, even if this optional check fails.
+        exe = self.job_file.parent / 'installer-runtime' / Path(sys.executable).name
+        probe = manage_low_priority_qprocess(QProcess(self))
+        probe.setWorkingDirectory(str(exe.parent))
+        probe.setProcessEnvironment(update_environment())
+        def checked(code, status):
+            if code or status != QProcess.NormalExit:
+                logging.warning('Installer preflight did not complete successfully')
+            probe.deleteLater()
+
+        probe.finished.connect(checked)
+        probe.errorOccurred.connect(lambda error: probe.deleteLater() if error == QProcess.FailedToStart else None)
+        probe.start(str(exe), ['--check-installer', str(self.job_file)])
+
+    def _prepare(self, release, download, auto_launch):
         if self.process or self.handoff_active(): return
         if is_msi_install():
             self.publish(state='error', message='请使用新版 MSI 安装包升级 Umeko。', busy=False)
             return
-        stop_update_cleanup(scheduler=getattr(self.controller, '_startup_scheduler', None))
+        stop_update_cleanup(wait_ms=0, scheduler=getattr(self.controller, '_startup_scheduler', None))
         self.job = {}
         if not getattr(sys, 'frozen', False):
             self.publish(state='error', message='仅打包版支持安装更新；源码版本请使用 Git 更新。', busy=False)
             return
         cache = Path(QStandardPaths.writableLocation(QStandardPaths.CacheLocation)) / 'updates' / uuid.uuid4().hex
         try:
-            cache.mkdir(parents=True, mode=0o700)
             directory = Path(sys.executable).resolve().parent
             if sys.platform == 'darwin': directory = directory.parent.parent
             delete_package = bool(self.controller.store.data.get('update', {}).get('deletePackageAfterInstall', True))
@@ -236,9 +285,21 @@ class AppUpdater(QObject):
                 restartArgs=[], profileDir=str(self.controller.store.directory),
                 profileOverride=os.environ.get('UMEKO_DATA_DIR'), language=self.controller.language,
                 deleteArchiveOnExit=delete_package, autoLaunch=bool(auto_launch))
-            self.job_file = cache / 'job.json'; save_job(self.job_file, self.job)
+            staged, self._staged = self._staged, None
+            identity = ('installDir', 'executable', 'resourceRelative', 'version', 'archive', 'sha256')
+            if staged and all(self.job[k] == staged[0][k] for k in identity):
+                # Recheck the source and helper under the engine lock. Use current
+                # language and deletion preferences even for a warm launch.
+                cache = staged[1].parent
+                self.job['cache'] = str(cache)
+            cache.mkdir(parents=True, mode=0o700, exist_ok=True)
+            self.job_file = cache / 'job.json'
+            save_job(self.job_file, self.job)
             self.run('prepare')
         except (OSError, KeyError, ValueError) as error:
+            if self._silent:
+                self._finish_staging(False)
+                return
             self.publish(state='error', message=str(error), busy=False)
 
     def run(self, mode):
@@ -254,11 +315,15 @@ class AppUpdater(QObject):
         except RuntimeError as error:
             self.process = None; p.deleteLater()
             self.publish(state='error', message=str(error), busy=False)
+            if self._silent:
+                self._finish_staging(False)
 
     def process_error(self, p, error):
         self.publish(state='error', message='更新引擎运行失败：' + p.errorString(), busy=False)
         if error == QProcess.FailedToStart:
             self.process = None; p.deleteLater()
+            if self._silent:
+                self._finish_staging(False)
 
     def consume(self, p):
         self.buffer += bytes(p.readAllStandardOutput())
@@ -276,8 +341,14 @@ class AppUpdater(QObject):
     def finished(self, p, mode, code, status):
         self.consume(p)
         self.process = None; p.deleteLater()
+        if self._silent:
+            self._finish_staging(not code and status == QProcess.NormalExit and self.state == 'prepared')
+            return
         if code or status != QProcess.NormalExit:
-            self.publish(state='error', message='更新操作失败，请重试。' if self.state != 'error' else self.last_error, busy=False)
+            if self.state == 'error':
+                self.publish(busy=False)
+            else:
+                self.publish(state='error', message='更新操作失败，请重试。', busy=False)
         elif mode == 'prepare' and self.state == 'prepared':
             self.launch_installer()
         else:
@@ -296,7 +367,8 @@ class AppUpdater(QObject):
         self.publish(state='available', message='下载已取消，可以重新下载。', busy=False)
 
     def launch_installer(self):
-        stop_update_cleanup(scheduler=getattr(self.controller, '_startup_scheduler', None))
+        stop_update_cleanup(wait_ms=0, scheduler=getattr(self.controller, '_startup_scheduler', None))
+        self.publish(state='starting', message='正在启动安装器…', busy=True)
         try:
             job = json.loads(self.job_file.read_text(encoding='utf-8'))
             p = QProcess(self)
@@ -306,7 +378,7 @@ class AppUpdater(QObject):
             ok = p.startDetached(); p.deleteLater()
             if not ok: raise OSError('独立安装器启动失败，当前程序保持运行。')
             self.deadline = time.monotonic() + 30
-            self.timer = QTimer(self); self.timer.timeout.connect(self.wait_ready); self.timer.start(150)
+            self.timer = QTimer(self); self.timer.timeout.connect(self.wait_ready); self.timer.start(40)
             return True
         except (OSError, ValueError, KeyError) as error:
             self.publish(state='error', message=str(error), busy=False)
@@ -322,6 +394,8 @@ class AppUpdater(QObject):
             except (OSError, RuntimeError) as error:
                 self.publish(state='error', message='无法确认安装交接，当前程序保持运行：' + str(error), busy=False)
                 return
+            # Keep the chat usable until the installer is ready and commit succeeds.
+            self.controller.hideForUpdate()
             self.publish(message='正在停止所有 Agent 并保存工作记录…')
             from .task_recovery import close_controller_with_reason
             close_controller_with_reason(self.controller, reason='update_restart')
@@ -395,9 +469,13 @@ class UpdateInstaller(QObject):
     def __init__(self, root, job_file):
         super().__init__()
         self.root, self.job_file = root, Path(job_file)
-        self._status = dict(state='waiting', message='正在准备安装…', progress=-1)
+        self._status = dict(state='preparing', message='正在准备更新…', progress=-1)
         self.buffer = b''
-        self.job = {}
+        # Set the language before the first QML frame.
+        try:
+            self.job = json.loads(self.job_file.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            self.job = {}
         self.terminal_status = None
         self.closing = False
         self.archive = None
@@ -441,7 +519,8 @@ class UpdateInstaller(QObject):
 
     def begin(self):
         try:
-            self.job = json.loads(self.job_file.read_text(encoding='utf-8'))
+            if not self.job:
+                self.job = json.loads(self.job_file.read_text(encoding='utf-8'))
             self.delete_archive_on_exit = self._load_delete_archive_preference()
             self._auto_launch = (not self.migration) and (self.job.get('autoLaunch', True) is not False)
             self.changed.emit()

@@ -50,6 +50,65 @@ class UpdateTests(unittest.TestCase):
             if predicate(): return
         self.fail('update process timed out')
 
+    def test_preflight_loads_the_component_without_starting_desktop_or_handoff(self):
+        with tempfile.TemporaryDirectory() as temp:
+            job = Path(temp) / 'job.json'
+            job.write_text('{"language":"en"}')
+            root = Path(__file__).resolve().parents[1]
+            program = (
+                "import runpy, sys; "
+                "sys.modules['app.controller'] = sys.modules['app.webview'] = None; "
+                "runpy.run_path('main.py', run_name='__main__')"
+            )
+            result = subprocess.run(
+                [sys.executable, '-c', program, '--check-installer', str(job)],
+                cwd=root, capture_output=True, timeout=30,
+                env=dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software',
+                         UMEKO_PET_TEST_MUTE='1'),
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(Path(str(job) + '.ready').exists())
+
+    def test_click_during_staging_joins_worker_and_reuses_runtime(self):
+        from types import SimpleNamespace
+        import shutil
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / 'Umeko'
+            root.mkdir()
+            host, updater, script = self.setup_updater(root)
+            host.store = SimpleNamespace(directory=base / 'profile', data={})
+            host.language = 'zh'
+            executable = root / 'Umeko.exe'
+            executable.write_bytes(b'app')
+            (root / 'build-info.json').write_text('{}')
+            runtime = Path(__file__).resolve().parents[1] / 'runtime'
+            for name in ('update-engine.mjs', 'update-cleanup.mjs'):
+                shutil.copyfile(runtime / name, script.with_name(name))
+            release = dict(version='v2')
+            download = dict(path=str(base / 'update.zip'), sha256='a' * 64)
+            node_executable_path = node_executable()
+            events = []
+            updater.changed.connect(events.append)
+            with (patch.object(sys, 'platform', 'win32'),
+                  patch.object(sys, 'frozen', True, create=True),
+                  patch.object(sys, 'executable', str(executable)),
+                  patch('app.update.node_executable', return_value=node_executable_path),
+                  patch('app.update.QStandardPaths.writableLocation', return_value=str(base / 'cache')),
+                  patch.object(updater, 'launch_installer') as launch):
+                updater.prestage(release, download)
+                staged = updater.job_file
+                self.assertEqual(events, [])
+                host.language = 'en'
+                updater.install(release, download)
+                self.assertTrue(events[-1]['busy'])
+                self.wait(lambda: updater.process is None)
+                launch.assert_called_once_with()
+                self.assertEqual(updater.job_file, staged)
+                prepared = json.loads(staged.read_text())
+                self.assertEqual(prepared['language'], 'en')
+                self.assertEqual(Path(prepared['helperExe']).read_bytes(), b'app')
+
     def test_cancel_stops_the_worker_and_removes_partial_download(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); host, updater, script = self.setup_updater(root)

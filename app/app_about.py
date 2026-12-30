@@ -665,6 +665,7 @@ class AppAbout(QObject):
                     'sha256': self._download_asset['sha256'], 'name': self._download_asset['name'],
                     'version': self._download_version, 'message': '新版本已就绪，重启即可更新',
                 }
+                self.updater.prestage(self._release, self._download)
                 self.changed.emit()
                 if hasattr(self.controller, 'toast'):
                     self.controller.toast.emit(ready_notice)
