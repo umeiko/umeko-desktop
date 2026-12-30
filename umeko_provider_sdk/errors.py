@@ -7,14 +7,29 @@ from .network import redact, secret_values
 
 MAX_ERROR_LENGTH = 1000
 
+# A colon can introduce a diagnostic. An equals sign always introduces a value.
+TOKEN_SEPARATOR = r"(?:=|:(?!\s*(?:\d{3}|expired|missing|invalid|required|unauthorized|forbidden)(?:[\s,;:)]|\.(?=\s|$)|$)))"
+_QUERY_SECRET = re.compile(r"""(?i)([?&](?:api[_-]?key|key|token|access_token|refresh_token|secret)=)([^&\s"'<>]+)""")
+
+
+def redact_query_secrets(text, marker):
+    return _QUERY_SECRET.sub(lambda m: m[0] if m[2].lower() == '[redacted]' else m[1] + marker, text)
+
 
 def safe_text(value, secrets=()):
     text = redact(str(value), secrets)
     text = re.sub(r'(?im)\b(?:set-cookie|cookie)\s*:\s*[^\r\n]+', 'Cookie: [REDACTED]', text)
     # Providers sometimes echo credentials in prose instead of structured fields.
     text = re.sub(r'(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+', r'\1 [REDACTED]', text)
-    text = re.sub(r'''(?ix)(["']?(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|client[_-]?secret|cookie|set-cookie)["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)''', r'\1[REDACTED]', text)
-    text = re.sub(r'\bsk-[A-Za-z0-9_-]+|\bAKIA[A-Z0-9]{16}\b|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', '[REDACTED]', text)
+    text = redact_query_secrets(text, '[REDACTED]')
+    text = re.sub(r'''(?ix)
+        (["']?(?:
+            (?:x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|token)["']?\s*''' + TOKEN_SEPARATOR + r'''
+          | (?:authorization|proxy-authorization|password|client[_-]?secret|cookie|set-cookie)["']?\s*[:=]
+        )\s*)
+        (?:(\[redacted\])(?=[\s&"',;}\]]|$)|"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)
+    ''', lambda m: m[0] if m[2] else m[1] + '[REDACTED]', text)
+    text = re.sub(r'\bsk-(?:[A-Za-z0-9._-]{8,}|[A-Za-z0-9_-]+)|\bAKIA[A-Z0-9]{16}\b|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', '[REDACTED]', text)
     return text
 
 
