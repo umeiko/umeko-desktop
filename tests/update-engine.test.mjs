@@ -414,8 +414,11 @@ test('Windows parent handle remains unsignaled after exit code is set; timeout l
 test('cleanup protects the installer, stops the hung parent and clears a late worker before swap',async t=>{
   const {job,jobFile,base}=await fixture(t,zip(entries()));
   const workers=[];
+  const code="process.on('SIGTERM',()=>{});console.log('ready');setInterval(()=>{},1000)";
+  const bridge=path.join(job.installDir,'bridge.mjs');
+  await fs.writeFile(bridge,code);
   async function launch(executable,cwd) {
-    const child=spawn(executable,['-e',"process.on('SIGTERM',()=>{});console.log('ready');setInterval(()=>{},1000)"],
+    const child=spawn(executable,executable===worker?[bridge]:['-e',code],
       {cwd,windowsHide:true});
     workers.push(child);
     await once(child.stdout,'data');
@@ -487,6 +490,53 @@ test('cleanup protects the installer, stops the hung parent and clears a late wo
   }
 });
 
+test('bundled interpreters require a direct entry, registration or verified Umeko ancestry',async()=>{
+  const image='/apps/Umeko/runtime/node';
+  const rows=[
+    {pid:401,ppid:1,start:'10',image,script:'/home/user/my-script.js'},
+    {pid:402,ppid:1,start:'11',image,script:'/apps/Umeko/runtime/bridge.mjs'},
+    {pid:403,ppid:1,start:'12',image},
+    {pid:404,ppid:1,start:'13',image:'/apps/Umeko/Umeko'},
+    {pid:405,ppid:404,start:'14',image},
+    {pid:406,ppid:405,start:'15',image},
+    {pid:407,ppid:404,start:'9',image},
+    ...['python3.12','java','pwsh','powershell','cmd','bash','sh'].map((name,i)=>({
+      pid:410+i,ppid:1,start:'16',image:'/apps/Umeko/runtime/'+name,script:'/home/user/script'})),
+  ];
+  const signals=[];
+  const outcome=await stopPosix({installDir:'/apps/Umeko',managedProcesses:[rows[2]]},null,{
+    discover:()=>rows,identity:pid=>rows.find(row=>row.pid===pid),
+    signal:(...args)=>signals.push(args),isAlive:()=>false});
+  assert.deepEqual(signals,[402,403,404,405,406].map(pid=>[pid,'SIGTERM']));
+  assert.deepEqual(outcome.stopped,[402,403,404,405,406]);
+});
+
+test('macOS args ps failures retain comm records and emit redacted partial diagnostics',async t=>{
+  const log=t.mock.method(console,'error',()=>{});
+  for(const [failure,reason] of [
+    [{error:Object.assign(Error('private argument'),{code:'ETIMEDOUT'})},'ETIMEDOUT'],
+    [{status:2},'exit 2'],[{signal:'SIGKILL'},'SIGKILL'],[Error('private argument'),'spawn error'],
+  ]) {
+    const run=(_file,args)=>{
+      if(args.at(-1).endsWith('comm='))
+        return {status:0,stdout:'421 1 Mon Jan  1 00:00:00 2024 /apps/Umeko/Umeko'};
+      if(failure instanceof Error) throw failure;
+      return {...failure,stderr:'private argument'};
+    };
+    const signals=[];
+    const outcome=await stopPosix({installDir:'/apps/Umeko'},null,{
+      discover:(_,diagnostics)=>psProcesses(undefined,run,diagnostics,'darwin'),
+      identity:pid=>psProcesses(pid,run)[0],signal:pid=>signals.push(pid),isAlive:()=>false});
+    assert.deepEqual(signals,[421]);
+    assert.equal(outcome.discoveryFailed,false);
+    assert.equal(outcome.discoveryIncomplete,true);
+    assert.equal(outcome.discoveryError,'ps args: '+reason);
+    assert.deepEqual(JSON.parse(log.mock.calls.at(-1).arguments[1]),outcome);
+    assert.doesNotMatch(JSON.stringify(outcome),/private argument/);
+  }
+  assert.equal(log.mock.callCount(),4);
+});
+
 test('POSIX cleanup limits matches to executable paths and protects the installer tree',()=>{
   const job={installDir:'/apps/Umeko',installerPid:42,cache:'/apps/Umeko/cache',profileDir:'/user/profile'};
   const rows=[
@@ -494,6 +544,7 @@ test('POSIX cleanup limits matches to executable paths and protects the installe
     [44,1,'/apps/Umeko/cache/node'],[45,1,'/apps/Umeko/node'],[46,1,'/apps/Umeko2/node'],
     [47,1,'/user/profile/provider-plugins/tool'],[48,1,'/usr/bin/editor'],[41,1,'/apps/Umeko/app'],
   ].map(([pid,ppid,image])=>({pid,ppid,image}));
+  rows[4].script = '/apps/Umeko/bridge.mjs';
   rows.push({pid:49,ppid:1,image:'/usr/bin/node',script:'/apps/Umeko/tool.js'},
     {pid:50,ppid:1,image:'/usr/bin/node',script:'/apps/Umeko/cache/installer.js'},
     {pid:51,ppid:1,image:'/usr/bin/node',script:'/apps/Umeko/../editor.js'});
@@ -596,7 +647,7 @@ test('POSIX cleanup resolves directory aliases for installs, plugins, images and
   const real=path.join(base,'real'), alias=path.join(base,'alias');
   await fs.mkdir(real);
   await fs.symlink(real,alias,process.platform==='win32'?'junction':'dir');
-  const files=['app/node','app/cache/node','app/runtime/node','profile/desktop-plugins/tool'];
+  const files=['app/helper','app/cache/helper','app/runtime/helper','profile/desktop-plugins/tool'];
   for (const file of files) {
     await fs.mkdir(path.dirname(path.join(real,file)),{recursive:true});
     await fs.writeFile(path.join(real,file),'');
@@ -610,13 +661,13 @@ test('POSIX cleanup resolves directory aliases for installs, plugins, images and
   const job={installDir:posix(alias)+'/app',cache:posix(alias)+'/app/cache',
     runtimeDir:posix(alias)+'/app/runtime',profileDir:posix(alias)+'/profile'};
   const rows=files.map((file,i)=>({pid:101+i,ppid:1,image:posix(real)+'/'+file}));
-  rows.push({pid:105,ppid:1,image:posix(alias)+'/app/node'});
+  rows.push({pid:105,ppid:1,image:posix(alias)+'/app/helper'});
   assert.deepEqual(posixCleanupTargets(job,rows).map(row=>row.pid),[101,104,105]);
 });
 
 test('POSIX cleanup skips reused PIDs before the first signal and records permission failures',async()=>{
   const job={installDir:'/apps/Umeko'};
-  const row={pid:321,ppid:1,start:'100',image:'/apps/Umeko/node'};
+  const row={pid:321,ppid:1,start:'100',image:'/apps/Umeko/node',script:'/apps/Umeko/bridge.mjs'};
   const signals=[];
   for (const change of [{start:'101'},{image:'/usr/bin/editor'}]) {
     const outcome=await stopPosix(job,null,{discover:()=>[row],identity:()=>({...row,...change}),
@@ -631,7 +682,7 @@ test('POSIX cleanup skips reused PIDs before the first signal and records permis
 });
 
 test('POSIX escalation skips a PID reused after SIGTERM',async()=>{
-  const row={pid:321,ppid:1,start:'100',image:'/apps/Umeko/node'};
+  const row={pid:321,ppid:1,start:'100',image:'/apps/Umeko/node',script:'/apps/Umeko/bridge.mjs'};
   const signals=[];
   const outcome=await stopPosix({installDir:'/apps/Umeko'},null,{
     discover:()=>[row],identity:()=>signals.length ? {...row,start:'101'} : row,

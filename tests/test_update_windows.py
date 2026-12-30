@@ -217,11 +217,13 @@ class NativeProcessTests(unittest.TestCase):
     def _child(self, cwd):
         executable = getattr(sys, "_base_executable", None) or sys.executable
         child = subprocess.Popen(
-            [executable, "-c", "import time; time.sleep(120)"],
-            cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            [executable, "-c", "import time; print('ready', flush=True); time.sleep(120)"],
+            cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
         )
+        self.addCleanup(child.stdout.close)
         self.addCleanup(self._stop_child, child)
+        self.assertEqual(child.stdout.readline().strip(), b"ready")
         return child
 
     @staticmethod
@@ -408,6 +410,29 @@ time.sleep(30)
         self.api.stop_umeko_processes(str(install), match_names=False, managed_processes=[registered])
         self.assertEqual(self.api.wait(handle, 0), "exited")
         self.assertEqual([self.api.wait(h, 0) for h in children], ["timeout", "timeout"])
+
+    def test_bundled_node_requires_ownership_and_external_script_remains_a_blocker(self):
+        base = Path(self.workspace.name)
+        install = base / "app"
+        node = install / "runtime" / "node.exe"
+        node.parent.mkdir(parents=True)
+        shutil.copyfile(shutil.which("node"), node)
+
+        def launch(script):
+            script.write_text("console.log('ready');setInterval(()=>{},1000)", encoding="utf8")
+            child = subprocess.Popen([node, script], cwd=base, stdout=subprocess.PIPE,
+                                     creationflags=subprocess.CREATE_NO_WINDOW)
+            self.addCleanup(child.stdout.close)
+            self.addCleanup(self._stop_child, child)
+            self.assertEqual(child.stdout.readline().strip(), b"ready")
+            return child
+
+        user = launch(base / "my-script.js")
+        worker = launch(node.parent / "bridge.mjs")
+        protected = self.api.stop_umeko_processes(str(install), match_names=False)
+        self.assertEqual(worker.wait(timeout=3), 1)
+        self.assertIsNone(user.poll())
+        self.assertIn((user.pid, "node.exe"), self.api.blocker_processes(str(install), protected))
 
     def test_external_lockers_remain_available_for_manual_stop(self):
         base = Path(self.workspace.name)

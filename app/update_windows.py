@@ -13,6 +13,7 @@ from contextlib import ExitStack
 import json
 import ntpath
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -124,7 +125,10 @@ _OWNED_IMAGES = {
 }
 
 
-_SCRIPT_HOSTS = {"node.exe", "python.exe", "python3.exe", "pythonw.exe"}
+_SCRIPT_HOSTS = re.compile(
+    r"(?:node(?:js)?|pythonw?[\d.]*|pyw?|javaw?|pwsh|powershell(?:_ise)?|cmd|bash|sh|dash|zsh|ksh|fish|"
+    r"cscript|wscript|perl|ruby|php|lua|dotnet|deno|bun)(?:\.exe)?"
+)
 _EXTERNAL_APPS = {name + ".exe" for name in (
     "chrome", "msedge", "firefox", "brave", "opera", "safari", "explorer", "code",
     "notepad", "winword", "excel", "powerpnt", "wps", "open", "rundll32",
@@ -402,6 +406,7 @@ class WindowsAPI:
             parent_pid=parent_pid, parent_handle=parent_handle, install_directory=install_directory)
         live = parent_handle and self.wait(parent_handle, 0) == "timeout"
         created, targets = {}, set()
+        owners, bundled_hosts = set(), set()
         registered = {row["pid"]: row for row in managed_processes
                       if isinstance(row, dict) and type(row.get("pid")) is int}
         excluded.update(pid for pid in parents if pid <= 4)
@@ -415,6 +420,7 @@ class WindowsAPI:
                         and not any(_within_directory(image, d) for d in exclude_dirs)):
                     created[parent_pid] = self._created(parent_handle)
                     targets.add(parent_pid)
+                    owners.add(parent_pid)
             except OSError:
                 pass
         with ExitStack() as stack:
@@ -431,7 +437,8 @@ class WindowsAPI:
                         continue  # PID was recycled since the topology snapshot.
                     created[pid] = started
                     name = ntpath.basename(image).casefold()
-                    script = self._direct_script(handle) if name in _SCRIPT_HOSTS else ""
+                    host = _SCRIPT_HOSTS.fullmatch(name)
+                    script = self._direct_script(handle) if host else ""
                 except OSError:
                     continue
                 finally:
@@ -447,11 +454,16 @@ class WindowsAPI:
                 managed = (record and record.get("start") == str(started)
                            and isinstance(record.get("image"), str)
                            and _normalized_path(record["image"]) == image)
-                bundled = any(map(matches, roots))
+                if host and any(_under_root(image, root) for root in roots):
+                    bundled_hosts.add(pid)
+                bundled = any(_under_root(script if host else image, root) for root in roots)
                 dedicated = match_names and name in _OWNED_IMAGES
                 if managed or bundled or dedicated:
                     targets.add(pid)
-            # Ancestry can protect a branch, never establish ownership.
+                    if name in _OWNED_IMAGES:
+                        owners.add(pid)
+            # Only verified Umeko launchers can claim bundled interpreter chains.
+            targets.update(_descendants(owners, parents, created, excluded, bundled_hosts))
             external = {pid for pid, ppid in parents.items() if ppid in targets
                         and pid not in targets and pid in created and created[pid] >= created[ppid]}
             excluded.update(_descendants(external | (excluded & created.keys()), parents, created, set(), created))

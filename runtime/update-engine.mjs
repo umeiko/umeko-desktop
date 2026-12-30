@@ -1130,7 +1130,7 @@ function safePosixRoot(root) {
     && !/^\/(?:System|Library|etc|dev|proc|sys|bin|sbin|usr\/(?:local\/)?(?:bin|sbin|lib))(\/|$)/.test(root);
 }
 
-const scriptHost = /^(?:node(?:js)?|python[\d.]*|bash|sh)$/;
+const scriptHost = /^(?:node(?:js)?|pythonw?[\d.]*|pyw?|javaw?|pwsh|powershell(?:_ise)?|cmd|bash|sh|dash|zsh|ksh|fish|cscript|wscript|perl|ruby|php|lua|dotnet|deno|bun)(?:\.exe)?$/i;
 const umekoImage = /^umeko(?:-command-host|-transcript-worker|-local-capabilities|-cua)?$/i;
 const externalImage = /^(?:(?:google )?chrome|chromium|msedge|microsoft edge|firefox|brave(?: browser)?|opera|safari|explorer|finder|code|visual studio code|notepad|winword|excel|powerpnt|wps|open|xdg-open|gio)(?:\.exe)?$/i;
 
@@ -1154,7 +1154,7 @@ function linuxProcess(pid, inaccessible) {
   return row;
 }
 
-export function psProcesses(pid, run = spawnSync) {
+export function psProcesses(pid, run = spawnSync, diagnostics = {}, platform = process.platform) {
   const args = pid ? ['-ww','-p',String(pid)] : ['-axww'];
   const result = run('/bin/ps', [...args,'-o','pid=,ppid=,lstart=,comm='],
     {encoding:'utf8', timeout:1500, maxBuffer:8*1024*1024, env:{...process.env, LC_ALL:'C'}});
@@ -1168,11 +1168,22 @@ export function psProcesses(pid, run = spawnSync) {
     rows.push({pid:Number(match[1]), ppid:Number(match[2]), start:match[3], image:match[4]});
   }
   if (!rows.length) throw Error('No readable ps records');
-  if (!pid && process.platform === 'darwin') {
+  if (!pid && platform === 'darwin') {
     // Keep comm separate: executable paths can contain spaces. Join on PID and start.
-    const commands = run('/bin/ps',['-axww','-o','pid=,lstart=,args='],
-      {encoding:'utf8',timeout:1500,maxBuffer:8*1024*1024,env:{...process.env,LC_ALL:'C'}});
-    if (!commands.error && commands.status === 0) {
+    let commands;
+    try {
+      commands = run('/bin/ps',['-axww','-o','pid=,lstart=,args='],
+        {encoding:'utf8',timeout:1500,maxBuffer:8*1024*1024,env:{...process.env,LC_ALL:'C'}});
+    } catch (error) {
+      commands = {error};
+    }
+    if (commands.error || commands.signal || commands.status !== 0) {
+      // Retain comm identities but never log argv, stderr or raw spawn messages.
+      diagnostics.discoveryIncomplete = true;
+      const reason = commands.error ? (commands.error.code || 'spawn error')
+        : commands.signal || 'exit '+commands.status;
+      diagnostics.discoveryError = 'ps args: '+reason;
+    } else {
       const byPid = new Map(rows.map(row => [row.pid,row]));
       for (const line of commands.stdout.split('\n')) {
         const match = line.match(/^\s*(\d+)\s+(.{24})\s+(\S+)\s+(\/.+)$/);
@@ -1188,8 +1199,8 @@ export function psProcesses(pid, run = spawnSync) {
   return rows;
 }
 
-function posixProcesses(inaccessible) {
-  return process.platform === 'linux' ? linuxProcesses(inaccessible) : psProcesses();
+function posixProcesses(inaccessible, diagnostics) {
+  return process.platform === 'linux' ? linuxProcesses(inaccessible) : psProcesses(undefined,spawnSync,diagnostics);
 }
 
 export function linuxProcesses(inaccessible) {
@@ -1245,6 +1256,7 @@ export function posixCleanupTargets(job, rows, parent) {
     if (validPid(ancestor)) excluded.add(ancestor);
   }
   const children = new Map(), selected = new Set();
+  const owners = new Map(), bundledHosts = new Map();
   const registered = new Map((job.managedProcesses || []).map(row => [row.pid,row]));
   const normalized = rows.map(row => ({...row, image:canonicalPosix(row.image) || row.image}));
   for (const row of normalized) {
@@ -1253,7 +1265,8 @@ export function posixCleanupTargets(job, rows, parent) {
     if (!children.has(ppid)) children.set(ppid,[]);
     children.get(ppid).push(pid);
     const name = path.posix.basename(image || '');
-    const script = scriptHost.test(name) ? canonicalPosix(row.script) : '';
+    const host = scriptHost.test(name);
+    const script = host ? canonicalPosix(row.script) : '';
     const matches = dir => under(dir,image) || under(dir,script);
     if (sameProcess(row,job.protectedProcesses?.get(pid)) || externalImage.test(name) || protectedDirs.some(matches)) {
       runtime.add(pid);
@@ -1265,12 +1278,29 @@ export function posixCleanupTargets(job, rows, parent) {
       else runtime.add(pid);
     } else if (!excluded.has(pid)) {
       const managed = sameProcess(row,registered.get(pid));
-      const bundled = roots.some(matches);
+      if (host && roots.some(dir => under(dir,image))) bundledHosts.set(pid,row);
+      const bundled = roots.some(dir => under(dir,host ? script : image));
       const dedicated = job.matchUmekoNames !== false && umekoImage.test(name);
       if (managed || bundled || dedicated) selected.add(pid);
     }
+    if (selected.has(pid) && row.start && (pid === job.parentPid || umekoImage.test(name)))
+      owners.set(pid,row);
   }
-  // Only propagate protection down the tree, never ownership.
+  // A registered service alone cannot claim its children. Only follow bundled
+  // interpreters from a verified Umeko instance, rejecting recycled parent PIDs.
+  for (const [pid,owner] of owners) {
+    for (const child of children.get(pid) || []) {
+      const row = bundledHosts.get(child);
+      if (!row?.start) continue;
+      const ordered = /^\d+$/.test(owner.start) && /^\d+$/.test(row.start)
+        ? BigInt(owner.start) <= BigInt(row.start) : Date.parse(owner.start) <= Date.parse(row.start);
+      if (ordered) {
+        selected.add(child);
+        owners.set(child,row);
+      }
+    }
+  }
+  // Protect unrelated branches, including their descendants.
   for (const pid of selected) {
     for (const child of children.get(pid) || []) {
       if (!selected.has(child)) runtime.add(child);
@@ -1303,7 +1333,7 @@ async function cleanupPosix(job, parent, {
   let targets;
   try {
     const inaccessible = new Set();
-    targets = posixCleanupTargets(job,discover(inaccessible),parent);
+    targets = posixCleanupTargets(job,discover(inaccessible,outcome),parent);
     if (inaccessible.size) {
       outcome.inaccessibleCount = inaccessible.size;
       outcome.discoveryIncomplete = true;
@@ -1373,7 +1403,8 @@ export async function install(job, jobFile, options = {}) {
 async function installWithGuard(job, jobFile, installDir, guard, onBlocked) {
   // Commit is atomically published before parent shutdown. Never clear an
   // early commit on startup, and check cancellation again after the wait.
-  status('waiting','正在等待主程序与所有 agent 退出…');
+  const waitingMessage = '正在等待主程序与所有 agent 退出…';
+  status('waiting',waitingMessage);
   const checkCancel = async () => {
     if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
   };
@@ -1389,7 +1420,10 @@ async function installWithGuard(job, jobFile, installDir, guard, onBlocked) {
   // Capture service trees while their ancestry is still intact. No signals before commit.
   const snapshot = () => {
     try {
-      return posixProcesses(new Set());
+      const diagnostics = {};
+      const rows = posixProcesses(new Set(),diagnostics);
+      if (diagnostics.discoveryIncomplete) status('waiting',waitingMessage,-1,diagnostics);
+      return rows;
     } catch (error) {
       console.error('Cannot snapshot update workers:',error.code || error.message);
       return [];
@@ -1440,9 +1474,10 @@ async function installWithGuard(job, jobFile, installDir, guard, onBlocked) {
     let exited;
     if (guard) exited = await guard.stopUmekoProcesses?.(cleanupJob.managedProcesses);
     else {
-      const {discoveryIncomplete, inaccessibleCount = 0, discoveryFailed, denied} = await stopPosix(cleanupJob,parent);
+      const {discoveryIncomplete, inaccessibleCount = 0, discoveryFailed, discoveryError, denied} = await stopPosix(cleanupJob,parent);
       if (discoveryIncomplete || inaccessibleCount > 0 || discoveryFailed)
-        status('cleaning', message, -1, {discoveryIncomplete:true, inaccessibleCount, discoveryFailed, denied});
+        status('cleaning', message, -1, {discoveryIncomplete:true, inaccessibleCount, discoveryFailed, denied,
+          ...(discoveryIncomplete && discoveryError ? {discoveryError} : {})});
       exited = !alive(job.parentPid);
     }
     if (exited === false) {
