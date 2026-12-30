@@ -141,6 +141,30 @@ class ChatStateRepository(QObject):
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.submit)
         self.closed = False
+        self.read_only = False
+        self._versions = {}
+        if self.path.exists():
+            try:
+                with closing(sqlite3.connect(self.path, timeout=0.05)) as db:
+                    self._supported(db)
+                    self._ensure_drafts(db)
+            except sqlite3.Error:
+                # A temporary lock is retried on the first explicit read.
+                pass
+
+    @staticmethod
+    def _ensure_drafts(db):
+        db.execute('CREATE TABLE IF NOT EXISTS drafts ('
+                   'scope_key TEXT PRIMARY KEY, scope_kind TEXT NOT NULL, owner_id TEXT NOT NULL, '
+                   'child_id TEXT NOT NULL DEFAULT \'\', runtime TEXT NOT NULL, draft_id TEXT NOT NULL DEFAULT \'\', '
+                   'revision INTEGER NOT NULL, updated_ms INTEGER NOT NULL, payload_bytes INTEGER NOT NULL, '
+                   'payload_json TEXT NOT NULL)')
+        db.execute('CREATE INDEX IF NOT EXISTS drafts_owner ON drafts(scope_kind, owner_id, updated_ms DESC)')
+
+    def _supported(self, db):
+        if db.execute("PRAGMA user_version").fetchone()[0] > 1:
+            self.read_only = True
+            raise sqlite3.NotSupportedError("Unsupported chat state version")
 
     def _remember(self, key, state):
         size = len(key.encode()) + len(json.dumps(asdict(state)).encode())
@@ -224,7 +248,7 @@ class ChatStateRepository(QObject):
                 self._remember(key, state)
             return state
 
-    def get_draft(self, scope):
+    def get_draft(self, scope, *, for_update=False):
         """Return a validated draft mapping or None for a miss. An empty mapping signals a failed read."""
         if not scope or self.closed:
             return None
@@ -235,21 +259,25 @@ class ChatStateRepository(QObject):
             pending = self.draft_pending.get(key, _DRAFT_MISS)
             if pending is not _DRAFT_MISS:
                 return None if pending[1] is None else dict(pending[1])
-            cached = self.draft_cache.get(key, _DRAFT_MISS)
-            if cached is not _DRAFT_MISS:
-                self.draft_cache.move_to_end(key)
-                return dict(cached)
-            if self._index is not None and scope not in self._index:
-                return None
+            if self.read_only:
+                return {}
+            expected = self._versions.get(key, _DRAFT_MISS)
+            cached = self.draft_cache.get(key)
             generation = self._generation
-        state = None
+        state = version = None
         try:
             if self.path.exists() and self.path.stat().st_size:
                 with closing(sqlite3.connect(self.path, timeout=0.05)) as db:
-                    if db.execute('PRAGMA user_version').fetchone()[0] == 1:
-                        row = db.execute('SELECT payload_json FROM drafts WHERE scope_key=?', (key,)).fetchone()
-                        if row:
-                            state = _decode_draft(row[0])
+                    self._supported(db)
+                    self._ensure_drafts(db)
+                    row = db.execute('SELECT revision,updated_ms,payload_json FROM drafts WHERE scope_key=?',
+                                     (key,)).fetchone()
+                    if row:
+                        version = row[:2]
+                        state = cached if cached is not None and version == expected else _decode_draft(row[2])
+            if for_update and expected is not _DRAFT_MISS and expected != version:
+                self.failed.emit("conflict")
+                return {}
         except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError, RecursionError):
             logging.warning('Draft state unavailable')
             self.failed.emit('read')
@@ -259,8 +287,11 @@ class ChatStateRepository(QObject):
                 pending = self.draft_pending.get(key, _DRAFT_MISS)
                 if pending is not _DRAFT_MISS:
                     return None if pending[1] is None else dict(pending[1])
+            self._versions[key] = version
             if state is not None:
                 self._remember_draft(key, state)
+            else:
+                self._drop_draft(key)
             return dict(state) if state is not None else None
 
     def _draft_index(self):
@@ -285,7 +316,7 @@ class ChatStateRepository(QObject):
 
     def put_draft(self, scope, state, *, recovery_save=False):
         """Queue one draft snapshot. The snapshot is immediately visible in memory."""
-        if not scope or self.closed:
+        if not scope or self.closed or self.read_only:
             return False
         key = scope.encode()
         try:
@@ -333,7 +364,7 @@ class ChatStateRepository(QObject):
         return True
 
     def delete_draft(self, scope):
-        if not scope or self.closed:
+        if not scope or self.closed or self.read_only:
             return
         key = scope.encode()
         with self._lock:
@@ -375,7 +406,7 @@ class ChatStateRepository(QObject):
 
     def migrate_drafts(self, source, target):
         """Queue all old-key deletions and replacements in one SQLite transaction."""
-        if not source or not target or self.closed or source == target:
+        if not source or not target or self.closed or self.read_only or source == target:
             return False
         parent = source.encode() if source.kind == 'workspace_draft' else source.owner
         try:
@@ -405,7 +436,7 @@ class ChatStateRepository(QObject):
         return True
 
     def put(self, scope, state):
-        if not scope or self.closed:
+        if not scope or self.closed or self.read_only:
             return
         key = scope.encode()
         if len(key) + len(state.source_id) + len(state.anchor_entry_id) > 1200:
@@ -430,7 +461,7 @@ class ChatStateRepository(QObject):
             self.timer.start(800)
 
     def forget(self, scope):
-        if scope and not self.closed:
+        if scope and not self.closed and not self.read_only:
             key = scope.encode()
             with self._lock:
                 self._drop(key)
@@ -438,7 +469,7 @@ class ChatStateRepository(QObject):
             self.submit()
 
     def delete_owner(self, owner, *, drafts_only=False):
-        if self.closed:
+        if self.closed or self.read_only:
             return
         with self._lock:
             for key in (() if drafts_only else self.cache.keys() | self.pending.keys()):
@@ -467,12 +498,29 @@ class ChatStateRepository(QObject):
             self._queue_draft(('draft-owner', owner), None)
         self.submit()
 
-    def _write(self, batch, draft_batch=None):
+    def _write(self, batch, draft_batch, conflicts):
         draft_batch = draft_batch or {}
         try:
             with closing(sqlite3.connect(self.path)) as db, db:
-                if db.execute('PRAGMA user_version').fetchone()[0] > 1:
-                    return
+                db.execute("BEGIN IMMEDIATE")
+                self._supported(db)
+                self._ensure_drafts(db)
+                # Compare under the SQLite writer lock, including coalesced edits.
+                archived = {key[1] for key in draft_batch if isinstance(key, tuple) and key[0] == "draft-owner"}
+                for key, (_, value) in draft_batch.items():
+                    if not isinstance(key, str) or (value is None and key not in self._versions):
+                        continue
+                    if value is None and json.loads(key)[1] in archived:
+                        continue
+                    current = db.execute("SELECT revision,updated_ms FROM drafts WHERE scope_key=?",
+                                         (key,)).fetchone()
+                    if current != self._versions.get(key):
+                        conflicts.add(key)
+                if conflicts:
+                    self.failed.emit("conflict")
+                    # A migration must commit the source and destination together.
+                    if any(isinstance(k, tuple) and k[0] == "migrate-viewport" for k in draft_batch):
+                        return False
                 db.execute('CREATE TABLE IF NOT EXISTS viewports (scope_key TEXT PRIMARY KEY, '
                            'owner_id TEXT NOT NULL, updated_ms INTEGER NOT NULL, payload_json TEXT NOT NULL)')
                 db.execute('PRAGMA user_version=1')
@@ -490,13 +538,9 @@ class ChatStateRepository(QObject):
                                (scope, identifier, now, json.dumps(payload)))
                 db.execute('DELETE FROM viewports WHERE rowid IN (SELECT rowid FROM viewports '
                            'ORDER BY updated_ms DESC, rowid DESC LIMIT -1 OFFSET ?)', (self.limit,))
-                db.execute('CREATE TABLE IF NOT EXISTS drafts ('
-                           'scope_key TEXT PRIMARY KEY, scope_kind TEXT NOT NULL, owner_id TEXT NOT NULL, '
-                           'child_id TEXT NOT NULL DEFAULT \'\', runtime TEXT NOT NULL, draft_id TEXT NOT NULL DEFAULT \'\', '
-                           'revision INTEGER NOT NULL, updated_ms INTEGER NOT NULL, payload_bytes INTEGER NOT NULL, '
-                           'payload_json TEXT NOT NULL)')
-                db.execute('CREATE INDEX IF NOT EXISTS drafts_owner ON drafts(scope_kind, owner_id, updated_ms DESC)')
                 for key, entry in draft_batch.items():
+                    if key in conflicts:
+                        continue
                     _, value = entry
                     if isinstance(key, tuple) and key and key[0] == 'draft-owner':
                         owner = key[1]
@@ -546,7 +590,8 @@ class ChatStateRepository(QObject):
                 batch = self.pending.copy()
                 draft_batch = self.draft_pending.copy()
                 generation = self._generation
-            success = self._write(batch, draft_batch)
+            conflicts = set()
+            success = self._write(batch, draft_batch, conflicts)
             with self._lock:
                 if success:
                     for key, entry in batch.items():
@@ -555,6 +600,19 @@ class ChatStateRepository(QObject):
                     for key, entry in draft_batch.items():
                         if self.draft_pending.get(key) == entry:
                             del self.draft_pending[key]
+                        if key in conflicts:
+                            self._drop_draft(key)
+                            self._index = None
+                            continue
+                        if isinstance(key, str):
+                            value = entry[1]
+                            if value is None:
+                                self._versions.pop(key, None)
+                            else:
+                                self._versions[key] = (value["revision"], value["updatedAt"])
+                elif self.read_only:
+                    self.pending.clear()
+                    self.draft_pending.clear()
                 # Never spin retrying a failed batch. A new save, flush or
                 # shutdown can retry even when the position has not changed.
                 if (not self.pending and not self.draft_pending) or self._generation == generation:

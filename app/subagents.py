@@ -367,6 +367,12 @@ class Subagents(QObject):
                 value = {**value, "attachments": copy.deepcopy(self._attachments[key])}
         return value
 
+    def clear_drafts(self, record_key):
+        for cache in (self._drafts, self._attachments):
+            for key in list(cache):
+                if key[0] == record_key:
+                    del cache[key]
+
     def _hydrate_draft(self, key):
         if key in self._drafts and key in self._attachments:
             return

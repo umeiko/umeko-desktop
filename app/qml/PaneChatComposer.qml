@@ -87,7 +87,7 @@ Rectangle {
         const cursor = snapshot.cursorPosition >= 0 ? snapshot.cursorPosition : text.length
         const start = snapshot.selectionStart >= 0 ? snapshot.selectionStart : cursor
         const end = snapshot.selectionEnd >= 0 ? snapshot.selectionEnd : cursor
-        input.applySnapshot({text: text, scopeKey: root.boundScopeKey,
+        input.applySnapshot({text: text, loadFailed: snapshot.loadFailed === true, scopeKey: root.boundScopeKey,
             generation: snapshot.generation || 0, cursor: cursor,
             anchor: start === cursor ? end : start, scrollY: snapshot.composerScrollY || 0})
         root.restoringDraft = false

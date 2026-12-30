@@ -23,6 +23,7 @@ Rectangle {
             composer.rebindScopeKey(backend.sideChat.state.scopeKey || "")
         }
     }
+    onSideChanged: if (side.loadFailed === true && composer) restoreComposer()
     function restoreComposer() {
         if (composer && typeof composer.applyDraft === "function") composer.applyDraft(backend.sideChat.state)
     }
@@ -100,7 +101,7 @@ Rectangle {
         imeToken: "side"
         placeholder: I18n.t("问一个问题，不打断主任务…")
         onDraftSnapshotEdited: snapshot => { if (!root.restoringDraft) backend.sideChat.setDraftSnapshot(snapshot) }
-        canSend: root.side.available
+        canSend: root.side.available && !root.side.loadFailed
         canPrioritizeQueued: canSend && root.side.queued > 0
         running: root.side.running
         stoppable: running || root.side.queued > 0

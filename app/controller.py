@@ -1576,6 +1576,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         return True
 
     def _draft_save_failed(self, reason):
+        if reason == 'conflict':
+            self.toast.emit('草稿已在其他窗口更改，本次修改未保存，请重新打开会话')
+            return
         if reason == 'read':
             self.toast.emit('草稿读取失败，请重新打开会话重试')
             return
@@ -2833,6 +2836,21 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if record is not self._view:
             self._conversation_views.discard(record.key)
 
+    def _clear_archived_drafts(self, session_id, record):
+        cache = getattr(self, "_draft_cache", None)
+        if cache is not None:
+            cache.delete_owner(session_id, drafts_only=True)
+        if record is None:
+            return
+        record.draft, record.attachments = '', []
+        record.draft_loaded = record.draft_read_failed = False
+        side = getattr(self, "_side_chat", None)
+        if side is not None:
+            side.clear_draft(record.key)
+        agents = getattr(self, "_subagents", None)
+        if agents is not None:
+            agents.clear_drafts(record.key)
+
     @Slot(str, bool)
     def archiveSession(self, session_id, archived):
         if session_id in self._session_files.pending:
@@ -2851,12 +2869,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if archived and self._view.id == session_id:
             self._clear_current()
         record = self._pool.find(session_id)
-        draft_cache = getattr(self, "_draft_cache", None)
-        if archived and draft_cache is not None:
-            draft_cache.delete_owner(session_id, drafts_only=True)
+        if archived:
+            self._clear_archived_drafts(session_id, record)
         if archived and record:
-            record.draft, record.attachments = '', []
-            record.draft_loaded = record.draft_read_failed = False
             self._discard_inactive_conversation(record)
             if not self._pool.protected(record):
                 self._pool._clear_body(record)
@@ -2881,8 +2896,11 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.store.data.update(activeProject='', workspace='')
             self._clear_current()
         if archived:
-            for record in tuple(self._pool.records.values()):
-                if record.id in ids:
+            records = {record.id: record for record in self._pool.records.values()}
+            for session_id in ids:
+                record = records.get(session_id)
+                self._clear_archived_drafts(session_id, record)
+                if record is not None:
                     self._discard_inactive_conversation(record)
                     if not self._pool.protected(record):
                         self._pool._clear_body(record)

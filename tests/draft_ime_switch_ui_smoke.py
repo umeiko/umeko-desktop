@@ -1,5 +1,7 @@
 """Exercise the real composer, including a late IME commit and cancellation."""
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 import sys
 import tempfile
@@ -27,6 +29,12 @@ def commit_text(editor, value):
     event = QInputMethodEvent()
     event.setCommitString(value)
     QCoreApplication.sendEvent(editor, event)
+
+
+def refocus(editor):
+    # A synthetic FocusOut alone does not change Qt Quick's active focus.
+    editor.setFocus(False)
+    editor.forceActiveFocus()
 
 
 def exercise_late_echo(window, editor, controller):
@@ -57,7 +65,7 @@ def exercise_late_echo(window, editor, controller):
             if actual != ("A", expected, expected):
                 failures.append((action, delay, actual))
             if action == "new":
-                editor.forceActiveFocus()
+                refocus(editor)
                 commit_text(editor, "你好")
                 if editor.property("text") != "你好" or target.draft != "你好":
                     failures.append(("candidate", delay, target.draft))
@@ -73,7 +81,7 @@ def exercise_late_echo(window, editor, controller):
     controller.newSession()
     QTest.qWait(30)
     assert controller._view is not previous
-    editor.forceActiveFocus()
+    refocus(editor)
     commit_text(editor, "你好")
     assert previous.draft == "A" and editor.property("text") == controller._view.draft == "你好"
 
@@ -122,7 +130,7 @@ def exercise_navigation(editor, controller):
         controller._draft_cache.repository.flush()
         saved = controller._draft_cache.repository.get_draft(source.draft_scope)
         assert source.draft == saved["text"] == "订单对账草稿。", (source.draft, saved)
-        editor.forceActiveFocus()
+        refocus(editor)
         editor.setProperty("text", "B")
         evaluate(editor, "cursorPosition = length")
         QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
@@ -150,7 +158,7 @@ def exercise_navigation(editor, controller):
     assert source.draft == cache.repository.get_draft(source.draft_scope)["text"] == "original"
     assert editor.property("text") == target.draft == "", repr(target.draft)
     assert (cache.repository.get_draft(target.draft_scope) or {}).get("text", "") == ""
-    editor.forceActiveFocus()
+    refocus(editor)
     QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
     commit_text(editor, "你好")
     assert editor.property("text") == target.draft == "你好"
@@ -169,7 +177,7 @@ def exercise_navigation(editor, controller):
     assert not editor.property("inputMethodComposing") and not editor.property("text")
 
     # Losing focus without navigation must not resurrect a raw composition.
-    editor.forceActiveFocus()
+    refocus(editor)
     QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
     QCoreApplication.sendEvent(editor, QFocusEvent(QEvent.FocusOut))
     commit_text(editor, raw)
@@ -201,6 +209,34 @@ def exercise(window, controller):
     QTest.qWait(100)
     editor = window.findChild(QObject, "promptInput")
     assert editor and editor.property("boundScopeKey")
+    for late_preedit in (False, True):
+        editor.forceActiveFocus()
+        editor.setProperty("text", "original")
+        source = controller._view
+        QCoreApplication.sendEvent(editor, QInputMethodEvent("ni'hao", []))
+        controller.newSession()
+        QTest.qWait(680)
+        target = controller._view
+        assert target is not source
+        if late_preedit:
+            QCoreApplication.sendEvent(editor, QInputMethodEvent("ni'hao", []))
+            assert not editor.property("preeditText")
+        commit_text(editor, "你好")
+        cache = controller._draft_cache
+        cache.flush(wait=True)
+        assert source.draft == "original"
+        assert editor.property("text") == target.draft == ""
+        with closing(sqlite3.connect(cache.repository.path)) as db:
+            row = db.execute("SELECT json_extract(payload_json, '$.text') FROM drafts WHERE scope_key=?",
+                             (target.draft_scope.encode(),)).fetchone()
+            assert row is None or row == ("",)
+        QTest.keyClick(window, "b")
+        QCoreApplication.sendEvent(editor, QInputMethodEvent("ni'hao", []))
+        commit_text(editor, "你好")
+        assert editor.property("text") == target.draft == "b你好"
+        controller.newSession()
+        cache.delete_scope(source.draft_scope)
+        cache.delete_scope(target.draft_scope)
     exercise_late_echo(window, editor, controller)
     exercise_navigation(editor, controller)
     editor.forceActiveFocus()

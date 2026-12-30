@@ -82,6 +82,68 @@ class DraftRuntimeControllerTests(unittest.TestCase):
         self.assertEqual(counts.get("archived", 0), 0)
         self.assertEqual(counts["other"], 3)
 
+    def _archive_fixture(self):
+        c = self._workspace()
+        record = c._view
+        record.id = "owner"
+        record.draft_scope = ScopeKey.session(record)
+        c._sessions.append(dict(id=record.id, workspace=self.directory, title="Test", pinned=False, archived=False))
+        item = self._file("中文 测试")
+        side = c.sideChat._state(record)
+        side.items.append({"id": "history", "state": "done", "question": "keep"})
+        c.sideChat.setDraftSnapshot(dict(text="side draft", attachments=[item]))
+        record.draft, record.attachments = "main", [item]
+        c._draft_cache.update(record.draft_scope, text="main", attachments=[item])
+        key = (record.key, "child")
+        c.subagents._drafts[key] = "child"
+        c.subagents._attachments[key] = [item]
+        c._draft_cache.update(c._draft_scope(record, "subagent", "child"), text="child", attachments=[item])
+        c._draft_cache.flush(wait=True)
+        return c, record, side, key
+
+    def test_side_rejected_snapshot_keeps_last_accepted_text(self):
+        c = self._workspace()
+        side = c.sideChat
+        side.setDraft("保留")
+        c._draft_cache.flush(wait=True)
+        with patch.object(c._draft_cache, "update", return_value=0):
+            side.setDraftSnapshot({"text": "新输入", "attachments": [self._file(1)]})
+        self.assertTrue(side.state["loadFailed"])
+        self.assertEqual((side.state["draft"], side.state["attachments"]), ("保留", []))
+        side.open()
+        self.assertFalse(side.state["loadFailed"])
+        self.assertEqual(side.state["draft"], "保留")
+
+    def test_archive_reopen_side(self):
+        c, record, side, key = self._archive_fixture()
+        c.archiveSession(record.id, True)
+        c.archiveSession(record.id, False)
+        c._activate(record)
+        c.sideChat.open()
+        self.assertTrue(c.sideChat.state["open"])
+        reopened = c.sideChat._state(record)
+        self.assertEqual((reopened.draft, reopened.attachments), ("", []))
+        self.assertEqual(reopened.items, [{"id": "history", "state": "done", "question": "keep"}])
+
+    def test_project_archive_clears_all_composers(self):
+        c, record, side, key = self._archive_fixture()
+        project = c._ensure_project(self.directory, reopen=True)
+        c._sessions.append(dict(id="second", workspace=self.directory, title="Test", pinned=False, archived=False))
+        c._draft_cache.update(ScopeKey("side", "second"), text="second")
+        c._draft_cache.flush(wait=True)
+        path = c._draft_cache.repository.path
+        with sqlite3.connect(path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM drafts WHERE payload_json LIKE '%中文 测试%'").fetchone()[0], 3)
+        db.close()
+        c.archiveProject(project["id"], True)
+        self.assertEqual((record.draft, record.attachments, side.draft, side.attachments), ("", [], "", []))
+        self.assertNotIn(key, c.subagents._drafts)
+        self.assertNotIn(key, c.subagents._attachments)
+        c.close()
+        with sqlite3.connect(path) as db:
+            self.assertFalse(db.execute("SELECT * FROM drafts WHERE owner_id IN ('owner','second')").fetchall())
+        db.close()
+
     def _file(self, number):
         path = Path(self.directory) / f"{number}.txt"
         path.write_text("note", encoding="utf8")

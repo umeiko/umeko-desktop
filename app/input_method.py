@@ -86,21 +86,25 @@ class DraftComposition(QObject):
                 self.finish.start(0)
         elif kind == QEvent.FocusOut:
             self._dismiss()
+        elif kind in (QEvent.FocusIn, QEvent.MouseButtonPress) and self.dismissed_binding != self._binding():
+            self._forget()
         elif kind == QEvent.KeyPress:
             if (event.text().isprintable() and event.text()) or event.key() in (
                     Qt.Key_Backspace, Qt.Key_Delete, Qt.Key_Return, Qt.Key_Enter,
                     Qt.Key_Tab, Qt.Key_Escape, Qt.Key_Insert):
                 self._forget()
         elif kind == QEvent.InputMethod:
+            if (self.dismissed_binding is not None and self.dismissed_binding != self._binding()
+                    and (event.preeditString() or event.commitString() or event.replacementLength())):
+                event.accept()
+                return True
             if event.preeditString():
                 self._forget()
                 self.finish.stop()
                 self.outside = self.cancelling = False
             elif event.commitString():
                 echo = (event.commitString() == self.dismissed_preedit
-                        # Only same-binding literal input has a grace period.
-                        # A rebind keeps the guard until fresh input or one echo.
-                        and (self.dismissed_binding != self._binding() or self.dismissed_at.elapsed() < 500)
+                        and self.dismissed_at.elapsed() < 500
                         and not event.replacementLength() and not event.replacementStart())
                 self._forget()
                 if echo:

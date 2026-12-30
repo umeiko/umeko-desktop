@@ -1,5 +1,7 @@
 """Native QML check of the side question pane; requests use the Node bridge test."""
 import json
+import sqlite3
+from contextlib import closing
 import os
 from pathlib import Path
 import sys
@@ -103,8 +105,29 @@ try:
         menu = window.findChild(QObject, "desktopPluginSessionMenu")
         wait(lambda: menu.property("desiredOpen") and not menu.property("animating"), "Widget menu did not open")
         wait(lambda: find("openDesktopPlugin_side-chat", required=False) is not None, "Side chat missing from Widget menu")
-        click("openDesktopPlugin_side-chat")
-        wait(lambda: pane("side"), "Widget did not open the side pane")
+        cache = backend._draft_cache
+        scope = backend._draft_scope(record, "side")
+        assert cache.update(scope, text="保留", immediate=True)
+        cache.repository.flush()
+        cache.repository._drop_draft(scope.encode())
+        with closing(sqlite3.connect(cache.repository.path)) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            click("openDesktopPlugin_side-chat")
+            wait(lambda: pane("side"), "Widget did not open the side pane")
+            assert backend.sideChat.state["loadFailed"]
+            assert find("sidePromptInput").property("readOnly")
+        backend.sideChat.setDraft("blocked")
+        assert not backend.sideChat.state["draft"]
+        backend.sideChat.closeView()
+        backend.sideChat.open()
+        editor = find("sidePromptInput")
+        wait(lambda: editor.property("text") == "保留" and not editor.property("readOnly"), "Side restore failed")
+        editor.setProperty("text", "新输入")
+        cache.flush(wait=True)
+        with closing(sqlite3.connect(cache.repository.path)) as db:
+            row = db.execute("SELECT payload_json FROM drafts WHERE scope_key=?", (scope.encode(),)).fetchone()
+            assert json.loads(row[0])["text"] == "新输入"
+        editor.setProperty("text", "")
         wait(lambda: find("sidePromptInput").hasActiveFocus(), "Side input did not take focus")
         assert find("sidePaneTitle").property("text") == "侧边聊天"
         assert find("sidePaneUsage", required=False) is None

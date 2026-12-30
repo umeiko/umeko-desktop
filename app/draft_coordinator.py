@@ -95,12 +95,12 @@ class DraftCoordinator(QObject):
     def _empty():
         return DraftSnapshot().as_dict()
 
-    def get(self, scope):
+    def get(self, scope, *, for_update=False):
         if not scope or self._closed:
             return {}
         key = self._key(scope)
         if key not in self._memory:
-            value = self.repository.get_draft(scope)
+            value = self.repository.get_draft(scope, for_update=for_update)
             if value == {}:
                 self._unread.add(key)
                 return dict(self._empty(), loadFailed=True)
@@ -130,7 +130,7 @@ class DraftCoordinator(QObject):
         # Only an explicit read may re-enable writes after a failed restore.
         if self._key(scope) in self._unread:
             return 0
-        state = self.get(scope)
+        state = self.get(scope, for_update=True)
         if state.get('loadFailed'):
             return 0
         state.pop('cursor', None)

@@ -35,6 +35,76 @@ class DraftCoordinatorTests(unittest.TestCase):
         self.repository = ChatStateRepository(self.directory)
         self.coordinator = DraftCoordinator(self.repository)
 
+    def test_external_commit_and_locked_index_miss(self):
+        scope = ScopeKey("session", "shared")
+        self.assertFalse(self.repository.has_session(scope.owner))
+        other = ChatStateRepository(self.directory)
+        writer = DraftCoordinator(other)
+        try:
+            self.assertTrue(writer.update(scope, text="另一窗口", immediate=True))
+            other.flush()
+            with closing(sqlite3.connect(other.path)) as db:
+                db.execute("BEGIN EXCLUSIVE")
+                self.assertTrue(self.coordinator.get(scope).get("loadFailed"))
+            self.assertEqual(self.coordinator.update(scope, text="from A"), 0)
+            self.assertEqual(self.coordinator.get(scope)["text"], "另一窗口")
+            self.assertTrue(self.coordinator.update(scope, text="local edit"))
+            sibling = ScopeKey("session", "sibling")
+            self.assertTrue(self.coordinator.update(sibling, text="independent"))
+            self.assertTrue(writer.update(scope, text="newer", immediate=True))
+            other.flush()
+            failures = []
+            self.coordinator.failed.connect(failures.append)
+            self.coordinator.flush(wait=True)
+            QCoreApplication.processEvents()
+            self.assertIn("conflict", failures)
+            with closing(sqlite3.connect(other.path)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM drafts WHERE scope_key=?",
+                                            (sibling.encode(),)).fetchone()[0], 1)
+                row = db.execute("SELECT payload_json FROM drafts WHERE scope_key=?", (scope.encode(),)).fetchone()
+                self.assertEqual(json.loads(row[0])["text"], "newer")
+        finally:
+            writer.close()
+            other.close()
+
+    def test_empty_editor_cannot_replace_external_insert(self):
+        scope = ScopeKey("session", "new")
+        self.assertEqual(self.coordinator.get(scope)["text"], "")
+        other = ChatStateRepository(self.directory)
+        writer = DraftCoordinator(other)
+        try:
+            self.assertTrue(writer.update(scope, text="external", immediate=True))
+        finally:
+            writer.close()
+            other.close()
+        self.assertEqual(self.coordinator.update(scope, text="stale", immediate=True), 0)
+        self.assertEqual(self.coordinator.get(scope)["text"], "external")
+
+    def test_viewports_only_upgrade(self):
+        with closing(sqlite3.connect(self.repository.path)) as db:
+            db.execute("CREATE TABLE viewports(scope_key TEXT PRIMARY KEY, owner_id TEXT, "
+                       "updated_ms INTEGER, payload_json TEXT)")
+            db.execute("PRAGMA user_version=1")
+        self.reopen()
+        scope = ScopeKey("session", "legacy")
+        self.assertFalse(self.coordinator.get(scope).get("loadFailed"))
+        self.assertEqual(self.coordinator.update(scope, text="saved", immediate=True), 1)
+        self.reopen()
+        self.assertEqual(self.coordinator.get(scope)["text"], "saved")
+
+    def test_future_schema_is_read_only(self):
+        with closing(sqlite3.connect(self.repository.path)) as db:
+            db.execute("PRAGMA user_version=2")
+        self.reopen()
+        scope = ScopeKey("session", "future")
+        self.assertTrue(self.coordinator.get(scope).get("loadFailed"))
+        self.assertEqual(self.coordinator.update(scope, text="edit"), 0)
+        self.assertEqual(self.coordinator.update(ScopeKey("side", "future"), text="edit", immediate=True), 0)
+        self.coordinator.close()
+        self.repository.close()
+        self.assertFalse(self.repository.draft_pending)
+        self.assertFalse(self.repository.pending)
+
     def corrupt_row(self, **fields):
         scope = ScopeKey('session', 'example')
         self.coordinator.update(scope, text='initial')
