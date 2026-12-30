@@ -166,6 +166,10 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
               and window.findChild(QObject, 'localCapabilitiesDialog').property('opened'), message='LocalCapabilities did not open')
         dialog = window.findChild(QObject, 'localCapabilitiesDialog')
         overlay = window.contentItem()
+        assert find(overlay, 'localCapabilityPackage_speech-irodori-service') is None
+        assert require(overlay, 'localCapabilityPackage_speech-irodori').isVisible()
+        backend.irodoriTts.configure_dict({'modelDir': work.name})
+        until(lambda: find(overlay, 'localCapabilityPackage_speech-irodori-service') is not None)
         iro_pkg = require(overlay, 'localCapabilityPackage_speech-irodori-service')
         assert iro_pkg.isVisible()
         local = require(overlay, 'localCapabilityPackage_speech-irodori')
@@ -188,6 +192,7 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         assert find(window.contentItem(), 'speechLocalEngine') is None
 
         # External service badge visible in zh
+        assert 'Missing:' in require(window.contentItem(), 'irodoriDiscoverySummary').property('text')
         badge = require(window.contentItem(), 'irodoriExternalBadge')
         assert badge.isVisible()
         assert badge.childItems()[0].property('text') == '外部服务'

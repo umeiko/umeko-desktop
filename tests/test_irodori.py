@@ -176,6 +176,41 @@ class SpeechEngineTests(unittest.TestCase):
         self.manager._record(self.account)['pluginId'] = 'other'
         self.assertFalse(self.call(restart=True)['ok'])
 
+    def test_delayed_catalog_binds_managed_account_and_tracks_root(self):
+        self.manager._record(self.account)['localCapability'] = 'speech-irodori'
+        assets = self.b.localCapabilities
+        for name in ('initial', 'moved'):
+            root = self.manager.root / name
+            rows = []
+            for key, field, filename in (('zh', 'checkpoint', 'model.safetensors'),
+                                         ('codec', 'codec', 'weights.pth'),
+                                         ('tokenizer', 'tokenizer', 'tokenizer.json')):
+                path = root / 'weights' / ('irodori-' + key) / '0.1.0' / 'all' / filename
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b'x')
+                rows.append({'id': 'irodori-' + key, 'state': 'installed', 'paths': {field: str(path)},
+                             'capability': 'speech-irodori', 'kind': 'weights'})
+            assets._apply_catalog({'root': str(root), 'platform': 'windows-x64', 'assets': rows}, str(root))
+            expected = rows[0]['paths']['checkpoint']
+            self.assertEqual(self.call()['result']['settings']['checkpoint'], expected)
+            self.assertEqual(self.b.irodoriTts.state['discovered']['zhRf'], expected)
+            self.assertEqual(assets.paths('irodori-tts-weights')['zhRf'], expected)
+            self.assertFalse(any(row['capability'] == 'speech-irodori-service' for row in assets.displayAssets))
+
+    def test_legacy_scan_only_offers_owned_irodori_downloads(self):
+        from app.legacy_local_assets import scan_generation_assets
+        state = self.manager._state_path(self.account)
+        weight = state / 'models/Irodori-TTS-v5-Small-ZH/model.safetensors'
+        weight.parent.mkdir(parents=True)
+        weight.write_bytes(b'x')
+        snapshot = {'platform': 'windows-x64', 'assets': [{'id': 'irodori-zh', 'state': 'missing'}]}
+        def scan():
+            return scan_generation_assets(self.b.store.directory, self.manager,
+                                          [self.manager._record(self.account)], snapshot)
+        self.assertEqual(scan(), {'irodori-zh': {'archive': str(weight)}})
+        snapshot['assets'][0]['state'] = 'installed'
+        self.assertEqual(scan(), {})
+
     def test_library_tracks_optional_weights_and_preserves_custom_settings(self):
         from app.irodori import bind_library
         from unittest.mock import Mock

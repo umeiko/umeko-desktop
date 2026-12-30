@@ -4,6 +4,7 @@ custom voice storage (.irospk / .wav / voice_caption), and expressive prosody gu
 from __future__ import annotations
 
 from contextlib import suppress
+from functools import cache
 import copy
 import io
 import json
@@ -256,9 +257,12 @@ def _validate_local_path(raw: str, *, expect_file: bool = False, expect_dir: boo
     path = Path(text).expanduser()
     if not path.is_absolute():
         raise ValueError(f'{label}必须为本机绝对路径 / Local absolute path required')
-    if _has_symlink_or_junction_ancestor(path):
+    # Model roots may be redirected. Standalone imports keep strict file validation.
+    if not expect_dir and _has_symlink_or_junction_ancestor(path):
         raise ValueError(f'{label}及其上级目录不能包含符号链接或目录联接 / Symlinks and junctions are not permitted')
     resolved = path.resolve()
+    if str(resolved).startswith(('\\\\', '//')):
+        raise ValueError(f'{label}必须为本机路径 / Local path required')
     if expect_file and not resolved.is_file():
         raise ValueError(f'找不到文件：{resolved}')
     if expect_dir and not resolved.is_dir():
@@ -319,10 +323,12 @@ def is_irodori_url_ready(cfg: dict) -> bool:
     return True
 
 
-def is_irodori_config_ready(cfg: dict) -> bool:
+def is_irodori_config_ready(cfg: dict, discovered=None) -> bool:
     if cfg.get('deployMode') == 'url':
         return is_irodori_url_ready(cfg)
-    return bool(inspect_model_dir(cfg.get('modelDir', ''), cfg.get('binaryPath', '')).get('ready'))
+    if discovered is None:
+        discovered = inspect_model_dir(cfg.get('modelDir', ''), cfg.get('binaryPath', ''))
+    return bool(discovered.get('ready'))
 
 
 def _require_external_url(cfg: dict) -> None:
@@ -382,9 +388,61 @@ def normalize_irodori_config(raw) -> dict:
     return result
 
 
-def inspect_model_dir(model_dir: str = '', binary_path: str = '') -> dict:
-    """Discover local Irodori-TTS binary, checkpoints, codec, tokenizer, and fast/distilled decoders."""
-    found = {
+def _library_roots(profile=None, root=None):
+    from .data_location import resolve_data_location
+    from .local_capabilities import library_root
+    from .platform_support import data_directory
+
+    profile = Path(profile or resolve_data_location().directory)
+    roots = [Path(root) if root else library_root(profile), profile / 'local-capabilities']
+    if not os.environ.get('UMEKO_DATA_DIR'):
+        roots.append(data_directory().parent / 'local-capabilities')
+    return tuple(dict.fromkeys(roots))
+
+
+def inspect_model_dir(model_dir: str = '', binary_path: str = '', *, profile=None, root=None) -> dict:
+    """An explicit directory is exclusive. Otherwise prefer the active library per asset."""
+    warnings = []
+    bases = (model_dir,) if model_dir else _library_roots(profile, root)
+    found = _empty_discovery()
+    for raw in bases:
+        try:
+            base = _validate_local_path(str(raw), expect_dir=True, label='Irodori 模型目录')
+        except (ValueError, OSError, RuntimeError) as exc:
+            if raw == bases[0]:
+                warnings.append(str(exc))
+            continue
+        for key, value in _inspect_base(base, warnings).items():
+            if not found.get(key):
+                found[key] = value
+
+    if binary_path:
+        found['binary'] = ''
+        try:
+            found['binary'] = str(_validate_iro_binary_path(binary_path))
+        except (ValueError, OSError, RuntimeError) as exc:
+            warnings.append(str(exc))
+    elif not found['binary']:
+        for name in IRO_BINARY_NAMES:
+            if on_path := shutil.which(name):
+                try:
+                    found['binary'] = str(_validate_iro_binary_path(on_path))
+                    break
+                except (ValueError, OSError, RuntimeError) as exc:
+                    warnings.append(str(exc))
+
+    missing = [key for key in ('binary', 'codec', 'tokenizer') if not found[key]]
+    if not any(found[key] for key in ('zhMf', 'zhRf', 'jaMf', 'jaRf')):
+        missing.append('model.safetensors')
+    if missing:
+        warnings.append(f"请检查 Irodori 目录 {bases[0]}，缺少 / Missing: {', '.join(missing)}")
+    found['ready'] = not missing
+    found['discoveryWarning'] = '\n'.join(dict.fromkeys(warnings))
+    return found
+
+
+def _empty_discovery():
+    return {
         'binary': '',
         'zhMf': '',
         'zhRf': '',
@@ -397,132 +455,145 @@ def inspect_model_dir(model_dir: str = '', binary_path: str = '') -> dict:
         'zhDict': '',
     }
 
-    def pick_file(base: Path, candidates: tuple[str, ...]) -> str:
+
+def _inspect_base(base, warnings):
+    from .app_about import version_key
+
+    found = _empty_discovery()
+
+    # Resolve the trusted root once. Never follow a redirected child, even
+    # when a link points to a directory whose expected marker is absent.
+    @cache
+    def safe(path):
+        if path == base:
+            return True
+        if not path.is_relative_to(base) or not safe(path.parent):
+            return False
+        try:
+            if _is_link_or_junction(path):
+                warnings.append(f'请移除目录内的链接 / Unsafe link: {path}')
+                return False
+            if not path.resolve(strict=True).is_relative_to(base):
+                warnings.append(f'路径超出模型目录 / Outside model directory: {path}')
+                return False
+            return True
+        except FileNotFoundError:
+            return False
+        except (ValueError, OSError, RuntimeError) as exc:
+            warnings.append(f'{path}: {exc}')
+        return False
+
+    def pick_file(base, candidates):
         for rel in candidates:
-            candidate = base / rel
-            with suppress(ValueError, OSError):
-                if candidate.is_file() and not _has_symlink_or_junction_ancestor(candidate):
-                    return str(candidate.resolve())
+            path = base / rel
+            if safe(path) and path.is_file():
+                return str(path)
         return ''
 
-    def pick_dir_with_any(base: Path, candidates: tuple[str, ...], marker_files: tuple[str, ...]) -> str:
+    def pick_dir(candidates, markers, match=any):
         for rel in candidates:
-            candidate = base / rel
-            with suppress(ValueError, OSError):
-                if candidate.is_dir() and not _has_symlink_or_junction_ancestor(candidate):
-                    if any((candidate / m).is_file() and not _is_link_or_junction(candidate / m) for m in marker_files):
-                        return str(candidate.resolve())
+            directory = base / rel
+            if match(pick_file(directory, (marker,)) for marker in markers):
+                return str(directory)
         return ''
 
-    def pick_dir_with_all(base: Path, candidates: tuple[str, ...], required_files: tuple[str, ...]) -> str:
-        for rel in candidates:
-            candidate = base / rel
-            with suppress(ValueError, OSError):
-                if candidate.is_dir() and not _has_symlink_or_junction_ancestor(candidate):
-                    if all((candidate / m).is_file() and not _is_link_or_junction(candidate / m) for m in required_files):
-                        return str(candidate.resolve())
-        return ''
+    def managed(asset, filename):
+        folder = base / 'weights' / ('irodori-' + asset)
+        if not safe(folder):
+            return ()
+        try:
+            versions = sorted((v for v in folder.iterdir() if version_key(v.name)),
+                              key=lambda v: version_key(v.name), reverse=True)
+        except OSError as exc:
+            warnings.append(f'{folder}: {exc}')
+            return ()
+        return tuple(v / 'all' / filename for v in versions)
 
-    if binary_path:
-        with suppress(ValueError, OSError):
-            bp = _validate_iro_binary_path(binary_path)
-            found['binary'] = str(bp)
+    def clones(*suffixes, filename='model.safetensors'):
+        return tuple(f'{prefix}Irodori-TTS-v5-Small-{suffix}/{filename}'
+                     for suffix in suffixes for prefix in ('', 'models/'))
 
-    base = None
-    if model_dir:
-        with suppress(ValueError, OSError):
-            base = _validate_local_path(model_dir, expect_dir=True, label='Irodori 模型目录')
+    binary = pick_file(base, (prefix + name for prefix in ('', 'bin/', 'target/release/', 'target-cpu/release/')
+                              for name in IRO_BINARY_NAMES))
+    if binary:
+        try:
+            found['binary'] = str(_validate_iro_binary_path(binary))
+        except (ValueError, OSError, RuntimeError) as exc:
+            warnings.append(str(exc))
 
-    if base is not None:
-        if not found['binary']:
-            bin_candidates = tuple(
-                f'{prefix}{name}'
-                for prefix in ('', 'bin/', 'target/release/', 'target-cpu/release/')
-                for name in IRO_BINARY_NAMES
-            )
-            picked_bin = pick_file(base, bin_candidates)
-            if picked_bin:
-                with suppress(ValueError, OSError):
-                    found['binary'] = str(_validate_iro_binary_path(picked_bin))
-
-        found['zhMf'] = pick_file(base, (
-            'Irodori-TTS-v5-Small-ZH-MF/model.safetensors',
-            'models/Irodori-TTS-v5-Small-ZH-MF/model.safetensors',
-            'zh-mf/model.safetensors',
-            'models/zh-mf/model.safetensors',
-            'irodori-v5-zh-mf.safetensors',
-        ))
-        found['zhRf'] = pick_file(base, (
-            'Irodori-TTS-v5-Small-ZH-RF/model.safetensors',
-            'models/Irodori-TTS-v5-Small-ZH-RF/model.safetensors',
-            'zh-rf/model.safetensors',
-            'models/zh-rf/model.safetensors',
-            'irodori-v5-zh-rf.safetensors',
-        ))
-        found['jaMf'] = pick_file(base, (
-            'Irodori-TTS-v5-Small-MF/model.safetensors',
-            'models/Irodori-TTS-v5-Small-MF/model.safetensors',
-            'ja-mf/model.safetensors',
-            'mf/model.safetensors',
-            'models/mf/model.safetensors',
-        ))
-        found['jaRf'] = pick_file(base, (
-            'Irodori-TTS-v5-Small/model.safetensors',
-            'models/Irodori-TTS-v5-Small/model.safetensors',
-            'ja-rf/model.safetensors',
-            'rf/model.safetensors',
-            'models/rf/model.safetensors',
-            'model.safetensors',
-        ))
-        found['codec'] = pick_file(base, (
-            'Semantic-DACVAE-Japanese-32dim/weights.pth',
-            'models/Semantic-DACVAE-Japanese-32dim/weights.pth',
-            'codec/weights.pth',
-            'models/codec/weights.pth',
-            'weights.pth',
-        ))
-        found['tokenizer'] = pick_dir_with_any(base, (
-            'Irodori-TTS-v5-Small-ZH-MF/tokenizer',
-            'models/Irodori-TTS-v5-Small-ZH-MF/tokenizer',
-            'Irodori-TTS-v5-Small/tokenizer',
-            'models/Irodori-TTS-v5-Small/tokenizer',
-            'Irodori-TTS-v5-Small-MF/tokenizer',
-            'models/Irodori-TTS-v5-Small-MF/tokenizer',
-            'tokenizer',
-            'models/tokenizer',
-            '.',
-        ), ('tokenizer.json',))
-        # Fast-Decoder 24k requires exported safetensors + JSON config (not raw weights.pth).
-        found['fastDecoder'] = pick_dir_with_all(base, (
-            'fast-decoder',
-            'models/fast-decoder',
-            'Semantic-DACVAE-Japanese-32dim-Fast-Decoder',
-            'models/Semantic-DACVAE-Japanese-32dim-Fast-Decoder',
-            'fast-decoder-24k',
-            'models/fast-decoder-24k',
-        ), ('fast_decoder.safetensors', 'fast_decoder_config.json'))
-        found['distilledDecoder'] = pick_dir_with_any(base, (
-            'dena-distilled-decoder/w768-48k',
-            'models/dena-distilled-decoder/w768-48k',
-            'w768-48k',
-            'models/w768-48k',
-            'dena-distilled-decoder/w384-48k',
-            'models/dena-distilled-decoder/w384-48k',
-            'w384-48k',
-            'models/w384-48k',
-        ), ('model.safetensors', 'weights.safetensors', 'config.json'))
-        found['zhDict'] = pick_file(base, ('zh_dict.txt', 'models/zh_dict.txt'))
-
-    if not found['binary']:
-        for name in IRO_BINARY_NAMES:
-            on_path = shutil.which(name)
-            if on_path:
-                with suppress(ValueError, OSError):
-                    found['binary'] = str(_validate_iro_binary_path(on_path))
-                    break
-
-    has_any_ckpt = bool(found['zhMf'] or found['zhRf'] or found['jaMf'] or found['jaRf'])
-    found['ready'] = bool(found['binary'] and has_any_ckpt and found['codec'] and found['tokenizer'])
+    found['zhMf'] = pick_file(base, (
+        'Irodori-TTS-v5-Small-ZH-MF/model.safetensors',
+        'models/Irodori-TTS-v5-Small-ZH-MF/model.safetensors',
+        'zh-mf/model.safetensors',
+        'models/zh-mf/model.safetensors',
+        'irodori-v5-zh-mf.safetensors',
+    ))
+    found['zhRf'] = pick_file(base, (
+        *managed('zh', 'model.safetensors'), *clones('ZH'),
+        'Irodori-TTS-v5-Small-ZH-RF/model.safetensors',
+        'models/Irodori-TTS-v5-Small-ZH-RF/model.safetensors',
+        'zh-rf/model.safetensors',
+        'models/zh-rf/model.safetensors',
+        'irodori-v5-zh-rf.safetensors',
+    ))
+    found['jaMf'] = pick_file(base, (
+        *managed('ja', 'model.safetensors'), *clones('JA-MF'),
+        'Irodori-TTS-v5-Small-MF/model.safetensors',
+        'models/Irodori-TTS-v5-Small-MF/model.safetensors',
+        'ja-mf/model.safetensors',
+        'mf/model.safetensors',
+        'models/mf/model.safetensors',
+    ))
+    found['jaRf'] = pick_file(base, (
+        *clones('JA-RF', 'JA'),
+        'Irodori-TTS-v5-Small/model.safetensors',
+        'models/Irodori-TTS-v5-Small/model.safetensors',
+        'ja-rf/model.safetensors',
+        'rf/model.safetensors',
+        'models/rf/model.safetensors',
+        'model.safetensors',
+    ))
+    found['codec'] = pick_file(base, (
+        *managed('codec', 'weights.pth'),
+        'Semantic-DACVAE-Japanese-32dim/weights.pth',
+        'models/Semantic-DACVAE-Japanese-32dim/weights.pth',
+        'codec/weights.pth',
+        'models/codec/weights.pth',
+        'weights.pth',
+    ))
+    found['tokenizer'] = pick_dir((
+        *managed('tokenizer', ''),
+        *clones('ZH', 'ZH-RF', 'JA', 'JA-RF', 'JA-MF', filename='tokenizer'),
+        'Irodori-TTS-v5-Small-ZH-MF/tokenizer',
+        'models/Irodori-TTS-v5-Small-ZH-MF/tokenizer',
+        'Irodori-TTS-v5-Small/tokenizer',
+        'models/Irodori-TTS-v5-Small/tokenizer',
+        'Irodori-TTS-v5-Small-MF/tokenizer',
+        'models/Irodori-TTS-v5-Small-MF/tokenizer',
+        'tokenizer',
+        'models/tokenizer',
+        '.',
+    ), ('tokenizer.json',))
+    # Fast-Decoder 24k requires exported safetensors + JSON config (not raw weights.pth).
+    found['fastDecoder'] = pick_dir((
+        'fast-decoder',
+        'models/fast-decoder',
+        'Semantic-DACVAE-Japanese-32dim-Fast-Decoder',
+        'models/Semantic-DACVAE-Japanese-32dim-Fast-Decoder',
+        'fast-decoder-24k',
+        'models/fast-decoder-24k',
+    ), ('fast_decoder.safetensors', 'fast_decoder_config.json'), match=all)
+    found['distilledDecoder'] = pick_dir((
+        'dena-distilled-decoder/w768-48k',
+        'models/dena-distilled-decoder/w768-48k',
+        'w768-48k',
+        'models/w768-48k',
+        'dena-distilled-decoder/w384-48k',
+        'models/dena-distilled-decoder/w384-48k',
+        'w384-48k',
+        'models/w384-48k',
+    ), ('model.safetensors', 'weights.safetensors', 'config.json'))
+    found['zhDict'] = pick_file(base, ('zh_dict.txt', 'models/zh_dict.txt'))
     return found
 
 
@@ -1430,7 +1501,7 @@ class IrodoriServerManager:
         with self._start_lock:
             if cancelled is not None and cancelled.is_set():
                 raise ConnectionError('Irodori-TTS 启动已取消')
-            discovered = inspect_model_dir(iro_cfg.get('modelDir', ''), iro_cfg.get('binaryPath', ''))
+            discovered = inspect_model_dir(iro_cfg.get('modelDir', ''), iro_cfg.get('binaryPath', ''), profile=self.profile_dir)
             model_id = speech_cfg.get('model') or IRODORI_DEFAULT_MODEL
             language = speech_cfg.get('language') or 'zh'
             steps = speech_cfg.get('steps')
@@ -1674,17 +1745,25 @@ class IrodoriTtsService(QObject):
     def activity(self) -> str:
         return self.server.activity
 
-    def _discovered(self, cfg: dict | None = None) -> dict:
+    def _discovered(self, cfg: dict | None = None, *, root=None) -> dict:
         c = cfg or self._iro_cfg()
-        return inspect_model_dir(c.get('modelDir', ''), c.get('binaryPath', ''))
+        manager = getattr(self.b, 'localCapabilities', None)
+        return inspect_model_dir(c.get('modelDir', ''), c.get('binaryPath', ''),
+                                 profile=self.b.store.directory, root=root or getattr(manager, 'root', None))
 
     def is_ready(self) -> bool:
-        return is_irodori_config_ready(self._iro_cfg())
+        cfg = self._iro_cfg()
+        return is_irodori_url_ready(cfg) if cfg['deployMode'] == 'url' else bool(self._discovered(cfg).get('ready'))
 
-    def snapshot(self) -> dict:
+    def show_external(self) -> bool:
+        cfg = self._iro_cfg()
+        return bool(cfg['serverUrlExplicit'] or cfg['binaryPath'] or cfg['modelDir'] or self._is_selected_provider()
+                    or self.server.running or self.activity)
+
+    def snapshot(self, *, root=None) -> dict:
         cfg = self._iro_cfg()
         speech = self._speech_cfg()
-        discovered = self._discovered(cfg)
+        discovered = self._discovered(cfg, root=root)
         acct = self.account()
         selected = self._is_selected_provider()
         active = self._is_active()
@@ -1701,9 +1780,10 @@ class IrodoriTtsService(QObject):
         eff_fmt = speech['format'] if selected and speech['format'] in IRODORI_FORMATS else cfg.get('format', 'wav')
         eff_speed = speech['speed'] if selected else cfg.get('speed', speech['speed'])
         voices = self._combined_voices(eff_voice)
-        ready = self.is_ready()
+        ready = is_irodori_config_ready(cfg, discovered)
         return {
             'configured': acct is not None,
+            'discoveryWarning': discovered.get('discoveryWarning', ''),
             'active': active and ready,
             'ready': ready,
             'running': self.server.running,
@@ -1936,8 +2016,10 @@ class IrodoriTtsService(QObject):
         acct_id = existing_acct['id'] if existing_acct is not None else IRODORI_PROVIDER_ID
         current_provider_id = old_speech.get('providerId', '')
         was_selected_provider = existing_acct is not None and current_provider_id == acct_id
-        was_ready = is_irodori_config_ready(old_iro)
-        new_ready = is_irodori_config_ready(new_iro)
+        old_discovered = self._discovered(old_iro)
+        was_ready = is_irodori_config_ready(old_iro, old_discovered)
+        new_discovered = self._discovered(new_iro)
+        new_ready = is_irodori_config_ready(new_iro, new_discovered)
         should_activate = activate is True
         if should_activate and not new_ready:
             raise ValueError(IRODORI_NOT_READY)
@@ -1946,7 +2028,6 @@ class IrodoriTtsService(QObject):
         from .generation import generation_config
         old_providers = copy.deepcopy(self.b.store.data['providers'])
         old_gen_cfg = generation_config(self.b.store.data)
-        old_discovered = inspect_model_dir(old_iro.get('modelDir', ''), old_iro.get('binaryPath', ''))
         old_ckpts = _select_checkpoints_for_model(
             old_discovered,
             old_speech.get('model') if was_selected_provider else old_iro.get('model', IRODORI_DEFAULT_MODEL),
@@ -2001,7 +2082,6 @@ class IrodoriTtsService(QObject):
             raise
 
         # Stop managed server if switched to URL mode, launch params/decoder changed, or selected checkpoints changed.
-        new_discovered = inspect_model_dir(new_iro.get('modelDir', ''), new_iro.get('binaryPath', ''))
         new_speech = self._speech_cfg()
         new_ckpts = _select_checkpoints_for_model(
             new_discovered,
@@ -2277,7 +2357,7 @@ class IrodoriTtsService(QObject):
             _require_external_url(iro_cfg)
             url = validate_server_url(iro_cfg['serverUrl'])
             return url, '', frozenset()
-        discovered = inspect_model_dir(iro_cfg.get('modelDir', ''), iro_cfg.get('binaryPath', ''))
+        discovered = inspect_model_dir(iro_cfg.get('modelDir', ''), iro_cfg.get('binaryPath', ''), profile=self.server.profile_dir)
         mf_ckpt, rf_ckpt = _select_checkpoints_for_model(discovered, model_id, language)
         eff_flow = _effective_flow_for_checkpoints(model_id, bool(mf_ckpt), bool(rf_ckpt))
         url = self.server.ensure_started(

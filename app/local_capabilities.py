@@ -392,6 +392,8 @@ class LocalCapabilities(QObject):
 
     @Property('QVariantList', notify=changed)
     def displayAssets(self):
+        iro = getattr(self.b, 'irodoriTts', None)
+        show_external = iro is not None and iro.show_external()
         required = [r for r in self.rows if r['capability'] == 'data-qa']
         supported = len(required) == 2 and all(r['state'] != 'unsupported' for r in required)
         speakers = {
@@ -402,7 +404,9 @@ class LocalCapabilities(QObject):
                  'optional': self._deployment.optional(row),
                  'defaultVoice': row['id'] in (DEFAULT_VOICE, QWEN_DEFAULT_ASSET),
                  'deployed': self._deployment.weight_deployed(row) if row['kind'] == 'weights' else False}
-                for row in self.rows if row['capability'] != 'provider-package' and (supported or row['capability'] != 'data-qa')]
+                for row in self.rows if row['capability'] != 'provider-package'
+                and (show_external or row['capability'] != IRODORI_CAPABILITY)
+                and (supported or row['capability'] != 'data-qa')]
 
     def connect_providers(self, plugins):
         plugins.changed.connect(self.changed)
@@ -444,7 +448,7 @@ class LocalCapabilities(QObject):
             acct = iro.account()
             if acct and acct['id'] == identifier:
                 return iro.activity
-        if self.b.voiceInput.active_provider == identifier:
+        if getattr(getattr(self.b, 'voiceInput', None), 'active_provider', '') == identifier:
             return 'running'
         return self.b.providerPlugins.local_activity(identifier)
 
@@ -592,7 +596,7 @@ class LocalCapabilities(QObject):
             # returns an empty id outside the recording/transcription session.
             if getattr(voice, 'active_provider', '') == account and getattr(voice, 'active', True):
                 return result('voice_input_running', account)
-            state = self.b.providerPlugins.local_activity(account)
+            state = self._activity(account)
             if state == 'managing':
                 return result('provider_managing')
             if state == 'stopping':
@@ -659,11 +663,11 @@ class LocalCapabilities(QObject):
     def tts_directory(self, voice):
         return self._request(self._root, 'tts-view', id=voice)['models']
 
-    def _irodori_runtime_rows(self):
+    def _irodori_runtime_rows(self, root=None):
         iro = getattr(self.b, 'irodoriTts', None)
         if iro is None:
             return {}
-        snap = iro.snapshot()
+        snap = iro.snapshot(root=root) if root else iro.snapshot()
         discovered = snap.get('discovered') or {}
         url_mode = snap.get('deployMode') == 'url'
         engine_ready = snap.get('ready', False) if url_mode else bool(discovered.get('binary'))
@@ -672,7 +676,7 @@ class LocalCapabilities(QObject):
         engine_paths = {'serverUrl': snap['configuredServerUrl']} if url_mode else (
             {'engine': discovered['binary']} if discovered.get('binary') else {})
         weight_paths = {'serverUrl': snap['configuredServerUrl']} if url_mode else {
-            k: v for k, v in discovered.items() if k != 'binary' and isinstance(v, str) and v
+            k: v for k, v in discovered.items() if k not in ('binary', 'discoveryWarning') and isinstance(v, str) and v
         }
         return {
             'irodori-tts-engine': {
@@ -1635,7 +1639,7 @@ class LocalCapabilities(QObject):
             raise ValueError('本地能力目录与请求不匹配 / Asset library root mismatch')
         platform = snapshot['platform']
         rows = {row['id']: row for row in snapshot['assets']}
-        iro_rows = self._irodori_runtime_rows()
+        iro_rows = self._irodori_runtime_rows(selected_root)
         if iro_rows:
             for key, value in iro_rows.items():
                 rows.setdefault(key, value)
@@ -1664,6 +1668,9 @@ class LocalCapabilities(QObject):
             self.downloadsChanged.emit()
         if rows != old:
             self.assetsChanged.emit()
+        if selected_root or rows != old:
+            if iro := getattr(self.b, 'irodoriTts', None):
+                iro.changed.emit()
 
     @staticmethod
     def _completion_error(error):

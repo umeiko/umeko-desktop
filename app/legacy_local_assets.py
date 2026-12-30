@@ -11,6 +11,7 @@ from threading import Lock
 
 from .haidass_assets import assets_directory as asr_assets_directory, installed_directory as asr_imported
 from .local_generation_assets import ASR, IMAGE, IMAGE_ASSET_VERSIONS, TTS
+from .multimodal_settings import IRODORI_TTS
 from .capability_errors import FILE_IN_USE, NativeCapabilityError
 
 TTS_SHARED_FILES = (
@@ -192,6 +193,25 @@ def _sweep_pending(profile):
                 _save_pending(index, remaining)
 
 
+def _irodori(sources, state, rows):
+    # Migration and removal consume their sources. Only offer plugin-owned
+    # raw downloads, never arbitrary paths from a user's irodori.json.
+    for key, relative in (
+        ('irodori-zh', 'Irodori-TTS-v5-Small-ZH/model.safetensors'),
+        ('irodori-ja', 'Irodori-TTS-v5-Small-MF/model.safetensors'),
+        ('irodori-codec', 'Semantic-DACVAE-Japanese-32dim/weights.pth'),
+    ):
+        row = rows.get(key)
+        if not row or row.get('state') in ('installed', 'bundled'):
+            continue
+        for folder in (state, state / 'models'):
+            path = folder / relative
+            if (not any(_redirected(part) for part in (state, folder, path.parent, path))
+                    and _file(path, row.get('downloadBytes') or None)):
+                sources.setdefault(key, {'archive': str(path)})
+                break
+
+
 def scan_generation_assets(profile, plugins, accounts, snapshot):
     """Report paths the installed providers already know how to open."""
     _sweep_pending(profile)
@@ -202,6 +222,10 @@ def scan_generation_assets(profile, plugins, accounts, snapshot):
     image_rows = {row['id']: row for row in snapshot['assets'] if row['id'].startswith('image-q8-')}
     for account in accounts:
         plugin = account.get('pluginId')
+        if plugin == IRODORI_TTS:
+            with suppress(OSError, ValueError, KeyError):
+                _irodori(sources, plugins._state_path(account['id']), {r['id']: r for r in snapshot['assets']})
+            continue
         if plugin not in (ASR, TTS, IMAGE):
             continue
         with suppress(OSError, ValueError, RuntimeError, AttributeError, KeyError, TypeError):

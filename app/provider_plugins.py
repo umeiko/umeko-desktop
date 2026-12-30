@@ -262,6 +262,23 @@ class ProviderPlugins(QObject):
         self._sync_chat_accounts()
         self.changed.connect(self._sync_chat_accounts)
         self.changed.connect(self.packageActivityChanged)
+        if assets is not None and hasattr(assets, 'assetsChanged'):
+            assets.assetsChanged.connect(self._reconcile_irodori)
+
+    def _reconcile_irodori(self):
+        """Phase-two catalog loading may finish after provider initialization."""
+        assets = self._managed_generation.assets
+        if self.closed or not all(assets.paths(key) for key in ('irodori-zh', 'irodori-codec', 'irodori-tokenizer')):
+            return
+        for record in self.c.store.data['providers']:
+            if record.get('pluginId') != IRODORI_TTS or record.get('localCapability') != 'speech-irodori':
+                continue
+            from .irodori import bind_library
+            try:
+                bind_library(self, record['id'], assets)
+            except (OSError, ValueError, RuntimeError, ProviderError) as exc:
+                # A leased account can retry on the next generate call.
+                self.c.toast.emit(self._public_error(record['id'], exc))
 
     def _recover_speech_catalogs(self):
         """Fill catalogs for accounts imported before speechVoices was stored."""

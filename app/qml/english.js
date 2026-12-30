@@ -3856,7 +3856,7 @@ var strings = {
   "推荐本地语音合成：一键下载引擎与中文 / 日文权重，支持参考音色与声音克隆": "Recommended local speech: download the engine and Chinese or Japanese weights with one click. Supports reference voices and voice cloning.",
   "进阶：连接已运行的外部 iro serve 服务，或手工导入本机 iro 可执行文件与模型目录": "Advanced: connect to a running iro serve instance or import an iro executable and model directory.",
   "外部服务需填写正在运行的 iro serve 地址，或手动导入本机 iro 可执行文件与模型目录。一键本地安装请选择 Haidass Irodori-TTS v5。": "Enter the URL of a running iro serve instance or import the iro executable and model directory. For one-click local setup, choose Haidass Irodori-TTS v5.",
-  "外部 Irodori-TTS 服务（自备引擎 / HTTP 地址）": "External Irodori-TTS service (own engine or HTTP URL)",
+  "进阶：自备引擎或 HTTP 服务": "Advanced: use your own engine or HTTP service",
   "外部服务": "External service",
   "Irodori-TTS 外部服务": "Irodori-TTS (External Service)",
   "Haidass Irodori-TTS v5（推荐）": "Haidass Irodori-TTS v5 (Recommended)",

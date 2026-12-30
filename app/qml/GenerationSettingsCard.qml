@@ -335,7 +335,7 @@ SectionCard {
             objectName: root.kind === "speech" ? "toggleExternalIrodoriService" : ""
             visible: root.kind === "speech" && !root.isIrodoriAccount
             quiet: true
-            text: I18n.t("外部 Irodori-TTS 服务（自备引擎 / HTTP 地址）")
+            text: I18n.t("进阶：自备引擎或 HTTP 服务")
             onClicked: root.showExternalIrodori = !root.showExternalIrodori
         }
         Loader {

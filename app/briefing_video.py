@@ -24,7 +24,7 @@ from umeko_provider_sdk import request_scope
 
 from . import briefing_speech as speech
 from .local_provider_deployment import PROVIDERS
-from .multimodal_settings import provider_models, speech_voices
+from .multimodal_settings import is_irodori_provider, provider_models, speech_voices
 from .pi_runtime import node_environment, node_executable
 from .windows_job import assign_subprocess
 
@@ -99,6 +99,10 @@ def narrators(data):
             continue
         if provider.get('api') not in ('plugin', 'speech'):
             continue
+        if is_irodori_provider(provider):
+            from .irodori_tts import is_irodori_config_ready, normalize_irodori_config
+            if not is_irodori_config_ready(normalize_irodori_config(provider.get('irodori'))):
+                continue
         catalog = speech_voices(provider)
         for model in provider_models(provider, 'speech'):
             for row in catalog.get(model, []):

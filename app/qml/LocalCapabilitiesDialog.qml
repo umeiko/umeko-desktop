@@ -175,6 +175,11 @@ PidPopup {
         browser.select("all")
     }
     onPackageIdChanged: {
+        if (packageId === "speech-irodori-service" && manager.rows.length
+                && !packages.some(group => group.id === packageId)) {
+            packageId = "speech-irodori"
+            return
+        }
         // A shortcut opened from settings returns to the matching section.
         if (packageId && !visible) browser.select(browser.sectionFor(packageId).id)
         if (packageId) Qt.callLater(listing.positionViewAtBeginning)

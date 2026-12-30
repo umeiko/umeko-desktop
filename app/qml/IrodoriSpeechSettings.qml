@@ -368,6 +368,7 @@ ColumnLayout {
                     parts.push((root.discovered.fastDecoder ? "✓ " : "○ ") + "Fast-Decoder 24k")
                     parts.push((root.discovered.distilledDecoder ? "✓ " : "○ ") + "Distilled 48k")
                     return I18n.t("本地资产检测：") + parts.join("  ·  ")
+                        + (root.state.discoveryWarning ? "\n" + root.state.discoveryWarning : "")
                 }
             }
         }
