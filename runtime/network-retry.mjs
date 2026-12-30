@@ -81,14 +81,26 @@ export function retryOmissions(branch) {
 }
 
 export const STREAM_DISCONNECT_MARKER = '[Umeko:stream_disconnect]';
+export const QUOTA_MARKER = '[Umeko:model_quota]';
+
+export function displayError(error) {
+  return redactRecoveryText(error.replaceAll(QUOTA_MARKER, '').replaceAll(GATEWAY_TIMEOUT_MARKER, '')
+    .replaceAll(STREAM_DISCONNECT_MARKER, '').trim());
+}
+
+// A disconnected stream may end before the closing quote. Stop at the line boundary.
+const QUOTED_VALUE = /"[^"\r\n]*"?|'[^'\r\n]*'?/;
+const BEARER = new RegExp(String.raw`\bBearer\s+(?:${QUOTED_VALUE.source}|[^\s"',;]+)`, 'gi');
+const SECRET_FLAG = new RegExp(String.raw`--(?:api[_-]?key|token|access[-_]?token|refresh[-_]?token|secret)(?:=|\s+)(?:${QUOTED_VALUE.source}|[^\s"';&]+)`, 'gi');
+const SECRET_FIELD = new RegExp(String.raw`\b(?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret)["']?\s*(?:=|:(?!\s*(?:\d{3}|expired|missing|invalid|required|unauthorized|forbidden)(?:[\s,;:)]|\.(?=\s|$)|$)))\s*(?:${QUOTED_VALUE.source}|[^\s"',;&]+)`, 'gi');
 
 export function redactRecoveryText(text) {
   return text
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s?#@]+@/gi, '$1[redacted]@')
     .replace(/([?&](?:api[_-]?key|key|token|access_token|refresh_token|secret)=)[^&\s"'<>]+/gi, '$1[redacted]')
-    .replace(/\bBearer\s+[^\s"',;]+/gi, '[redacted]')
-    .replace(/--(?:api[_-]?key|token|access[-_]?token|refresh[-_]?token|secret)(?:=|\s+)(?:"[^"]*"|'[^']*'|["']?[^\s"';&]+)/gi, '[redacted]')
-    .replace(/\b(?:api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret)["']?\s*(?:=|:(?!\s*(?:\d{3}|expired|missing|invalid|required|unauthorized|forbidden)(?:[\s,;:)]|\.(?=\s|$)|$)))\s*(?:"[^"]*"|'[^']*'|["']?[^\s"',;&]+)/gi, '[redacted]')
+    .replace(BEARER, '[redacted]')
+    .replace(SECRET_FLAG, '[redacted]')
+    .replace(SECRET_FIELD, '[redacted]')
     .replace(/\bsk-[A-Za-z0-9._-]{8,}/gi, '[redacted]');
 }
 
@@ -184,7 +196,10 @@ export function buildStagedContinuation(branch = []) {
   };
 }
 
-const TERMINAL_RECOVERY_ERROR = /\[Umeko:model_quota\]|umeko_tls_certificate|insufficient_quota|quota exceeded|out of budget|billing|usage limit reached|invalid.?api.?key|unauthorized|authentication|\b(?:400|401|403|404|422|abort(?:ed|error)?|cancel(?:led|ed|error)?)\b|invalid.?request|invalid.?token|auth.?error|permission.?denied|forbidden|umeko_request_failed|额度不足|余额不足|ERR_TLS_CERT_|UMEKO_CA_|CERTIFICATE_VERIFY_FAILED|SELF_SIGNED_CERT|CERT_UNTRUSTED/i;
+const TERMINAL_RECOVERY_ERROR = /\[Umeko:model_quota\]|umeko_tls_certificate|insufficient_quota|quota exceeded|out of budget|billing|usage limit reached|invalid.?api.?key|unauthorized|authentication|\b(?:abort(?:ed|error)?|cancel(?:led|ed|error)?)\b|invalid.?request|invalid.?token|auth.?error|permission.?denied|forbidden|umeko_request_failed|额度不足|余额不足|ERR_TLS_CERT_|UMEKO_CA_|CERTIFICATE_VERIFY_FAILED|SELF_SIGNED_CERT|CERT_UNTRUSTED/i;
+// Some providers prepend only the status to a transport marker.
+const HTTP_ERROR_STATUS = /(?:\b(?:HTTP(?:\/\d+(?:\.\d+)?)?|status(?:[ _]code)?|code|error)\b\s*[:=]?\s*|^\s*(?=\d{3}(?:$|:|\s+(?:ECONNRESET\b|\[Umeko:))))(?:400|401|403|404|422)\b(?!\s*(?:bytes?|more|ms|chars?)\b)/i;
+const HTTP_ERROR_REASON = /\b(?:400\s+Bad Request|401\s+Unauthorized|403\s+Forbidden|404\s+Not Found|422\s+Unprocessable Entity)\b/i;
 const PAYLOAD_SIZE_WRITE_ERROR = /\b413\b|payload.?too.?large|entity.?too.?large|request.?too.?large|content.?too.?large|body.?too.?large|too.?large|too.?long|max_tokens|output.?token.?limit|length.?limit|truncat|内容过长|请求体过大|超出.*(?:长度|大小|限制)|单次.*(?:过长|过大)/i;
 
 export function isWriteToolCall(name, args = null, rawPrefix = '') {
@@ -232,7 +247,8 @@ export function extractWritePath(name, args = null, rawPrefix = '') {
 }
 
 export function isTerminalRecoveryError(errorMessage = '') {
-  return TERMINAL_RECOVERY_ERROR.test(String(errorMessage || ''));
+  const text = String(errorMessage || '');
+  return TERMINAL_RECOVERY_ERROR.test(text) || HTTP_ERROR_STATUS.test(text) || HTTP_ERROR_REASON.test(text);
 }
 
 export function isPayloadSizeWriteError(errorMessage = '') {

@@ -15,8 +15,8 @@ import {
   NETWORK_RETRY,
   buildLargeWriteRecoveryMessage,
   buildStagedContinuation,
-  STREAM_DISCONNECT_MARKER,
-  redactRecoveryText,
+  QUOTA_MARKER,
+  displayError,
   extractWritePath,
   isWriteToolCall,
   normalizeStreamMaxRetries,
@@ -602,11 +602,6 @@ const promptControllers = new WeakMap();
 const coordinatorResources = new WeakMap();
 const loopReview=createLoopReview({emit});
 const widgetMessages=createWidgetMessages({getSession:()=>runtime?.session,emit,prepareGroupChat: enableGroupChatTool});
-const QUOTA_MARKER = "[Umeko:model_quota]";
-function displayError(error) {
-  return redactRecoveryText(error.replaceAll(QUOTA_MARKER, "").replaceAll(GATEWAY_TIMEOUT_MARKER, "")
-    .replaceAll(STREAM_DISCONNECT_MARKER, "").trim());
-}
 let checkpointLocked = false;
 const backgroundResultType = "umeko-background-job-result";
 const activeBackgroundJobs = new Map();

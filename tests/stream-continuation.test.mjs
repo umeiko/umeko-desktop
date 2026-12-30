@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { canContinueStream, createGatewayRecovery } from "../runtime/http-retry-boundary.mjs";
-import { buildStagedContinuation, redactRecoveryText } from "../runtime/network-retry.mjs";
+import { buildStagedContinuation, displayError, redactRecoveryText } from "../runtime/network-retry.mjs";
 
 test("recognize transport failures without promoting generic HTTP retry messages", () => {
   for (const text of ["IncompleteRead", "RemoteDisconnected", "ConnectionResetError", "ECONNRESET",
@@ -36,6 +36,8 @@ test("staged context preserves progress without copying credentials", () => {
 
 test("all recovery surfaces redact credentials before clipping", () => {
   for (const secret of [
+    '--token "first second', 'api_key="first second', "access_token='part1 part2",
+    'Bearer "first second', "Bearer 'part1 part2", "--token 'part1 part2",
     "Authorization: Bearer private.value", "sk-private.value.more", "https://user:private@host/",
     ...["api_key", "api-key", "apikey", "key", "token", "access_token", "refresh_token", "secret"]
       .flatMap(key => ["?" + key + "=private", "?v=2&" + key + "=private"]),
@@ -56,10 +58,20 @@ test("all recovery surfaces redact credentials before clipping", () => {
       entry({role: "toolResult", toolCallId: "failed", isError: true}),
     ]);
     assert.doesNotMatch(JSON.stringify(staged), /private|\.more|user:/, secret);
+    assert.doesNotMatch(JSON.stringify(staged), /second|part1|part2/, secret);
     assert.match(staged.details.confirmedTools[0], /\[redacted\]/);
     assert.match(staged.details.unconfirmedTools[0], /\[redacted\]/);
     assert.match(staged.content, /partial .*\[redacted\]/);
   }
+});
+
+test("display errors scrub truncated values through the line ending only", () => {
+  for (const secret of ['--token "first second', 'api_key="first second', "access_token='part1 part2",
+    'Bearer "first second', "Bearer 'part1 part2"]) {
+    assert.equal(displayError("[Umeko:stream_disconnect] " + secret), "[redacted]");
+    assert.equal(displayError(secret + "\r\nHTTP 401"), "[redacted]\r\nHTTP 401");
+  }
+  assert.equal(displayError('Bearer "first second" HTTP 401'), "[redacted] HTTP 401");
 });
 
 test("retain diagnostic values and HTTP codes only in diagnostic context", () => {
@@ -94,9 +106,21 @@ function recoveryTurn() {
   }};
 }
 
+test("byte counts allow interrupted writes and stream continuation", async () => {
+  for (const reason of ["IncompleteRead(400 bytes read, 12 more expected)",
+    "IncompleteRead(401 bytes read, 8 more expected)", "IncompleteRead(404 bytes read, 1 more expected)"]) {
+    assert.equal(canContinueStream(reason), true, reason);
+    const result = await recoveryTurn().fail(reason, true);
+    assert.equal(result.entries.at(-1).customType, "umeko-write-too-large-recovery");
+  }
+});
+
 test("terminal errors block large writes even with a disconnect marker", async () => {
   for (const reason of ["HTTP 400", "HTTP 401", "403", "HTTP 404", "invalid request", "AbortError",
+    "400 Bad Request", "status 400", "status_code=401", "Error 403 Forbidden", "404 Not Found",
+    "422 Unprocessable Entity", "invalid_request_error", "authentication_error",
     "aborted", "cancelled", "unauthorized", "authentication failed"]) {
+    assert.equal(canContinueStream(reason + " [Umeko:stream_disconnect]"), false, reason);
     const turn = recoveryTurn();
     assert.equal(await turn.fail(reason + " [Umeko:stream_disconnect]", true), undefined, reason);
     assert.deepEqual(turn.events, []);
