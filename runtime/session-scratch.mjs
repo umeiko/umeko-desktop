@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
@@ -35,10 +36,18 @@ function safeRoot(base, workspace) {
   if (canonical(root) === root && !stat.isSymbolicLink() && !existsSync(join(root, ".git"))) return root;
 }
 
+const ownerFile = ".umeko-scratch-owner.json";
+const marker = "umeko-session-scratch";
+const instanceId = randomUUID();
+
+function contained(root, path) {
+  return dirname(path) === root && canonical(root) === root && canonical(path) === path &&
+    lstatSync(path).isDirectory();
+}
+
 function remove(root, path) {
   try {
-    if (dirname(path) === root && canonical(root) === root && canonical(path) === path &&
-        !lstatSync(path).isSymbolicLink()) rmSync(path, { recursive: true });
+    if (contained(root, path)) rmSync(path, { recursive: true });
   } catch { /* Busy files can be reclaimed on a later startup. */ }
 }
 
@@ -46,10 +55,21 @@ function sweep(root) {
   for (const name of readdirSync(root)) {
     const match = /^pi-([1-9]\d{0,9})-[a-zA-Z0-9_-]{1,32}-[a-zA-Z0-9]{6}$/.exec(name);
     if (!match) continue;
-    try { process.kill(Number(match[1]), 0); }
-    catch (error) {
-      if (error.code === "ESRCH") remove(root, join(root, name));
-    }
+    const path = join(root, name);
+    try {
+      if (!contained(root, path)) continue;
+      const file = join(path, ownerFile);
+      const stat = lstatSync(file);
+      if (!stat.isFile() || stat.size > 1024) continue;
+      const owner = JSON.parse(readFileSync(file, "utf8"));
+      if (owner.marker !== marker || owner.pid !== Number(match[1]) || owner.pid > 0x7fffffff ||
+          !Number.isSafeInteger(owner.createdAt) || owner.createdAt <= 0 ||
+          typeof owner.instanceId !== "string" || !owner.instanceId.trim()) continue;
+      try { process.kill(owner.pid, 0); }
+      catch (error) {
+        if (error.code === "ESRCH") remove(root, path);
+      }
+    } catch { /* Unmarked, incomplete or inaccessible directories are not ours to sweep. */ }
   }
 }
 
@@ -67,6 +87,14 @@ export function createScratch(input, cwd, id, sandbox) {
       sweep(root);
       const label = String(id).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "session";
       const path = mkdtempSync(join(root, `pi-${process.pid}-${label}-`));
+      try {
+        writeFileSync(join(path, ownerFile), JSON.stringify({
+          marker, pid: process.pid, createdAt: Date.now(), instanceId,
+        }), { flag: "wx", mode: 0o600 });
+      } catch {
+        remove(root, path);
+        continue;
+      }
       const writable = () => {
         try {
           accessSync(path, constants.W_OK);
@@ -79,11 +107,67 @@ export function createScratch(input, cwd, id, sandbox) {
   }
 }
 
+export function createScratchManager() {
+  let main, mainId, controller;
+  const children = new Map();
+
+  function releaseMainScratch() {
+    main?.dispose();
+    main = undefined;
+    delete process.env.UMEKO_SCRATCH_DIR;
+  }
+
+  function releaseAllScratch() {
+    releaseMainScratch();
+    for (const child of children.values()) child.dispose();
+    children.clear();
+    controller = undefined;
+  }
+
+  function selectScratch(input, cwd, id, sandbox, force = false) {
+    if (!force && mainId === id && main?.writable()) return;
+    const available = Boolean(main);
+    if (mainId !== id) controller = undefined;
+    releaseMainScratch();
+    mainId = id;
+    main = createScratch(input, cwd, id, sandbox);
+    if (main) process.env.UMEKO_SCRATCH_DIR = main.path;
+    if (available !== Boolean(main)) controller?.setScratchGuide(scratchPrompt(main?.path));
+  }
+
+  function bindPrompt(target, allowShell) {
+    controller = allowShell ? target : undefined;
+    controller?.setScratchGuide(scratchPrompt(main?.path));
+  }
+
+  function commandScratch(input, cwd, id, sandbox) {
+    if (!id || id === mainId) {
+      if (main && !main.writable()) selectScratch(input, cwd, mainId, sandbox);
+      return main?.path;
+    }
+    const child = children.get(id);
+    if (child?.writable()) return child.path;
+    childSessionFinished(id);
+    if (!main) return;
+    const lease = createScratch(input, cwd, id, sandbox);
+    if (lease) children.set(id, lease);
+    return lease?.path;
+  }
+
+  function childSessionFinished(id) {
+    children.get(id)?.dispose();
+    children.delete(id);
+  }
+
+  return { selectScratch, bindPrompt, commandScratch, childSessionFinished, releaseAllScratch };
+}
+
 export function scratchPrompt(path) {
   return path ? "Keep temporary repro scripts, test shims and intermediate logs in $UMEKO_SCRATCH_DIR instead of the project root." : "";
 }
 
-const temporary = /(?:^|\/)(?:\.umeko|[^/]*_repro[^/]*|repro_[^/]*|_tmp[^/]*|tmp_[^/]*|[^/]*\.(?:tmp|bak))(?:\/|$)/i;
+const temporary = /^(?:_?repro(?:[._-].*)?|_tmp(?:[._-].*)?|.*_repro(?:\.[^.]+)?|.*\.(?:tmp|bak|orig))$/i;
+const scratchSubdir = /(?:^|\/)\.umeko\/(?:shims|stubs|tracetest|tmp|scratch)\//i;
 
 async function snapshot(cwd, policy) {
   try {
@@ -95,7 +179,7 @@ async function snapshot(cwd, policy) {
     const { stdout } = await run(command.file, command.args, {
       cwd, windowsHide: true, timeout: 1500, maxBuffer: 1024 * 1024,
     });
-    return new Set(stdout.split("\0").filter(path => path && temporary.test(path)));
+    return new Set(stdout.split("\0").filter(path => scratchSubdir.test(path) || temporary.test(path.slice(path.lastIndexOf("/") + 1))));
   } catch { return undefined; }
 }
 

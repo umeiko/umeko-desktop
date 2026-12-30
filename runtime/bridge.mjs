@@ -40,7 +40,7 @@ import { DATABASE_SERVER_NAME, LazyDatabaseMcpTransport } from "./database-mcp.m
 import { clipText, toolPreview } from "./tool-spill.mjs";
 import { databaseTraceResult, desktopMcp, isMcpTool, loadMcpForContext, mcpEntriesForTools, restoredMcpToolsKey, withMcpToolAllowlist } from "./mcp-connection-pool.mjs";
 import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
-import { beginHygiene, createScratch, scratchPrompt } from "./session-scratch.mjs";
+import { beginHygiene, createScratchManager } from "./session-scratch.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
 import { createEditToolDefinition, editToolExtension } from "./edit-tool.mjs";
@@ -210,38 +210,14 @@ function shellSnapshotExtension(getShellPath) {
     pi.on("session_shutdown", (_event, ctx) => shellSnapshots.forget(ctx.sessionManager.getSessionId()));
   };
 }
-let scratch, scratchId;
-const childScratch = new Map();
-function releaseScratch() {
-  scratch?.dispose();
-  scratch = undefined;
-  for (const child of childScratch.values()) child.dispose();
-  childScratch.clear();
-  delete process.env.UMEKO_SCRATCH_DIR;
-}
-function selectScratch(input, cwd, id) {
-  if (scratchId === id && scratch?.writable()) return;
-  releaseScratch();
-  scratchId = id;
-  scratch = createScratch(input, cwd, id, windowsSandbox);
-  if (scratch) process.env.UMEKO_SCRATCH_DIR = scratch.path;
-}
-process.once("exit", releaseScratch);
+const scratch = createScratchManager();
+process.once("exit", scratch.releaseAllScratch);
 
 async function commandShellEnvironment(name, id, env, shellPath) {
   const snapshot = await shellSnapshots.environment(name, id, env, shellPath);
   // Login profiles and cached registry environments cannot override this lease.
-  if (scratch && !scratch.writable()) selectScratch(config, runtime.session.sessionManager.getCwd(), scratchId);
-  let lease = scratch;
-  if (scratch && id && id !== scratchId) {
-    lease = childScratch.get(id);
-    if (!lease?.writable()) {
-      lease?.dispose();
-      lease = createScratch(config, runtime.session.sessionManager.getCwd(), id, windowsSandbox);
-      if (lease) childScratch.set(id, lease);
-    }
-  }
-  if (lease) snapshot.UMEKO_SCRATCH_DIR = lease.path;
+  const path = scratch.commandScratch(config, runtime?.session.sessionManager.getCwd(), id, windowsSandbox);
+  if (path) snapshot.UMEKO_SCRATCH_DIR = path;
   return config?.cowork?.briefing
     ? briefingEnvironment(config, snapshot, id === runtime?.session.sessionManager.getSessionId()) : snapshot;
 }
@@ -593,8 +569,7 @@ const subagentOptions = { emit, restoreSession: restoreSubagentSession,
   resolveModel: alias => modelRuntime?.getModel("umeko", alias), streamMaxRetries: streamMaxRetriesFor,
   gatewayRecovery,
   childSessionFinished(id) {
-    childScratch.get(id)?.dispose();
-    childScratch.delete(id);
+    scratch.childSessionFinished(id);
     backgroundJobs.dispose(id, { removeDirectory: true })?.catch(error =>
       emit({ type: "notice", message: String(error) }));
   },
@@ -1976,7 +1951,7 @@ async function init(input, testExtensions = []) {
   let browserUseSession = input.browserUseSession;
   let importSource;
   const factory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
-    selectScratch(input, cwd, sessionManager.getSessionId());
+    scratch.selectScratch(input, cwd, sessionManager.getSessionId(), windowsSandbox);
     let boundSession;
     const archive = !sideWorker && isArchiveEnabled({config: input, session: {sessionManager}})
       ? createSessionArchive({
@@ -2038,7 +2013,6 @@ async function init(input, testExtensions = []) {
     ].join(" ") : "";
     const sidePrompt = sideWorker ? SIDE_IDENTITY : "";
     const allowShellPrompt = !input.pluginSessionPolicy || input.pluginSessionPolicy.allowedTools.some(name => ["bash", "powershell"].includes(name));
-    const scratchGuide = scratchPrompt(allowShellPrompt && scratch?.path);
     const shellPrompt = allowShellPrompt && !isRemoteWorkspace && process.platform === "win32" ? [
       "The local operating system is Windows.",
       settings.getShellPath() ? "The bash tool uses the shell selected in settings." : "The bash tool needs Git Bash or a compatible bash.exe.",
@@ -2054,10 +2028,10 @@ async function init(input, testExtensions = []) {
         ...(groupPrompt && !sideWorker ? [{ id: "session-group", name: "群聊进度汇报", text: groupPrompt }] : []),
         ...(sidePrompt ? [{id: "side-chat", name: "侧边聊天", text: sidePrompt}] : []),
         ...(shellPrompt ? [{ id: "windows-shell", name: "Windows shell", text: shellPrompt }] : []),
-        ...(scratchGuide ? [{ id: "session-scratch", name: "Temporary files", text: scratchGuide }] : []),
         { id: "language", name: "回复语言", text: "Reply in the user's language." },
         { id: "instructions", name: "自定义指令", text: input.agent?.instructions || "" },
       ] });
+    scratch.bindPrompt(promptController, allowShellPrompt);
     // Data Analysis uses ordinary session resources (including the live Database
     // switch) and adds the role's selected Skills, e.g. Office.
     const dataAnalysis = input.cowork?.dataAnalysis && input.cowork.fullTools && !input.globalCoordinator;
@@ -2082,7 +2056,7 @@ async function init(input, testExtensions = []) {
         ...(selectedExtensions ? {noExtensions:true,additionalExtensionPaths:selectedExtensions.filter(availablePath)} : {}),
         ...(isolatedPlugin ? isolatedLoaderOptions : {}),
         appendSystemPrompt: [piPrompt + controlPrompt + "Reply in the user's language.", ...(visionPrompt ? [visionPrompt] : []), shellPrompt, sideWorker ? sidePrompt : groupPrompt,
-          scratchGuide, hasRemoteWorkspace(input.remoteWorkspace) ? APPLY_PATCH_REMOTE_DISABLED : "", input.agent?.instructions || ""],
+          hasRemoteWorkspace(input.remoteWorkspace) ? APPLY_PATCH_REMOTE_DISABLED : "", input.agent?.instructions || ""],
         extensionFactories: [
           compactionExtension,
           desktopPromptExtension(process.platform === "win32" && !isRemoteWorkspace ? getPowerShellConfig : undefined),
@@ -3268,8 +3242,8 @@ async function executeInContext(input, replay) {
     const previous = windowsSandbox;
     windowsSandbox = input.policy;
     if (runtime && (previous?.enabled !== windowsSandbox?.enabled || previous?.temp !== windowsSandbox?.temp)) {
-      scratchId = undefined;
-      selectScratch(config, runtime.session.sessionManager.getCwd(), runtime.session.sessionManager.getSessionId());
+      const manager = runtime.session.sessionManager;
+      scratch.selectScratch(config, manager.getCwd(), manager.getSessionId(), windowsSandbox, true);
     }
     if (windowsSandbox?.enabled) userHooks.cancel();
     sandboxPreparation.changed();
@@ -3637,7 +3611,7 @@ async function shutdown() {
   await closePiWebNetwork?.();
   await closeCommandHost();
   await runtime?.dispose();
-  releaseScratch();
+  scratch.releaseAllScratch();
   await gatewayDispatcher?.close?.();
   writeEvent.flush?.();
   unsubscribe?.();

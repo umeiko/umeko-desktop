@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
-import { beginHygiene, createScratch, scratchPrompt } from "../runtime/session-scratch.mjs";
+import { beginHygiene, createScratch, createScratchManager, scratchPrompt } from "../runtime/session-scratch.mjs";
 
 function setup(t) {
   const root = mkdtempSync(join(realpathSync.native(tmpdir()), "Pi 中文 "));
@@ -48,6 +49,9 @@ test("cleanup skips links to the workspace and sweeps only exited owners", t => 
   const pid = execFileSync(process.execPath, ["-p", "process.pid"], { windowsHide: true, encoding: "utf8" }).trim();
   const stale = join(root, "pi-" + pid + "-old-abc123");
   mkdirSync(stale);
+  writeFileSync(join(stale, ".umeko-scratch-owner.json"), JSON.stringify({
+    marker: "umeko-session-scratch", pid: Number(pid), createdAt: Date.now(), instanceId: "old",
+  }));
   const active = createScratch(input, input.cwd, "active");
   assert.ok(!existsSync(stale));
   assert.ok(existsSync(first.path));
@@ -82,4 +86,78 @@ test("only new temporary paths in a modified Git submission generate a notice", 
   writeFileSync(join(cwd, "src/_repro.py"), "");
   assert.equal(await read.finish(), undefined);
   assert.equal(await write.finish(), 'Review new untracked temporary files: "src/_repro.py"');
+});
+
+test("sweep preserves a live sibling's files and unmarked directories while reclaiming dead leases",
+  { timeout: 15000 }, async t => {
+    const input = setup(t);
+    const script = 'import {createScratch} from "./runtime/session-scratch.mjs";' +
+      'const input = JSON.parse(process.argv[1]);' +
+      'const lease = createScratch(input, input.cwd, "worker");' +
+      'console.log(lease.path); if (process.argv[2]) process.stdin.resume();';
+    const args = ["--input-type=module", "-e", script, JSON.stringify(input)];
+    const options = { windowsHide: true, cwd: new URL("../", import.meta.url) };
+    const worker = spawn(process.execPath, [...args, "hold"], options);
+    const exited = once(worker, "exit");
+    try {
+      const [line] = await once(worker.stdout, "data");
+      const live = line.toString().trim();
+      const ownerFile = join(live, ".umeko-scratch-owner.json");
+      const owner = readFileSync(ownerFile, "utf8");
+      assert.equal(JSON.parse(owner).pid, worker.pid);
+      writeFileSync(join(live, "work"), "busy");
+      const dead = execFileSync(process.execPath, args, options).toString().trim();
+      const unmarked = dead.replace("-worker-", "-unknown-");
+      mkdirSync(unmarked);
+      writeFileSync(join(unmarked, "keep"), "keep");
+      const sweep = createScratch(input, input.cwd, "second");
+      assert.equal(worker.exitCode, null);
+      assert.equal(readFileSync(ownerFile, "utf8"), owner);
+      assert.equal(readFileSync(join(live, "work"), "utf8"), "busy");
+      assert.equal(readFileSync(join(unmarked, "keep"), "utf8"), "keep");
+      assert.ok(!existsSync(dead));
+      sweep.dispose();
+    } finally {
+      worker.stdin.end();
+      await exited;
+    }
+  });
+
+test("main reallocation preserves child scratch until childSessionFinished", t => {
+  const input = setup(t);
+  const manager = createScratchManager();
+  t.after(manager.releaseAllScratch);
+  manager.selectScratch(input, input.cwd, "main");
+  const old = process.env.UMEKO_SCRATCH_DIR;
+  const child = manager.commandScratch(input, input.cwd, "child");
+  writeFileSync(join(child, "work"), "busy");
+  const sandbox = { enabled: true, temp: join(input.dataDir, "sandbox") };
+  manager.selectScratch(input, input.cwd, "main", sandbox, true);
+  assert.ok(!existsSync(old));
+  assert.equal(manager.commandScratch(input, input.cwd, "child", sandbox), child);
+  assert.equal(readFileSync(join(child, "work"), "utf8"), "busy");
+  manager.childSessionFinished("child");
+  assert.ok(!existsSync(child));
+  assert.ok(existsSync(process.env.UMEKO_SCRATCH_DIR));
+});
+
+test("hygiene distinguishes temporary basenames and known scratch subdirectories from source files", async t => {
+  const { cwd } = setup(t);
+  execFileSync("git", ["init", "-q"], { cwd, windowsHide: true });
+  const add = path => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), "");
+  };
+  const normal = await beginHygiene(cwd);
+  normal.tool("write");
+  for (const path of ["src/data_reproduction.py", "src/tmp_manager.py", "tests/test_reproduction.py",
+    ".umeko/settings.json", "repro_dir/feature.py"]) add(path);
+  assert.equal(await normal.finish(), undefined);
+  for (const path of ["_repro.py", "bug_repro.py", "_tmp_log.txt", ".umeko/shims/asyncore.py",
+    "repro.js", "repro_bug.py", "_tmp.txt", "foo.tmp", "bar.bak", "src/file.orig"]) {
+    const change = await beginHygiene(cwd);
+    change.tool("write");
+    add(path);
+    assert.equal(await change.finish(), "Review new untracked temporary files: " + JSON.stringify(path));
+  }
 });
