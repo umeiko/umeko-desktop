@@ -179,12 +179,19 @@ PidPopup {
         if (!hasIrodoriService && packageId === "speech-irodori-service")
             packageId = ""
     }
+    function resolveIrodoriShortcut() {
+        if (packageId !== "speech-irodori-service" || !manager.rows.length || hasIrodoriService)
+            return false
+        packageId = packages.some(group => group.id === "speech-irodori") ? "speech-irodori" : ""
+        return true
+    }
+    onPackagesChanged: {
+        // Let service removal clear the selection before resolving a pending shortcut.
+        if (packageId === "speech-irodori-service")
+            Qt.callLater(resolveIrodoriShortcut)
+    }
     onPackageIdChanged: {
-        if (packageId === "speech-irodori-service" && manager.rows.length
-                && !hasIrodoriService) {
-            packageId = "speech-irodori"
-            return
-        }
+        if (resolveIrodoriShortcut()) return
         // A shortcut opened from settings returns to the matching section.
         if (packageId && !visible) browser.select(browser.sectionFor(packageId).id)
         if (packageId) Qt.callLater(listing.positionViewAtBeginning)

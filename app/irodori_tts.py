@@ -405,10 +405,10 @@ def inspect_model_dir(model_dir: str = '', binary_path: str = '', *, profile=Non
     warnings = []
     diagnostics = []
 
-    def warn(message, template, *args):
+    def warn(message, template, *args, **metadata):
         if message not in warnings:
             warnings.append(message)
-            diagnostics.append({'template': template, 'args': [str(arg) for arg in args]})
+            diagnostics.append({'template': template, 'args': [str(arg) for arg in args], **metadata})
 
     bases = (model_dir,) if model_dir else _library_roots(profile, root)
     found = _empty_discovery()
@@ -444,7 +444,7 @@ def inspect_model_dir(model_dir: str = '', binary_path: str = '', *, profile=Non
     if missing:
         detail = ', '.join(missing)
         warn(f"Missing or invalid files in {bases[0]}: {detail}",
-             '请检查 Irodori 目录 %1，以下文件缺失、为空或不可用：%2', bases[0], detail)
+             '请检查 Irodori 目录 %1，以下文件缺失、为空或不可用：%2', bases[0], detail, missingItems=missing)
     found['diagnostics'] = diagnostics
     found['ready'] = not missing
     found['discoveryWarning'] = '\n'.join(warnings)
