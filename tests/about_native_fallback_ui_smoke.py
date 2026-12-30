@@ -39,6 +39,9 @@ def find(name):
 
 def click(name):
     QTest.qWait(60)
+    if name == 'settingsTab_6':
+        nav = find('settingsNavScroll')
+        nav.setProperty('contentY', max(0, nav.property('contentHeight') - nav.height()))
     item = find(name)
     assert item.isVisible() and item.isEnabled(), name
     flick = find('settingsScroll').property('contentItem')

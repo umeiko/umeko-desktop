@@ -7,6 +7,86 @@ from pathlib import Path
 
 _PROCESS_START = time.monotonic()
 
+
+def initialize_app_style(app):
+    from PySide6.QtGui import QFont, QFontDatabase
+    from app.project_info import VERSION
+
+    if not QFontDatabase.families() and os.name == "nt":
+        # The Windows offscreen test platform does not discover system fonts.
+        for font in ("msyh.ttc", "segoeui.ttf", "consola.ttf"):
+            QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / font))
+    app.setApplicationName("Umeko")
+    app.setApplicationVersion(VERSION)
+    app.setOrganizationName("Umeko")
+    app.setFont(QFont("Microsoft YaHei UI", 10) if os.name == "nt" else QFontDatabase.systemFont(QFontDatabase.GeneralFont))
+
+
+def run_installer(job_file, *, preflight=False):
+    os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+    from PySide6.QtCore import Qt, QTimer, QUrl
+    from PySide6.QtGui import QGuiApplication, QIcon
+    from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
+    from app.update import UpdateInstaller
+
+    root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    app = QGuiApplication(sys.argv)
+    initialize_app_style(app)
+    app.setWindowIcon(QIcon(str(root / "app/icons/app.ico")))
+    installer = UpdateInstaller(root, job_file)
+    if not preflight and not installer.migration:
+        installer.begin()
+        if installer.closing:
+            return 1
+    engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty("installer", installer)
+    url = QUrl.fromLocalFile(str(root / "app/qml/Installer.qml"))
+    if preflight:
+        # Load the copied Qt plugins and compile the component without creating
+        # a window, starting the engine worker or acknowledging a handoff.
+        component = QQmlComponent(engine, url)
+        if not component.isReady():
+            return 1
+        # Exercise the bundled Node executable before the interactive handoff.
+        # Only this short-lived background process waits for the syntax check.
+        import subprocess
+        from app.pi_runtime import node_executable
+        try:
+            return subprocess.run(
+                [node_executable(), "--check", str(root / "runtime/update-engine.mjs")],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=15,
+            ).returncode
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            return 1
+    engine.load(url)
+    if installer.closing or not engine.rootObjects():
+        return 1
+    window = engine.rootObjects()[0]
+    window.frameSwapped.connect(installer.windowRendered, Qt.QueuedConnection)
+    app.aboutToQuit.connect(installer.cleanupOnQuit)
+    if installer.migration:
+        QTimer.singleShot(0, installer.begin)
+    return app.exec()
+
+
+if __name__ == '__main__' and sys.argv[1:2] == ['--update-process-helper']:
+    from app.update_windows import main as update_process_main
+    sys.exit(update_process_main(sys.argv[2:]))
+
+if __name__ == '__main__' and sys.argv[1:2] == ['--check-installer']:
+    if "--wait-for-job" in sys.argv[3:]:
+        # Frozen windowed builds do not necessarily have a stdin stream.
+        deadline = time.monotonic() + 5
+        while not Path(sys.argv[2] + ".probe").exists():
+            if time.monotonic() >= deadline:
+                sys.exit(1)
+            time.sleep(0.01)
+    sys.exit(run_installer(sys.argv[2], preflight=True))
+
+if __name__ == '__main__' and sys.argv[1:2] == ['--install-update']:
+    sys.exit(run_installer(sys.argv[2]))
+
+
 if __name__ == '__main__':
     cli_flag = sys.argv[1:2] == ['--umeko-cli']
     console_launcher = (
@@ -42,10 +122,6 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--umeko-study-pdf']:
     from app.study_pdf_worker import main as study_pdf_main
     sys.exit(study_pdf_main(sys.argv[2:]))
 
-if __name__ == '__main__' and '--update-process-helper' in sys.argv:
-    from app.update_windows import main as update_process_main
-    sys.exit(update_process_main(sys.argv[sys.argv.index('--update-process-helper') + 1:]))
-
 if __name__ == '__main__':
     from app.preview_launch import route_start
     if route_start(Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))):
@@ -63,13 +139,12 @@ configure_qml_gc()
 configure_input_method()
 
 from PySide6.QtCore import QTimer, QUrl
-from PySide6.QtGui import QGuiApplication, QIcon, QFont, QFontDatabase
+from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtWidgets import QApplication
 
 from app.controller import Controller
-from app.project_info import VERSION
 from app.startup_scheduler import record_startup_phase, set_process_start
 from app.syntax_highlight import register_text_types
 
@@ -105,27 +180,9 @@ def create_application(data_location=None, *, owns_profile_lock=False):
     app = QApplication(sys.argv)
     from app.input_method import InputMethodUpdates
     app._input_method_updates = InputMethodUpdates(app)
-    if not QFontDatabase.families() and os.name == "nt":
-        # The Windows offscreen test platform does not discover system fonts.
-        for font in ("msyh.ttc", "segoeui.ttf", "consola.ttf"):
-            QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts" / font))
-    app.setApplicationName("Umeko")
-    app.setApplicationVersion(VERSION)
-    app.setOrganizationName("Umeko")
-    app.setFont(QFont("Microsoft YaHei UI", 10) if os.name == "nt" else QFontDatabase.systemFont(QFontDatabase.GeneralFont))
+    initialize_app_style(app)
     app.setWindowIcon(QIcon(str(root / "app/icons/app.ico")))
     record_startup_phase("qt_app_ready", duration_ms=(time.monotonic() - stage_t0) * 1000.0)
-    if "--install-update" in sys.argv:
-        from app.update import UpdateInstaller
-        installer = UpdateInstaller(root, sys.argv[sys.argv.index("--install-update") + 1])
-        engine = QQmlApplicationEngine()
-        engine.addImportPath(str(root / "app/qml"))
-        engine.rootContext().setContextProperty("installer", installer)
-        engine.load(QUrl.fromLocalFile(str(root / "app/qml/Installer.qml")))
-        if not engine.rootObjects(): raise RuntimeError("安装器界面加载失败")
-        app.aboutToQuit.connect(installer.cleanupOnQuit)
-        QTimer.singleShot(0, installer.begin)
-        return app, engine, installer
     ctrl_t0 = time.monotonic()
     controller = Controller(root, data_location=data_location, owns_profile_lock=owns_profile_lock)
     record_startup_phase("controller_init", duration_ms=(time.monotonic() - ctrl_t0) * 1000.0)
@@ -251,17 +308,16 @@ if __name__ == "__main__":
     from app.login_session import instance_for_launch, migration_in_progress
     from app.data_location import resolve_data_location
     data_location = resolve_data_location()
-    is_installer = "--install-update" in sys.argv
-    if not is_installer and migration_in_progress(data_location.anchor):
+    if migration_in_progress(data_location.anchor):
         sys.exit(0)
     instance_lock, continue_launch = instance_for_launch(data_location.directory, sys.argv)
-    if not is_installer and (migration_in_progress(data_location.anchor)
-                             or resolve_data_location().directory != data_location.directory):
+    if (migration_in_progress(data_location.anchor)
+            or resolve_data_location().directory != data_location.directory):
         sys.exit(0)
     if not continue_launch or ('--cli-host' in sys.argv and instance_lock is None):
         sys.exit(0)
     if instance_lock is None and not any(arg in sys.argv for arg in (
-            "--install-update", "--smoke", "--remote-environments-smoke", "--remote-workdir-smoke")):
+            "--smoke", "--remote-environments-smoke", "--remote-workdir-smoke")):
         # If a terminal start already owns this profile, reveal that desktop.
         from app.terminal_client import TerminalClient
         from PySide6.QtCore import QCoreApplication
@@ -276,7 +332,7 @@ if __name__ == "__main__":
             peer.close()
             sys.exit(0)
     try:
-        if sys.platform == 'win32' and '--install-update' not in sys.argv:
+        if sys.platform == 'win32':
             from app.windows_job import ensure_managed_job
             ensure_managed_job()
         app, engine, controller = create_application(data_location, owns_profile_lock=instance_lock is not None)
@@ -299,7 +355,7 @@ if __name__ == "__main__":
             ctypes.windll.user32.MessageBoxW(None, body, "Umeko", 0x10)
         sys.exit(1)
     if instance_lock is not None and not any(arg in sys.argv for arg in (
-            "--install-update", "--smoke", "--remote-environments-smoke", "--remote-workdir-smoke")):
+            "--smoke", "--remote-environments-smoke", "--remote-workdir-smoke")):
         from app.terminal_host import TerminalHost
         try:
             terminal_host = TerminalHost(controller)
@@ -316,7 +372,7 @@ if __name__ == "__main__":
     elif workdir_smoke:
         from app.remote_workdir_smoke import start
         start(app, engine, controller, Path(sys.argv[sys.argv.index('--remote-workdir-smoke') + 1]))
-    elif "--smoke" not in sys.argv and "--install-update" not in sys.argv:
+    elif "--smoke" not in sys.argv:
         scheduler = controller._startup_scheduler
         scheduler.schedule(3, 'auto_update_check', controller.appAbout.startAutomaticChecks)
         if instance_lock is not None and '--cli-host' not in sys.argv:

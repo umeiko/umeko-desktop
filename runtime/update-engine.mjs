@@ -788,6 +788,97 @@ function insideDirectory(root, file) {
   const relative = path.relative(root, file);
   return relative !== '' && !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
 }
+// Keep the frozen Python/Qt libraries, platform plugins and QML imports.
+// The standalone window needs only its QML, icons and the two Node modules.
+function installerFile(source, resources) {
+  const relative = path.relative(resources,source).split(path.sep).join('/');
+  if (relative === 'plugins' || relative === 'plugins/platforms' || relative.startsWith('plugins/platforms/')) return true;
+  if (/^(?:resources|plugins|characters|sandbox|umeko-plugins|plugin-runtime|desktop-plugin-resources|provider-resources|bundled-skills|cowork-skills|local-capabilities|webview-support)(?:\/|$)/i.test(relative)) return false;
+  if (/^(?:.*\/)?(?:node_modules|Qt6?Web(?:Engine|View)[^/]*)$/i.test(relative)) return false;
+  if (relative.startsWith('runtime/'))
+    return ['runtime/node','runtime/node/node.exe','runtime/update-engine.mjs','runtime/update-cleanup.mjs'].includes(relative);
+  if (relative.startsWith('app/'))
+    return ['app/icons','app/qml','app/qml/Installer.qml','app/qml/english.js'].includes(relative) || relative.startsWith('app/icons/');
+  return true;
+}
+
+async function runtimeFiles(job, install, executable) {
+  const resources = path.join(install, job.resourceRelative);
+  if (resources !== install && !insideDirectory(install, resources)) throw Error('安装任务无效');
+  const files = [path.relative(install, executable), path.join(job.resourceRelative,'build-info.json')];
+  const packaged = process.platform === 'win32' && job.resourceRelative === '_internal';
+  if (packaged)
+    files.push(...['node/node.exe','update-engine.mjs','update-cleanup.mjs'].map(name=>path.join(job.resourceRelative,'runtime',name)));
+  const qml = path.join(job.resourceRelative, 'app/qml/Installer.qml');
+  if (packaged || await exists(path.join(install, qml))) files.push(qml);
+  // Discover once from the source. Missing files in the copy must not shrink the list.
+  for (const dir of ['', 'PySide6', 'PySide6/Qt/bin', 'PySide6/plugins/platforms',
+                     'PySide6/Qt/plugins/platforms', 'plugins/platforms', 'platforms']) {
+    const directory = await fsp.realpath(path.join(resources, dir)).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!directory) continue;
+    if (directory !== install && !insideDirectory(install, directory)) throw Error('安装任务无效');
+    const names = await fsp.readdir(directory);
+    for (const name of names.sort()) {
+      if (/^(?:python\d*\.dll|libpython.*|Qt6(Core|Gui|Quick|Qml)\.dll|libQt6(Core|Gui|Quick|Qml)\.so.*|qwindows\.dll|libq(cocoa|xcb)\..*)$/i.test(name))
+        files.push(path.join(job.resourceRelative, dir, name));
+    }
+  }
+  return files;
+}
+
+async function runtimeIdentity(job, install, files, root) {
+  const stamps = await Promise.all(files.map(async name=>{
+    const target = await fsp.realpath(path.join(root,name));
+    if (!insideDirectory(root,target)) throw Error('安装任务无效');
+    const stat = await fsp.stat(target);
+    if (!stat.isFile()) throw Error('安装任务无效');
+    return [name,stat.size,stat.mtimeMs,stat.ino];
+  }));
+  return JSON.stringify([install,job.version,job.sha256,job.archive,stamps]);
+}
+
+// Enumerate the filtered copy, never following directory links. Bundle links
+// (notably macOS frameworks) must resolve inside the helper and stay unchanged.
+async function runtimeManifest(root) {
+  const entries = new Map();
+  async function visit(directory) {
+    const children = await fsp.readdir(directory, {withFileTypes:true});
+    const files = [];
+    for (const child of children) {
+      const file = path.join(directory,child.name);
+      const name = path.relative(root,file);
+      if (child.isSymbolicLink()) {
+        if (!insideDirectory(root,await fsp.realpath(file))) throw Error('安装任务无效');
+        entries.set(name,await fsp.readlink(file));
+      } else if (child.isDirectory()) {
+        await visit(file);
+      } else if (child.isFile()) {
+        files.push(name);
+      } else throw Error('安装任务无效');
+    }
+    // Bound outstanding metadata requests even for large Qt/Python bundles.
+    for (let i = 0; i < files.length; i += 64) {
+      await Promise.all(files.slice(i,i+64).map(async name=>{
+        const stat = await fsp.lstat(path.join(root,name));
+        if (!stat.isFile()) throw Error('安装任务无效');
+        entries.set(name,stat.size);
+      }));
+    }
+  }
+  await visit(root);
+  return entries;
+}
+
+async function matchesRuntimeManifest(root, saved) {
+  if (!Array.isArray(saved) || !saved.length) return false;
+  const current = await runtimeManifest(root);
+  // The preflight may create additional files after staging.
+  return saved.every(([name,value])=>current.has(name) && current.get(name) === value);
+}
+
 export async function prepare(job, jobFile) {
   const install = await fsp.realpath(job.installDir), executable = await fsp.realpath(job.executable);
   if (job.profileDir) {
@@ -799,17 +890,46 @@ export async function prepare(job, jobFile) {
   // Copy the running app and libraries out of the destination before Windows locks them.
   const helper = path.join(await fsp.realpath(path.dirname(jobFile)),'installer-runtime' + (process.platform === 'darwin' ? '.app' : ''));
   if (insideDirectory(install,helper)) throw Error('更新缓存目录不能位于安装目录内');
-  if (await exists(helper)) throw Error('安装任务已存在，请重新下载');
-  status('preparing','正在准备独立安装器…');
-  await fsp.access(path.dirname(install),fs.constants.W_OK);
-  await fsp.cp(install,helper,{recursive:true,dereference:false,verbatimSymlinks:true,preserveTimestamps:true});
-  const helperExe = path.join(helper,path.relative(install,executable));
-  const autoLaunch = job.autoLaunch !== false;
-  await writeJSON(jobFile,{...job,autoLaunch,installDir:install,executable,helperExe});
-  status('prepared','独立安装器已准备就绪',1,{jobFile,helperExe,autoLaunch});
+  // A ready button must never queue behind another update for 25 seconds.
+  const wait = job.silentPrestage === true ? 25000 : 0;
+  const {held} = await acquireUpdateLock(updateLockPath(install),'prepare',{wait});
+  if (!held) throw Error(updateLockBusyMessage(job.language));
+  try {
+    status('preparing','正在准备独立安装器…');
+    await fsp.access(path.dirname(install),fs.constants.W_OK);
+    const files = await runtimeFiles(job, install, executable);
+    const source = await runtimeIdentity(job,install,files,install);
+    const receipt = jobFile+'.prepared';
+    if (await exists(helper)) {
+      const saved = await readJSON(receipt).catch(()=>null);
+      if (!saved || saved.source !== source || (await fsp.lstat(helper)).isSymbolicLink())
+        throw Error('安装任务已存在，请重新下载');
+      const current = await runtimeIdentity(job,install,files,helper).catch(()=>null);
+      if (!current || saved.runtime !== current || !await matchesRuntimeManifest(helper,saved.manifest).catch(()=>false))
+        await fsp.rm(helper,{recursive:true,force:true});
+    }
+    if (!await exists(helper)) {
+      const resources = path.join(install,job.resourceRelative);
+      try {
+        await fsp.cp(install,helper,{recursive:true,dereference:false,verbatimSymlinks:true,preserveTimestamps:true,
+          filter:process.platform === 'win32' ? file=>installerFile(file,resources) : undefined});
+        const archiveSize = (await fsp.stat(job.archive)).size;
+        await writeJSON(receipt,{source,archiveSize,runtime:await runtimeIdentity(job,install,files,helper),
+          manifest:Array.from(await runtimeManifest(helper))});
+      } catch (error) {
+        await fsp.rm(helper,{recursive:true,force:true}).catch(()=>{});
+        throw error;
+      }
+    }
+    const helperExe = path.join(helper,path.relative(install,executable));
+    const autoLaunch = job.autoLaunch !== false;
+    await writeJSON(jobFile,{...job,autoLaunch,installDir:install,executable,helperExe});
+    status('prepared','独立安装器已准备就绪',1,{jobFile,helperExe,autoLaunch});
+  } finally {await held.release();}
+
 }
 
-// Capture the Windows process handle before announcing readiness to the parent.
+// The UI may already have committed. A missing parent is treated as exited.
 // The worker keeps that same handle through waiting and directory replacement.
 export async function windowsProcessGuard(job, jobFile) {
   const executable = job.helperExe || 'py';
@@ -856,7 +976,13 @@ export async function windowsProcessGuard(job, jobFile) {
   } catch (error) {await close(); throw error;}
   return {
     async wait(timeout) {
-      const result = await request('wait', timeout);
+      const deadline = Date.now() + timeout;
+      let result;
+      do {
+        result = await request('wait', Math.min(75, Math.max(0, deadline-Date.now())));
+        if (result.state !== 'timeout') break;
+        if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
+      } while (Date.now() < deadline);
       if (!['exited','timeout'].includes(result.state)) throw Error('Invalid Windows process wait result');
       return result.state === 'exited';
     },
@@ -980,13 +1106,24 @@ export function verifyMacAppSignature(payload, language, run = spawnSync) {
 }
 
 export async function install(job, jobFile, options = {}) {
-  const guard = options.guard || (process.platform === 'win32' ? await windowsProcessGuard(job,jobFile) : undefined);
-  try {await installWithGuard(job,jobFile,guard,options.onBlocked,options.lockWait ?? 25000);}
-  finally {await guard?.close();}
+  const installDir = await fsp.realpath(job.installDir);
+  const {held} = await acquireUpdateLock(updateLockPath(installDir),'install',{wait:options.lockWait ?? 0});
+  if (!held) throw Error(updateLockBusyMessage(job.language));
+  let guard;
+  try {
+    guard = options.guard || (process.platform === 'win32' ? await windowsProcessGuard(job,jobFile) : undefined);
+    await installWithGuard(job,jobFile,installDir,guard,options.onBlocked);
+    // The interactive UI owns relaunch. Keep the destination reserved until
+    // it starts the new app or closes without launching it.
+    await options.onComplete?.();
+  } finally {
+    try {await guard?.close();}
+    finally {await held.release();}
+  }
 }
-async function installWithGuard(job, jobFile, guard, onBlocked, lockWait) {
-  // The UI creates this marker only after it has loaded successfully. The parent
-  // quits only after seeing it, so a failed helper launch never closes the app.
+async function installWithGuard(job, jobFile, installDir, guard, onBlocked) {
+  // Commit is atomically published before parent shutdown. Never clear an
+  // early commit on startup, and check cancellation again after the wait.
   status('waiting','正在等待主程序与所有 agent 退出…');
   const until = Date.now() + 120000;
   if (guard) {
@@ -994,20 +1131,14 @@ async function installWithGuard(job, jobFile, guard, onBlocked, lockWait) {
     if (!await guard.wait(Math.max(0,until-Date.now()))) throw Error(job.language === 'en' ?
       'The previous version has not fully exited. Restart your computer before updating again.' :
       '旧版本进程没有完全退出，请重启电脑后再更新。');
-    if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
   } else while (true) {
     if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
     try {process.kill(job.parentPid,0);} catch (error) {if (error.code === 'ESRCH') break; throw error;}
     if (Date.now() > until) throw Error('主程序尚未退出，未修改安装文件。请关闭其他窗口后重试。');
-    await sleep(200);
+    await sleep(75);
   }
+  if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
   if (!await exists(jobFile+'.commit')) throw Error('主程序未确认安装交接，未修改现有版本。');
-  const installDir = await fsp.realpath(job.installDir);
-  // One installer per destination. A startup cleanup killed with the old
-  // version can still be releasing it, and a dead holder's lock is reclaimed.
-  const {held} = await acquireUpdateLock(updateLockPath(installDir),'install',{wait:lockWait,
-    onWait:()=>status('waiting',job.language === 'en' ? 'Waiting for the previous version to finish cleaning up…' : '正在等待旧版本完成清理…')});
-  if (!held) throw Error(updateLockBusyMessage(job.language));
   let stage, backup, outcome, moved = false, activated = false;
   const renameOptions = {guard,language:job.language};
   try {
@@ -1015,6 +1146,7 @@ async function installWithGuard(job, jobFile, guard, onBlocked, lockWait) {
     await writeJSON(jobFile,{...job,stage});
     status('verifying','安装前再次校验 SHA-256…',0.05);
     if (await digest(job.archive) !== job.sha256) throw Error('安装包已改变，SHA-256 校验失败');
+    status('extracting','正在解压安装包…',0.3);
     const archiveName = job.archiveName || path.basename(job.archive);
     if (archiveName.endsWith('.zip')) await extractZip(job.archive,stage);
     else if (archiveName.endsWith('.tar.gz')) await extractTar(job.archive,stage);
@@ -1048,7 +1180,7 @@ async function installWithGuard(job, jobFile, guard, onBlocked, lockWait) {
       try {await renameRetry(backup,installDir,renameOptions);} catch (restore) {throw Error(`${error.message}；自动恢复失败，旧版本保存在 ${backup}：${restore.message}`);}
     }
     throw error;
-  } finally {if (stage) await fsp.rm(stage,{recursive:true,force:true}).catch(()=>{}); await held.release().catch(()=>{});}
+  } finally {if (stage) await fsp.rm(stage,{recursive:true,force:true}).catch(()=>{});}
   status('complete',job.language === 'en' ? 'Installation complete.' : '安装完成。',1,outcome);
 }
 
@@ -1095,7 +1227,15 @@ if (import.meta.main) {
       finally {process.stdin.removeListener('data',input);process.stdin.pause();}
     }
     else if (mode === 'prepare') await prepare(job,jobFile);
-    else if (mode === 'install') await install(job,jobFile,{onBlocked:flag==='--interactive' ? waitForInstallRetry : undefined});
+    else if (mode === 'install') await install(job,jobFile,{
+      onBlocked:flag==='--interactive' ? waitForInstallRetry : undefined,
+      onComplete:flag==='--interactive' && process.argv.includes('--hold-for-launch') ? async () => {
+        if (!process.stdin.readableEnded) {
+          process.stdin.resume();
+          await once(process.stdin,'end');
+        }
+      } : undefined,
+    });
     else if (mode === 'cleanup') await cleanup(job,jobFile);
     else if (mode === 'cleanup-startup') {
       try {os.setPriority(os.constants.priority.PRIORITY_LOW);} catch {}

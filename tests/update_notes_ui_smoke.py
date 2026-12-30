@@ -81,6 +81,7 @@ try:
     assert editor.property("selectedText") == selected
     assert abs(flick.property("contentY") - y) < 0.5
     assert document.toPlainText() == plain
+    assert find("sidebarAppVersion").isVisible()
     assert find("appDownloadStatus").property("text") == "error"
     # New release content must still replace the document, and empty notes hide it.
     about._release = {**about._release, "notes": "# New release\n\nUpdated **overview**."}
@@ -148,14 +149,14 @@ try:
     QTest.qWait(60)
     install_btn = find("installAppUpdateButton")
     header_btn = find("headerUpdateReadyButton")
-    sidebar_btn = find("sidebarUpdateButton")
+    version = find("sidebarAppVersion")
     assert install_btn.isVisible() and install_btn.property("text") == "重启更新"
     assert header_btn.isVisible()
     deadline = time.monotonic() + 5
-    while not sidebar_btn.isEnabled() and time.monotonic() < deadline:
+    while not header_btn.isEnabled() and time.monotonic() < deadline:
         QTest.qWait(20)
-    assert sidebar_btn.isEnabled()
-    assert sidebar_btn.isVisible()
+    assert header_btn.isEnabled()
+    assert version.isVisible() and version.property("text") == "v" + about.version
 
     # English bilingual check for toggles and restart button.
     def all_texts(root_item):
@@ -181,7 +182,7 @@ try:
     assert "自动后台下载更新" in zh_texts, zh_texts
     assert "更新后自动删除安装包" in zh_texts, zh_texts
 
-    # Verify narrow sidebar (200px) and scaled fonts (1.0..1.5) never overlap "设置"/"Settings" with sidebarUpdateButton,
+    # Verify narrow sidebar (200px) and scaled fonts (1.0..1.5) never overlap "设置"/"Settings" with the current version,
     # and headerUpdateReadyButton / workspacePageTitle never overflow at 1060px width.
     window.resize(1060, 700)
     window.setProperty("sidebarPreferredWidth", 200)
@@ -194,10 +195,13 @@ try:
             backend.setFontScale(scale)
             QTest.qWait(50)
             label_right = settings_label.mapToScene(QPointF(settings_label.width(), 0)).x()
-            badge_left = sidebar_btn.mapToScene(QPointF(0, 0)).x()
+            badge_left = version.mapToScene(QPointF(0, 0)).x()
             assert label_right <= badge_left + 0.5, f"Sidebar overlap ({lang}, scale={scale}): label_right={label_right} > badge_left={badge_left}"
-            if scale > 1.15 or find("settingsButton").width() < 220:
-                assert sidebar_btn.width() <= 45, f"Expected compact icon badge ({lang}, scale={scale}), got width={sidebar_btn.width()}"
+            assert version.isVisible() and version.width() >= version.implicitWidth() - 0.5
+            assert header_btn.property("text") == ("重启更新" if lang == "zh" else "Restart to update")
+            controls = find("minimizeWindowButton")
+            right_limit = controls.mapToScene(QPointF()).x() if controls.isVisible() else window.width()
+            assert header_btn.mapToScene(QPointF(header_btn.width(), 0)).x() <= right_limit
             title_right = header_title.mapToScene(QPointF(header_title.width(), 0)).x()
             header_left = header_btn.mapToScene(QPointF(0, 0)).x()
             assert title_right <= header_left + 0.5, f"Header overlap ({lang}, scale={scale}): title_right={title_right} > header_left={header_left}"
@@ -215,6 +219,28 @@ try:
             pending.extend(item.childItems())
         return None
 
+    assert find_visible("sidebarUpdateButton") is None
+    for language, available, starting in (("zh", "下载更新", "正在准备更新…"), ("en", "Download update", "Preparing update…")):
+        backend.setLanguage(language)
+        ready = about._download
+        for state, label in (("available", available), ("downloading", "37%"), ("preparing", starting)):
+            about._download = {"state": state, "progress": 37}
+            about.changed.emit()
+            assert header_btn.isVisible() and header_btn.property("text") == label
+            assert version.isVisible() and version.property("text") == "v" + about.version
+        about._download = ready
+        about._install_changed({"state": "preparing", "message": "正在准备更新…", "busy": True})
+        assert header_btn.property("text") == starting and not header_btn.isEnabled()
+        assert version.isVisible()
+        if language == "en":
+            for message in ("安装任务无效", "安装任务已存在，请重新下载", "更新操作失败，请重试。",
+                            "准备更新失败，点击重启更新重试。", "无法保存任务恢复记录，当前程序保持运行。",
+                            "无法确认安装交接，当前程序保持运行。", "正在停止所有 Agent 并保存工作记录…"):
+                about._install_changed({"state": "preparing", "message": message, "busy": True})
+                translated = header_btn.property("text")
+                assert translated and translated.isascii() and translated != message, translated
+        about._install_changed({"state": "", "busy": False})
+    backend.setLanguage("zh")
     # Idle: clicking Restart to update skips confirmation dialog and calls updater.install directly.
     backend._view.busy, backend._view.phase = False, "idle"
     backend.chatChanged.emit()

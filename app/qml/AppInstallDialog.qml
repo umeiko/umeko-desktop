@@ -31,7 +31,7 @@ Popup {
         RowLayout {
             Layout.alignment: Qt.AlignRight; spacing: 10
             ActionButton { objectName: "cancelAppInstallButton"; text: I18n.t("取消"); onClicked: root.close() }
-            ActionButton { objectName: "confirmAppInstallButton"; text: I18n.t("停止并安装"); primary: true; onClicked: { root.close(); root.about.installUpdate() } }
+            ActionButton { objectName: "confirmAppInstallButton"; text: I18n.t("停止并安装"); primary: true; onClicked: { root.close(); root.about.installUpdate(true) } }
         }
     }
 }

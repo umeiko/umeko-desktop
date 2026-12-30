@@ -236,6 +236,152 @@ test('prepare copies the helper executable and runtime outside the install direc
   assert.equal(await fs.readFile(prepared.helperExe,'utf8'),'old app');
 });
 
+test('bundle build metadata may link inside the bundle but never outside', async t => {
+  const {base,job,jobFile} = await fixture(t,zip(entries()));
+  const contents = path.join(job.installDir,'Contents');
+  const resources = path.join(contents,'Resources');
+  const frameworks = path.join(contents,'Frameworks');
+  await fs.mkdir(resources,{recursive:true});
+  await fs.mkdir(frameworks);
+  await fs.writeFile(path.join(resources,'build-info.json'),JSON.stringify(info));
+  job.resourceRelative = 'Contents/Frameworks';
+  const link = path.join(frameworks,'build-info.json');
+  try {
+    await fs.symlink('../Resources/build-info.json',link);
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+    // Windows without file symlink privileges can still test parent junction confinement.
+    await fs.rmdir(frameworks);
+    await fs.symlink(base,frameworks,'junction');
+    await fs.writeFile(path.join(base,'build-info.json'),'{}');
+    await assert.rejects(prepare(job,jobFile),/安装任务无效/);
+    return;
+  }
+  await prepare(job,jobFile);
+  const {helperExe} = JSON.parse(await fs.readFile(jobFile,'utf8'));
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(path.dirname(helperExe),job.resourceRelative,'build-info.json'))),info);
+  await fs.unlink(link);
+  await fs.symlink(job.archive,link);
+  await assert.rejects(prepare(job,jobFile),/安装任务无效/);
+});
+
+test('missing installer QML or runtime libraries force a fresh copy', async t => {
+  const {job,jobFile} = await fixture(t,zip(entries()));
+  const files = ['build-info.json','app/qml/Installer.qml','python312.dll','PySide6/Qt6Core.dll','PySide6/plugins/platforms/qwindows.dll'];
+  for (const file of files) {
+    await fs.mkdir(path.dirname(path.join(job.installDir,file)),{recursive:true});
+    await fs.writeFile(path.join(job.installDir,file),'original');
+  }
+  await prepare(job,jobFile);
+  const {helperExe} = JSON.parse(await fs.readFile(jobFile,'utf8'));
+  const root = path.dirname(helperExe);
+  for (const file of files.slice(1)) {
+    await fs.unlink(path.join(root,file));
+    await fs.writeFile(path.join(root,'stale'),'discard');
+    await prepare(job,jobFile);
+    assert.equal(await fs.readFile(path.join(root,file),'utf8'),'original');
+    assert.equal(await present(path.join(root,'stale')),false);
+  }
+});
+
+test('prepare restores missing or truncated files throughout the staged runtime', async t => {
+  const {job,jobFile} = await fixture(t,zip(entries()));
+  job.resourceRelative = '_internal';
+  const files = ['PySide6/Qt6Network.dll','base_library.zip','app/qml/english.js'];
+  for (const name of [...files,'build-info.json','app/qml/Installer.qml','runtime/node/node.exe',
+                      'runtime/update-engine.mjs','runtime/update-cleanup.mjs']) {
+    const file = path.join(job.installDir,job.resourceRelative,name);
+    await fs.mkdir(path.dirname(file),{recursive:true});
+    await fs.writeFile(file,'original');
+  }
+  await prepare(job,jobFile);
+  const {helperExe} = JSON.parse(await fs.readFile(jobFile,'utf8'));
+  const staged = name => path.join(path.dirname(helperExe),job.resourceRelative,name);
+  for (const name of files) {
+    await fs.unlink(staged(name));
+    await prepare(job,jobFile);
+    assert.equal(await fs.readFile(staged(name),'utf8'),'original');
+  }
+  await fs.truncate(staged('base_library.zip'),1);
+  await prepare(job,jobFile);
+  assert.equal(await fs.readFile(staged('base_library.zip'),'utf8'),'original');
+  const external = path.join(job.installDir,job.resourceRelative,'PySide6');
+  await fs.rm(staged('PySide6'),{recursive:true});
+  await fs.symlink(external,staged('PySide6'),process.platform === 'win32' ? 'junction' : 'dir');
+  await prepare(job,jobFile);
+  assert.ok((await fs.lstat(staged('PySide6'))).isDirectory());
+  assert.equal(await fs.readFile(staged(files[0]),'utf8'),'original');
+});
+
+test('only silent preparation waits for a lock on an empty cache',async t=>{
+  const {job,jobFile}=await fixture(t,zip(entries()));
+  await fs.writeFile(path.join(job.installDir,'build-info.json'),JSON.stringify(info));
+  const {held}=await acquireUpdateLock(lockOf(job.installDir),'install');
+  assert.ok(held);
+  try {
+    const start=performance.now();
+    await assert.rejects(prepare({...job,silentPrestage:false,language:'en'},jobFile),/Another Umeko update/);
+    assert.ok(performance.now()-start<1000);
+    const silent=prepare({...job,silentPrestage:true},jobFile);
+    await Promise.all([silent,new Promise(resolve=>setTimeout(resolve,300)).then(()=>held.release())]);
+  } catch (error) {
+    await held.release();
+    throw error;
+  }
+});
+
+test('a warm click reports contention without waiting behind another installer',async t=>{
+  const {job,jobFile}=await fixture(t,zip(entries()));
+  await fs.writeFile(path.join(job.installDir,'build-info.json'),JSON.stringify(info));
+  await prepare(job,jobFile);
+  const {held}=await acquireUpdateLock(lockOf(job.installDir),'install');
+  assert.ok(held);
+  try {
+    const start = performance.now();
+    await assert.rejects(prepare({...job,language:'en'},jobFile),/Another Umeko update/);
+    assert.ok(performance.now()-start < 1000);
+  } finally { await held.release(); }
+});
+
+test('a warm helper is reused only for the same build and verified target',async t=>{
+  const {job,jobFile}=await fixture(t,zip(entries()));
+  const build=path.join(job.installDir,'build-info.json');
+  await fs.writeFile(build,JSON.stringify(info));
+  const modules=path.join(job.installDir,'runtime','pi','node_modules');
+  await fs.mkdir(modules,{recursive:true});
+  await prepare(job,jobFile);
+  const {helperExe}=JSON.parse(await fs.readFile(jobFile,'utf8'));
+  const before=await fs.stat(helperExe);
+  await prepare(job,jobFile);
+  assert.equal((await fs.stat(helperExe)).ino,before.ino);
+  if(process.platform==='win32')
+    assert.equal(await present(path.join(path.dirname(helperExe),'runtime','pi')),false);
+  await assert.rejects(prepare({...job,sha256:'b'.repeat(64)},jobFile),/安装任务/);
+  await fs.appendFile(build,' ');
+  await assert.rejects(prepare(job,jobFile),/安装任务/);
+});
+
+test('a waiting installer releases its lock on cancellation before an immediate retry',async t=>{
+  const {job,jobFile}=await fixture(t,zip(entries()));
+  await fs.writeFile(jobFile,JSON.stringify({...job,parentPid:process.pid}));
+  await fs.rm(jobFile+'.commit');
+  const child=spawn(process.execPath,[fileURLToPath(new URL('../runtime/update-engine.mjs',import.meta.url)),
+    'install',jobFile,'--interactive'],{windowsHide:true});
+  t.after(()=>{if(child.exitCode===null)child.kill();});
+  const exit=once(child,'exit');
+  const lines=createInterface({input:child.stdout});
+  assert.equal(JSON.parse((await once(lines,'line'))[0]).state,'waiting');
+  assert.ok(await present(lockOf(job.installDir)));
+  await fs.writeFile(jobFile+'.cancel','{}');
+  const [code,signal]=await exit;
+  assert.equal(signal,null);
+  assert.equal(code,1);
+  assert.equal(await present(lockOf(job.installDir)),false);
+  await fs.rm(jobFile+'.cancel');
+  await fs.writeFile(jobFile+'.commit','{}');
+  await install(job,jobFile);
+});
+
 test('an uncommitted or cancelled handoff never replaces the application',async t=>{
   for(const cancelled of [false,true]) {
     const {job,jobFile}=await fixture(t,zip(entries()));
@@ -1101,14 +1247,24 @@ await held.release();`;
   }
 });
 
-test('the installer waits for a startup cleanup that still holds the lock, then installs',async t=>{
-  const f=await fixture(t,zip(entries())), holder=await lockHolder(t,lockOf(f.job.installDir));
-  const started=Date.now();
-  setTimeout(()=>holder.kill(),1500);
-  await install(f.job,f.jobFile);
-  assert.ok(Date.now()-started>=1400 && Date.now()-started<15000,String(Date.now()-started));
-  assert.equal(await fs.readFile(f.job.executable,'utf8'),'new app');
-  assert.equal(await present(lockOf(f.job.installDir)),false);
+test('install owns the same lock from parent wait through relaunch',async t=>{
+  const f=await fixture(t,zip(entries())), lock=lockOf(f.job.installDir);
+  let owner;
+  const guard={
+    async wait() {
+      owner=await fs.readdir(lock);
+      assert.equal(owner.length,1);
+      assert.ok((await acquireUpdateLock(lock,'cleanup')).busy);
+      return true;
+    },
+    async close() {assert.deepEqual(await fs.readdir(lock),owner);}
+  };
+  await install(f.job,f.jobFile,{guard,async onComplete(){
+    assert.equal(await fs.readFile(f.job.executable,'utf8'),'new app');
+    assert.deepEqual(await fs.readdir(lock),owner);
+    assert.ok((await acquireUpdateLock(lock,'cleanup')).busy);
+  }});
+  assert.equal(await present(lock),false);
 });
 
 test('an installer that cannot get the lock explains it and leaves the installation unchanged',async t=>{
@@ -1117,7 +1273,10 @@ test('an installer that cannot get the lock explains it and leaves the installat
     f.job.language=language;
     const message=language==='en' ? 'Another Umeko update or cleanup is using the installation folder. The current version was not changed. Try again in a minute.' :
       '另一个 Umeko 更新或清理任务正在使用安装目录，现有版本未修改。请稍等一分钟后重试。';
-    await assert.rejects(install(f.job,f.jobFile,{lockWait:500}),error=>error.message===message);
+    const started=Date.now();
+    const guard={async wait(){assert.fail('must not wait for the parent with a busy lock');}, close(){}};
+    await assert.rejects(install(f.job,f.jobFile,{guard}),error=>error.message===message);
+    assert.ok(Date.now()-started<1000);
     assert.equal(await fs.readFile(f.job.executable,'utf8'),'old app');
     assert.equal((await fs.readdir(lockOf(f.job.installDir))).length,1);
     await holder.kill();

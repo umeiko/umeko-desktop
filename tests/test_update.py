@@ -4,12 +4,13 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from PySide6.QtCore import QCoreApplication, QObject, QProcess
 from PySide6.QtTest import QTest
-from app.update import AppUpdater, UpdateInstaller
+from app.update import AppUpdater, UpdateInstaller, _installer_alive
 from app.pi_runtime import node_executable
 
 APP = QCoreApplication.instance() or QCoreApplication([])
@@ -49,6 +50,515 @@ class UpdateTests(unittest.TestCase):
             QTest.qWait(10)
             if predicate(): return
         self.fail('update process timed out')
+
+    def test_preflight_loads_the_component_without_starting_desktop_or_handoff(self):
+        with tempfile.TemporaryDirectory() as temp:
+            job = Path(temp) / 'job.json'
+            job.write_text('{"language":"en"}')
+            root = Path(__file__).resolve().parents[1]
+            program = """
+import os, runpy, sys
+import PySide6.QtGui as gui
+from app.project_info import VERSION
+
+class CheckedApp(gui.QGuiApplication):
+    def setWindowIcon(self, icon):
+        assert self.applicationVersion() == VERSION
+        assert os.name != 'nt' or self.font().family() == 'Microsoft YaHei UI'
+        super().setWindowIcon(icon)
+
+gui.QGuiApplication = CheckedApp
+sys.modules['app.controller'] = sys.modules['app.webview'] = None
+runpy.run_path('main.py', run_name='__main__')
+"""
+            result = subprocess.run(
+                [sys.executable, '-c', program, '--check-installer', str(job)],
+                cwd=root, capture_output=True, timeout=30,
+                env=dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software',
+                         UMEKO_PET_TEST_MUTE='1'),
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(Path(str(job) + '.ready').exists())
+
+    def test_failed_commit_and_installer_exit_keep_main_window_open(self):
+        for failure in ('commit', 'exit'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
+                host, updater, _ = self.setup_updater(Path(temp))
+                host.persist_shutdown_recovery = Mock()
+                host.hideForUpdate = Mock()
+                host.close = Mock()
+                updater.timer = Mock()
+                updater._installer = Mock(pid=42)
+                updater._installer.poll.return_value = None
+                updater._ready_since = time.monotonic() - 1
+                updater.deadline = time.monotonic() + 10
+                Path(str(updater.job_file) + '.ready').write_text('{"pid":42}')
+                commit = Path(str(updater.job_file) + '.commit')
+                if failure == 'commit':
+                    commit.mkdir()
+                with patch('app.update._installer_alive', side_effect=[True, False]):
+                    updater.wait_ready()
+                host.persist_shutdown_recovery.assert_called_once_with('update_restart')
+                self.assertTrue(Path(str(updater.job_file) + '.cancel').exists())
+                self.assertEqual(updater.state, 'error')
+                host.hideForUpdate.assert_not_called()
+                host.close.assert_not_called()
+
+    def test_engine_failure_before_first_frame_never_acknowledges(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            job = root / 'job.json'
+            job.write_text('{"autoLaunch":false}')
+            (root / 'runtime').mkdir()
+            (root / 'runtime/update-engine.mjs').write_text('process.exit(1)')
+            for missing in (True, False):
+                failed = Path(str(job) + ".failed")
+                failed.unlink(missing_ok=True)
+                installer = UpdateInstaller(root, job)
+                if missing:
+                    installer.windowRendered()
+                program = str(root / 'missing') if missing else node_executable()
+                with patch('app.update.node_executable', return_value=program):
+                    installer.begin()
+                self.wait(lambda: installer.status['state'] == 'error')
+                installer.windowRendered()
+                self.assertFalse(Path(str(job) + '.ready').exists())
+                self.assertTrue(json.loads(failed.read_text())['message'])
+
+    def test_failure_marker_wins_even_when_installer_is_still_alive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            host, updater, _ = self.setup_updater(Path(temp))
+            host.hideForUpdate = Mock()
+            host.toast = Mock()
+            updater._installer = Mock()
+            updater._installer.poll.return_value = None
+            updater.timer = Mock()
+            updater.deadline = time.monotonic() + 30
+            message = '另一个更新正在使用安装目录。'
+            Path(str(updater.job_file)+'.failed').write_text(json.dumps(dict(message=message)))
+            with patch('app.update.detach_subprocess'), patch('app.update.QGuiApplication.instance') as app:
+                updater.wait_ready()
+                app.return_value.quit.assert_not_called()
+            host.toast.emit.assert_called_once_with(message)
+            host.hideForUpdate.assert_not_called()
+            self.assertFalse(Path(str(updater.job_file)+'.commit').exists())
+
+    def test_disappearing_pet_does_not_interrupt_window_hiding(self):
+        from app.controller import Controller
+        pet, main, gone = Mock(), Mock(), Mock()
+        gone.objectName.side_effect = RuntimeError()
+        pet.objectName.return_value = 'desktopPet'
+        pet.hide.side_effect = RuntimeError()
+        main.objectName.return_value = 'mainWindow'
+        with patch('app.controller.QGuiApplication.topLevelWindows', return_value=[gone, pet, main]):
+            Controller.hideForUpdate(Mock())
+        main.hide.assert_called_once()
+
+
+    def test_child_exiting_after_ready_never_commits_shutdown(self):
+        with tempfile.TemporaryDirectory() as temp:
+            host, updater, _ = self.setup_updater(Path(temp))
+            host.close = Mock()
+            host.hideForUpdate = Mock()
+            events = []
+            updater.changed.connect(events.append)
+            code = ("import os,sys,json,pathlib; "
+                    "pathlib.Path(sys.argv[-1]+'.identity').write_text(json.dumps([os.getpid(),os.getppid()])); "
+                    "pathlib.Path(sys.argv[-1]+'.ready').write_text(json.dumps(dict(pid=os.getpid())))")
+            updater.job_file.write_text(json.dumps(dict(helperExe=sys.executable, helperArgs=['-c',code])))
+            with patch('app.update.QGuiApplication.instance') as app:
+                self.assertTrue(updater.launch_installer())
+                child = updater._installer
+                self.assertEqual(child.wait(timeout=10), 0)
+                pid, parent = json.loads(Path(str(updater.job_file)+'.identity').read_text())
+                if os.name == 'nt' and pid != child.pid:
+                    self.assertEqual(parent, child.pid)
+                else:
+                    self.assertEqual(pid, child.pid)
+                self.assertEqual(json.loads(Path(str(updater.job_file)+'.ready').read_text()), {'pid':pid})
+                self.wait(lambda: updater.state == 'error')
+                self.assertFalse(Path(str(updater.job_file)+'.commit').exists())
+                self.assertFalse(events[-1]['busy'])
+                self.assertFalse(updater.handoff_active())
+                host.hideForUpdate.assert_not_called()
+                host.close.assert_not_called()
+                app.return_value.quit.assert_not_called()
+
+    def test_live_installer_accepts_real_pid_and_rejects_foreign_pid(self):
+        code = "import os,sys; print(os.getpid(), flush=True); sys.stdin.read()"
+        with subprocess.Popen([sys.executable, '-c', code], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as proc:
+            pid = int(proc.stdout.readline())
+            self.assertTrue(_installer_alive(proc, pid))
+            self.assertFalse(_installer_alive(proc, os.getpid()))
+            proc.stdin.close()
+            self.assertEqual(proc.wait(timeout=10), 0)
+            self.assertFalse(_installer_alive(proc, pid))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows launcher handoff')
+    def test_live_launcher_cannot_commit_for_exited_installer(self):
+        code = """
+import subprocess, sys
+child = subprocess.Popen([sys.executable, '-c', 'pass'], creationflags=subprocess.CREATE_NO_WINDOW)
+child.wait(timeout=10)
+print(child.pid, flush=True)
+sys.stdin.read()
+"""
+        with subprocess.Popen([sys._base_executable, '-c', code], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True,
+                              creationflags=subprocess.CREATE_NO_WINDOW) as launcher:
+            pid = int(launcher.stdout.readline())
+            self.assertIsNone(launcher.poll())
+            self.assertFalse(_installer_alive(launcher, pid))
+
+    def test_migration_cancel_releases_lock_while_parent_is_alive(self):
+        from app.data_location import migration_lock_path
+        from app.login_session import try_profile_lock
+        from app.update import DataMigrationWorker
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, UMEKO_DATA_DIR=temp):
+            anchor = Path(temp).resolve()
+            job = anchor / 'job.json'
+            with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'],
+                                  stdin=subprocess.PIPE,
+                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as parent:
+                worker = DataMigrationWorker(dict(anchor=str(anchor), parentPid=parent.pid), job, None)
+                progress = []
+                worker.progress.connect(progress.append)
+                worker.start()
+                try:
+                    self.wait(lambda: progress)
+                    self.assertEqual(progress[-1]['state'], 'waiting')
+                    lock = migration_lock_path(anchor)
+                    self.assertIsNone(try_profile_lock(lock))
+                    started = time.monotonic()
+                    Path(str(job) + '.cancel').touch()
+                    self.assertTrue(worker.wait(500))
+                    self.assertLess(time.monotonic() - started, .5)
+                    self.assertIsNone(parent.poll())
+                    self.assertEqual(worker.outcome, {'state': 'cancelled'})
+                    released = try_profile_lock(lock)
+                    self.assertIsNotNone(released)
+                    released.unlock()
+                finally:
+                    parent.stdin.close()
+                    worker.requestInterruption()
+                    worker.wait()
+
+    def test_posix_preflight_with_windows_target(self):
+        import signal
+        from types import SimpleNamespace
+        from app.windows_job import DedicatedJob
+
+        class Probe(QProcess):
+            if not hasattr(QProcess, 'setUnixProcessParameters'):
+                UnixProcessFlag = SimpleNamespace(CreateNewSession=object())
+
+                def setUnixProcessParameters(self, flags):
+                    self.flags = flags
+
+            def start(self, program, args):
+                self.args = args
+                super().start(sys.executable, ['-c', 'import time; time.sleep(10)' if cancel else 'pass'])
+
+        posix = SimpleNamespace(**vars(os))
+        posix.name = 'posix'
+        posix.killpg = Mock()
+        with (patch.object(sys, 'platform', 'win32'), patch('app.windows_job.os', posix),
+              patch('app.update.os', posix), patch('app.update.QProcess', Probe),
+              patch.object(signal, 'SIGKILL', 9, create=True), tempfile.TemporaryDirectory() as temp):
+            job = DedicatedJob()
+            self.assertIsNone(job._handle)
+            self.assertFalse(job.assign_pid(1))
+            self.assertFalse(job.active())
+            job.terminate()
+            job.close()
+            root = Path(temp)
+            host, updater, _ = self.setup_updater(root)
+            (root / 'installer-runtime').mkdir()
+            with patch.object(updater, '_finish_staging') as finish:
+                for cancel in (False, True):
+                    posix.killpg.side_effect = PermissionError if cancel else ProcessLookupError
+                    updater._preflight_installer()
+                    probe = updater._probe
+                    self.assertNotIn('--wait-for-job', probe.args)
+                    if hasattr(probe, 'flags'):
+                        self.assertIs(probe.flags, Probe.UnixProcessFlag.CreateNewSession)
+                    self.assertTrue(probe.waitForStarted())
+                    pid = probe.processId()
+                    if cancel:
+                        updater._cancel_probe()
+                        posix.killpg.assert_any_call(pid, signal.SIGKILL)
+                    self.wait(lambda: finish.called)
+                    posix.killpg.assert_called_with(pid, 0)
+                    finish.assert_called_once_with(not cancel, checked=True, tree_exited=not cancel)
+                    finish.reset_mock()
+                with patch.object(Probe, 'setUnixProcessParameters', None):
+                    updater._preflight_installer()
+                    finish.assert_called_once_with(False, checked=True)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows preflight job')
+    def test_preflight_job_errors_leave_unconfirmed_stage_intact(self):
+        from app.windows_job import DedicatedJob
+
+        class Probe(QProcess):
+            def start(self, program, args):
+                super().start(sys.executable, ['-c', 'import time; time.sleep(10)'])
+
+        for failure in ('terminate', 'query', 'both'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                host, updater, _ = self.setup_updater(root)
+                (root / 'installer-runtime').mkdir()
+                updater._silent = True
+                results = []
+                updater.stagingFinished.connect(results.append)
+                tree = DedicatedJob()
+                with (patch('app.update.DedicatedJob', return_value=tree),
+                      patch('app.update.QProcess', Probe),
+                      patch.object(tree, 'close', wraps=tree.close) as close,
+                      patch.object(tree, 'terminate', side_effect=OSError) as terminate,
+                      patch.object(tree, 'active', side_effect=OSError if failure != 'terminate' else None,
+                                   return_value=True) as active):
+                    updater._preflight_installer()
+                    probe = updater._probe
+                    self.assertTrue(probe.waitForStarted())
+                    with patch.object(probe, 'kill', wraps=probe.kill) as kill:
+                        if failure != 'query':
+                            updater._cancel_probe()
+                            terminate.assert_called_once()
+                        else:
+                            QProcess.kill(probe)
+                        self.wait(lambda: results)
+                        kill.assert_called()
+                    active.assert_called_once()
+                    close.assert_called()
+                    self.assertEqual(results, [False])
+                    self.assertIsNone(updater._probe)
+                    self.assertFalse(updater._silent)
+                    self.assertTrue(updater.job_file.exists())
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows preflight job')
+    def test_preflight_drain_timeout_preserves_stage_and_resumes_install(self):
+        from app.windows_job import DedicatedJob
+
+        class Probe(QProcess):
+            def start(self, program, args):
+                super().start(sys.executable, ['-c', 'pass'])
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            host, updater, _ = self.setup_updater(root)
+            (root / 'installer-runtime').mkdir()
+            updater._silent = True
+            results = []
+            updater.stagingFinished.connect(results.append)
+            release, download = {'version': 'v99.0.0'}, {'path': 'portable.zip'}
+            with (patch('app.update.QProcess', Probe),
+                  patch.object(DedicatedJob, 'active', return_value=True) as active,
+                  patch.object(updater, '_discard') as discard,
+                  patch.object(updater, '_prepare') as prepare):
+                updater._preflight_installer()
+                updater.install(release, download)
+                prepare.assert_not_called()
+                self.wait(lambda: results)
+                self.assertEqual(results, [False])
+                self.assertFalse(updater._silent)
+                self.assertIsNone(updater._probe)
+                discard.assert_not_called()
+                self.assertTrue(updater.job_file.exists())
+                prepare.assert_called_once_with(release, download, True, True)
+                polls = active.call_count
+                self.assertGreater(polls, 1)
+                QTest.qWait(60)
+                self.assertEqual(active.call_count, polls)
+
+    def test_immediate_retry_waits_for_cancelled_installer_lock(self):
+        self.exercise_staging('retry')
+
+    def test_click_during_staging_joins_worker_and_reuses_runtime(self):
+        self.exercise_staging('join')
+
+    def test_warm_click_preserves_preflighted_helper(self):
+        self.exercise_staging('warm')
+
+    def test_damaged_stage_is_replaced_before_launch(self):
+        for damage in ('missing', 'truncated', 'qml', 'manifest', 'archive', 'junction'):
+            if damage == 'junction' and os.name != 'nt':
+                continue
+            with self.subTest(damage=damage):
+                self.exercise_staging(damage)
+
+    def test_cold_click_fails_fast_after_silent_lock_wait_and_failed_preflight(self):
+        self.exercise_staging('contention')
+
+    def test_failed_preflight_discards_copy_and_manual_retry_succeeds(self):
+        self.exercise_staging('failed')
+
+    def test_target_change_during_preflight_reclaims_obsolete_job(self):
+        self.exercise_staging('invalidate')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows junction alias')
+    def test_staging_with_aliased_temp_path(self):
+        import _winapi
+        with tempfile.TemporaryDirectory() as temp:
+            alias = Path(temp) / 'alias'
+            target = Path(temp) / 'actual'
+            target.mkdir()
+            _winapi.CreateJunction(str(target), str(alias))
+            with patch.object(tempfile, 'tempdir', str(alias)):
+                self.exercise_staging('join')
+
+    def exercise_staging(self, scenario):
+        from types import SimpleNamespace
+        import shutil
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / 'Umeko'
+            root.mkdir()
+            host, updater, script = self.setup_updater(root)
+            host.store = SimpleNamespace(directory=base / 'profile', data={})
+            host.language = 'zh'
+            executable = root / 'Umeko.exe'
+            executable.write_bytes(b'app')
+            (root / 'build-info.json').write_text('{}')
+            runtime = Path(__file__).resolve().parents[1] / 'runtime'
+            for name in ('update-engine.mjs', 'update-cleanup.mjs'):
+                shutil.copyfile(runtime / name, script.with_name(name))
+            release = dict(version='v2')
+            download = dict(path=str(base / 'update.zip'), sha256='a' * 64)
+            Path(download['path']).write_bytes(b'package')
+            for name in ('PySide6/Qt6Network.dll', 'base_library.zip', 'app/qml/Installer.qml'):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'original')
+            original_python = sys.executable
+            node_executable_path = node_executable()
+            events = []
+            updater.changed.connect(events.append)
+            with (patch.object(sys, 'platform', 'win32'),
+                  patch.object(sys, 'frozen', True, create=True),
+                  patch.object(sys, 'executable', str(executable)),
+                  patch('app.update.node_executable', return_value=node_executable_path),
+                  patch('app.update.QStandardPaths.writableLocation', return_value=str(base / 'cache')),
+                  patch.object(updater, 'launch_installer') as launch):
+                lock = base / '.Umeko.update-lock'
+                if scenario == 'retry':
+                    from PySide6.QtCore import QTimer
+                    updater.timer = QTimer(updater)
+                    owner = """
+import {acquireUpdateLock} from './update-cleanup.mjs';
+const {held} = await acquireUpdateLock(process.argv[1], 'install');
+if (!held) throw Error('lock unavailable');
+console.log('locked');
+for await (const _ of process.stdin) break;
+await held.release();
+"""
+                    with subprocess.Popen([node_executable_path, '--input-type=module', '-e', owner, str(lock)],
+                                          cwd=script.parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as child:
+                        self.assertEqual(child.stdout.readline().strip(), b'locked')
+                        updater._installer = child
+                        updater._abort_handoff('cancelled')
+                        updater.install(release, download)
+                        updater.install(release, download)
+                        self.assertEqual(events[-1]['state'], 'preparing')
+                        self.assertTrue(events[-1]['busy'])
+                        self.assertIsNone(updater.process)
+                        self.assertTrue(lock.exists())
+                        child.stdin.close()
+                        self.wait(lambda: launch.called or updater.state == 'error')
+                        self.assertEqual(child.poll(), 0)
+                        self.assertNotEqual(updater.state, 'error', events)
+                        launch.assert_called_once_with()
+                    return
+                if scenario == 'contention':
+                    lock.mkdir()
+                updater.prestage(release, download)
+                if scenario == 'contention':
+                    self.assertTrue(json.loads(updater.job_file.read_text())['silentPrestage'])
+                    QTest.qWait(400)
+                    self.assertIsNotNone(updater.process)
+                    lock.rmdir()
+                staged = updater.job_file
+                self.assertEqual(events, [])
+                host.language = 'en'
+                results = []
+                updater.stagingFinished.connect(results.append)
+                if scenario != 'join':
+                    class Probe(QProcess):
+                        def start(self, program, args):
+                            if scenario == 'invalidate':
+                                updater.invalidate_staging()
+                                Probe.started_obsolete = staged.exists()
+                            failed = scenario in ('failed', 'contention')
+                            super().start(original_python, ['-c', 'raise SystemExit(%d)' % failed])
+
+                    with patch('app.update.QProcess', Probe):
+                        self.wait(lambda: not updater._silent)
+                    if scenario == 'invalidate':
+                        self.assertTrue(Probe.started_obsolete)
+                        self.wait(lambda: not staged.parent.exists())
+                        self.assertFalse(results)
+                        self.assertIsNone(updater._staged)
+                        return
+                    if scenario == 'contention':
+                        self.assertEqual(results, [False])
+                        lock.mkdir()
+                        started = time.monotonic()
+                        updater.install(release, download)
+                        self.assertFalse(json.loads(updater.job_file.read_text())['silentPrestage'])
+                        self.assertFalse((updater.job_file.parent / 'installer-runtime').exists())
+                        self.wait(lambda: updater.process is None)
+                        self.assertLess(time.monotonic() - started, 1)
+                        self.assertIn('Another Umeko update', updater.last_error)
+                        launch.assert_not_called()
+                        return
+                    self.assertEqual(results, [scenario != 'failed'])
+                    if scenario == 'failed':
+                        self.wait(lambda: not staged.parent.exists())
+                    else:
+                        helper = Path(json.loads(staged.read_text())['helperExe'])
+                        sentinel = helper.parent / 'warm'
+                        sentinel.touch()
+                        if scenario == 'missing':
+                            (helper.parent / 'PySide6/Qt6Network.dll').unlink()
+                        elif scenario == 'truncated':
+                            (helper.parent / 'base_library.zip').write_bytes(b'x')
+                        elif scenario == 'qml':
+                            (helper.parent / 'app/qml/Installer.qml').write_bytes(b'')
+                        elif scenario == 'manifest':
+                            staged.with_suffix('.json.prepared').write_text('{}')
+                        elif scenario == 'archive':
+                            Path(download['path']).write_bytes(b'changed package')
+                        elif scenario == 'junction':
+                            import _winapi
+                            directory = helper.parent / 'PySide6'
+                            directory.rename(base / 'outside')
+                            _winapi.CreateJunction(str(base / 'outside'), str(directory))
+                started = time.perf_counter()
+                with patch.object(updater, 'run', wraps=updater.run) as run:
+                    updater.install(release, download)
+                    if scenario in ('join', 'warm'):
+                        run.assert_not_called()
+                    else:
+                        run.assert_called_once_with('prepare')
+                latency = time.perf_counter() - started
+                self.assertTrue(events[-1]['busy'])
+                self.wait(lambda: updater.process is None and (launch.called or updater.state == 'error'))
+                self.assertNotEqual(updater.state, 'error', events)
+                launch.assert_called_once_with()
+                if scenario not in ('warm', 'join'):
+                    self.wait(lambda: not staged.parent.exists())
+                    self.assertNotEqual(updater.job_file, staged)
+                    return
+                if scenario == 'warm':
+                    print(f'Warm click to launch request: {latency * 1000:.2f} ms')
+                    self.assertTrue(sentinel.is_file())
+                self.assertEqual(updater.job_file, staged)
+                prepared = json.loads(staged.read_text())
+                self.assertEqual(prepared['language'], 'en')
+                self.assertEqual(Path(prepared['helperExe']).read_bytes(), b'app')
 
     def test_cancel_stops_the_worker_and_removes_partial_download(self):
         with tempfile.TemporaryDirectory() as temp:

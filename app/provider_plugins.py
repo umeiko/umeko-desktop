@@ -360,16 +360,25 @@ class ProviderPlugins(QObject):
 
     def _voice_cloning_uses(self, provider_id, owner=None):
         cloning = (self.c._voice_cloning if hasattr(self.c, '_voice_cloning') else getattr(self.c, 'voiceCloning', None))
-        if not cloning:
-            return False
-        return cloning.occupies(asset_id=provider_id, owner=owner)
+        occupies = getattr(cloning, 'occupies', None)
+        return callable(occupies) and occupies(asset_id=provider_id, owner=owner)
 
-    def _account_in_use(self, provider_id, owner=None):
+    def _account_in_use(self, provider_id, owner=None, *, automatic_login=None):
         paused = provider_id in self._paused_local
         owned_pause = paused and owner is not None and self._pause_owners.get(provider_id) == owner
-        return (provider_id in self.busy or (paused and not owned_pause) or provider_id in self._stopping_local
-                or self.leases.get(provider_id, 0) or self._voice_cloning_uses(provider_id, owner)
-                or self.c._models_busy(provider_id))
+        # Login holds exclusive management access and takes one worker lease.
+        login = (provider_id == automatic_login and provider_id in self.busy
+                 and provider_id in self._login_cancels)
+        models_busy = getattr(self.c, '_models_busy', None)
+        return ((provider_id in self.busy and not login) or (paused and not owned_pause)
+                or provider_id in self._stopping_local or self.leases.get(provider_id, 0) > int(login)
+                or self._voice_cloning_uses(provider_id, owner)
+                or (callable(models_busy) and models_busy(provider_id)))
+
+    def blocks_update(self, automatic_login):
+        with self.lock:
+            return any(self._account_in_use(p['id'], automatic_login=automatic_login)
+                       for p in self.c.store.data['providers'] if p['api'] == 'plugin')
 
     def local_activity(self, identifier):
         if identifier in self._stopping_local or identifier in self._paused_local:

@@ -2466,6 +2466,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if url:
             return {"id": uuid.uuid4().hex, "name": QUrl(url).host(), "kind": "web", "path": url, "url": url}
 
+    def hideForUpdate(self):
+        for window in QGuiApplication.topLevelWindows():
+            try:
+                name = window.objectName()
+                if (name == "mainWindow" or name.startswith("desktopPet")) and window.isVisible():
+                    window.hide()
+            except RuntimeError:
+                # A companion window can disappear during shutdown.
+                continue
+
     @Slot()
     def activateChatWindow(self):
         window = next((w for w in QGuiApplication.topLevelWindows() if w.objectName() == "mainWindow"), None)
@@ -6440,17 +6450,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._auto_resume_queue.extend(background_to_resume)
             self._auto_resume_drain_timer.start(50)
 
-    def close(self, *, reason="app_exit"):
-        if self._app_about._preview is not None:
-            self._app_about._preview.cancel()
-        self._chat_search.close()
-        self.piManagement.cancelInstall()
-        self.piManagement.cancel_mcp_test()
-        if self._closing:
-            return
-        self._auto_resume_timer.stop()
-        self._auto_resume_drain_timer.stop()
-        self._auto_resume_queue.clear()
+    def persist_shutdown_recovery(self, reason):
         active_snapshots = [
             self._recovery_record_snapshot(record)
             for record in self._pool.records.values()
@@ -6460,10 +6460,25 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             and self._is_recoverable_record(record)
         ]
         if active_snapshots:
+            self._task_recovery.mark_shutdown(active_snapshots, reason=reason)
+
+    def close(self, *, reason="app_exit"):
+        if self._closing:
+            return
+        if reason != "update_restart" or not getattr(self, "_update_recovery_saved", False):
             try:
-                self._task_recovery.mark_shutdown(active_snapshots, reason=reason)
+                self.persist_shutdown_recovery(reason)
             except OSError:
-                pass
+                if reason == "update_restart":
+                    raise
+        if self._app_about._preview is not None:
+            self._app_about._preview.cancel()
+        self._chat_search.close()
+        self.piManagement.cancelInstall()
+        self.piManagement.cancel_mcp_test()
+        self._auto_resume_timer.stop()
+        self._auto_resume_drain_timer.stop()
+        self._auto_resume_queue.clear()
         self._closing = True
         self._sidebar_inputs = None
         if self._briefing_playback is not None:
