@@ -986,6 +986,16 @@ export async function windowsProcessGuard(job, jobFile) {
       if (!['exited','timeout'].includes(result.state)) throw Error('Invalid Windows process wait result');
       return result.state === 'exited';
     },
+    async stopUmekoProcesses() {
+      const result = await request('stop-umeko', 4000, {
+        installerPid: job.installerPid, profileDir: job.profileDir,
+        matchNames: job.matchUmekoNames !== false,
+        excludePids: [process.pid, child.pid],
+        excludeDirs: [job.cache, path.join(path.dirname(jobFile),'installer-runtime')].filter(Boolean),
+      });
+      if (result.state !== 'cleaned') throw Error('Invalid Windows cleanup result');
+      return result.exited;
+    },
     async blockers() {
       const result = await request('blockers');
       if (result.state !== 'blockers' || !Array.isArray(result.names)) throw Error('Invalid Windows process query result');
@@ -1105,13 +1115,104 @@ export function verifyMacAppSignature(payload, language, run = spawnSync) {
     : '解包后的 macOS 应用签名校验失败，已保留当前版本。');
 }
 
+const validPid = pid => Number.isSafeInteger(pid) && pid > 1 && pid <= 0x7fffffff;
+function safePosixRoot(dir) {
+  if (typeof dir !== 'string' || !path.posix.isAbsolute(dir)) return false;
+  const root = path.posix.resolve(dir);
+  return !['/', '/usr', '/usr/local', '/opt', '/Applications', '/tmp', '/home', '/Users'].includes(root)
+    && !/^\/(?:System|Library|etc|dev|proc|sys|bin|sbin|usr\/(?:local\/)?(?:bin|sbin|lib))(\/|$)/.test(root);
+}
+
+function posixProcesses() {
+  const rows = [];
+  if (process.platform === 'linux') {
+    // procfs supplies exact executable paths and start ticks even without ps.
+    let entries;
+    try {entries = fs.readdirSync('/proc');} catch {return [];}
+    for (const entry of entries) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        const stat = fs.readFileSync('/proc/'+entry+'/stat','utf8');
+        const fields = stat.slice(stat.lastIndexOf(')')+2).split(' ');
+        const image = fs.readlinkSync('/proc/'+entry+'/exe');
+        const row = {pid:Number(entry), ppid:Number(fields[1]), start:fields[19], image};
+        rows.push(row);
+        // Only a direct script argument identifies a runtime. Paths opened
+        // by editors or mentioned in shell command strings are not ownership.
+        if (/\/(node|python[\d.]*|bash|sh)$/.test(image))
+          row.script = fs.readFileSync('/proc/'+entry+'/cmdline','utf8').split('\0')[1];
+      } catch {}
+    }
+    return rows;
+  }
+  const result = spawnSync('/bin/ps', ['-axww', '-o', 'pid=,ppid=,lstart=,comm='],
+    {encoding:'utf8', timeout:1500, maxBuffer:8*1024*1024, env:{...process.env, LC_ALL:'C'}});
+  for (const line of result.stdout?.split('\n') || []) {
+    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(.+)$/);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    rows.push({pid, ppid:Number(match[2]), start:match[3], image:match[4]});
+  }
+  return rows;
+}
+
+export function posixCleanupTargets(job, rows, parent) {
+  const roots = [job.installDir].filter(safePosixRoot);
+  if (!roots.length) return [];
+  if (safePosixRoot(job.profileDir)) {
+    for (const sub of ['local-capabilities','desktop-plugins','provider-plugins'])
+      roots.push(path.posix.join(job.profileDir,sub));
+  }
+  const under = (dir,file) => file && path.posix.isAbsolute(file) && path.posix.resolve(file).startsWith(path.posix.resolve(dir)+'/');
+  const protectedDirs = [job.cache,job.runtimeDir].filter(dir => typeof dir === 'string' && path.posix.isAbsolute(dir));
+  const excluded = new Set([process.pid, job.installerPid].filter(validPid));
+  const parents = new Map(rows.map(row => [row.pid,row.ppid]));
+  for (const pid of excluded) {
+    const ancestor = parents.get(pid);
+    if (validPid(ancestor)) excluded.add(ancestor);
+  }
+  const runtime = new Set([process.pid, job.installerPid].filter(validPid));
+  for (const pid of runtime) for (const row of rows) if (row.ppid === pid) runtime.add(row.pid);
+  return rows.filter(row => {
+    if (!validPid(row.pid) || runtime.has(row.pid)
+        || protectedDirs.some(dir => under(dir,row.image) || under(dir,row.script))) return false;
+    if (row.pid === job.parentPid)
+      return parent && row.start === parent.start && row.image === parent.image
+        && (!excluded.has(row.pid) || parents.get(job.installerPid) === row.pid);
+    return !excluded.has(row.pid) && roots.some(dir => under(dir,row.image) || under(dir,row.script));
+  });
+}
+
+function alive(pid) {
+  if (!validPid(pid)) return false;
+  try {process.kill(pid,0); return true;} catch (error) {return error.code === 'EPERM';}
+}
+
+async function stopPosix(job, parent) {
+  const targets = posixCleanupTargets(job, posixProcesses(), parent);
+  const signal = (pid, name) => {try {process.kill(pid,name);} catch {}};
+  for (const {pid} of targets) signal(pid,'SIGTERM');
+  const until = Date.now()+1500;
+  while (targets.some(row => alive(row.pid)) && Date.now()<until) await sleep(50);
+  if (targets.some(row => alive(row.pid))) {
+    const current = posixCleanupTargets(job, posixProcesses(), parent);
+    for (const row of current) {
+      if (targets.some(old => old.pid === row.pid && old.start === row.start && old.image === row.image))
+        signal(row.pid,'SIGKILL');
+    }
+    const deadline = Date.now()+500;
+    while (alive(job.parentPid) && Date.now()<deadline) await sleep(50);
+  }
+  return !alive(job.parentPid);
+}
+
 export async function install(job, jobFile, options = {}) {
   const installDir = await fsp.realpath(job.installDir);
   const {held} = await acquireUpdateLock(updateLockPath(installDir),'install',{wait:options.lockWait ?? 0});
   if (!held) throw Error(updateLockBusyMessage(job.language));
   let guard;
   try {
-    guard = options.guard || (process.platform === 'win32' ? await windowsProcessGuard(job,jobFile) : undefined);
+    guard = options.guard || (process.platform === 'win32' ? await windowsProcessGuard({...job,installDir},jobFile) : undefined);
     await installWithGuard(job,jobFile,installDir,guard,options.onBlocked);
     // The interactive UI owns relaunch. Keep the destination reserved until
     // it starts the new app or closes without launching it.
@@ -1125,20 +1226,55 @@ async function installWithGuard(job, jobFile, installDir, guard, onBlocked) {
   // Commit is atomically published before parent shutdown. Never clear an
   // early commit on startup, and check cancellation again after the wait.
   status('waiting','正在等待主程序与所有 agent 退出…');
-  const until = Date.now() + 120000;
-  if (guard) {
+  const checkCancel = async () => {
     if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
-    if (!await guard.wait(Math.max(0,until-Date.now()))) throw Error(job.language === 'en' ?
-      'The previous version has not fully exited. Restart your computer before updating again.' :
-      '旧版本进程没有完全退出，请重启电脑后再更新。');
-  } else while (true) {
-    if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
-    try {process.kill(job.parentPid,0);} catch (error) {if (error.code === 'ESRCH') break; throw error;}
-    if (Date.now() > until) throw Error('主程序尚未退出，未修改安装文件。请关闭其他窗口后重试。');
-    await sleep(75);
+  };
+  const parent = !guard && alive(job.parentPid)
+    ? posixProcesses().find(row => row.pid === job.parentPid) : undefined;
+  const handoffDeadline = Date.now()+120000;
+  while (!await exists(jobFile+'.commit')) {
+    await checkCancel();
+    if (Date.now() >= handoffDeadline || (guard ? await guard.wait(75) : !alive(job.parentPid))) {
+      if (!await exists(jobFile+'.commit')) throw Error('主程序未确认安装交接，未修改现有版本。');
+      break;
+    }
+    if (!guard) await sleep(75);
   }
-  if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
-  if (!await exists(jobFile+'.commit')) throw Error('主程序未确认安装交接，未修改现有版本。');
+  await checkCancel();
+  const grace = Number.isFinite(job.parentGraceMs) ? Math.max(0,Math.min(30000,Math.trunc(job.parentGraceMs))) : 8000;
+  const deadline = Date.now()+grace;
+  const parentError = job.language === 'en' ?
+    'The previous version has not fully exited. Restart your computer before updating again.' :
+    '旧版本进程没有完全退出，请重启电脑后再更新。';
+  if (guard) {
+    if (!await guard.wait(grace) && !guard.stopUmekoProcesses) throw Error(parentError);
+  } else {
+    while (alive(job.parentPid) && Date.now()<deadline) {
+      await checkCancel();
+      await sleep(75);
+    }
+  }
+  const cleanup = async () => {
+    await checkCancel();
+    status('cleaning', job.language === 'en' ? 'Stopping background Umeko processes…' : '正在清理后台 Umeko 及相关进程…');
+    const exited = guard ? await guard.stopUmekoProcesses?.() : await stopPosix({
+      ...job,installDir,runtimeDir:path.join(path.dirname(jobFile),'installer-runtime'+(process.platform==='darwin'?'.app':'')),
+    },parent);
+    if (exited === false) {
+      if (!guard || !onBlocked) throw Error(parentError);
+      // A higher-integrity parent may still own the directory. Only the
+      // interactive stop action may request elevation.
+      while (!await guard.wait(0)) {
+        const blockers = await guard.blockers();
+        const message = blockers.length ? (job.language === 'en'
+          ? `The installation folder is being used by: ${blockers.join(', ')}. Close them and try again.`
+          : `安装目录正被这些程序使用：${blockers.join('、')}。请关闭它们后重试。`) : parentError;
+        const error = Object.assign(Error(message), {blockers});
+        if (!await onBlocked(error,{guard, language:job.language})) throw error;
+      }
+    }
+  };
+  await cleanup();
   let stage, backup, outcome, moved = false, activated = false;
   const renameOptions = {guard,language:job.language};
   try {
@@ -1167,6 +1303,7 @@ async function installWithGuard(job, jobFile, installDir, guard, onBlocked) {
       status('verifying',job.language === 'en' ? 'Verifying app signature…' : '正在校验应用签名…',0.8);
       verifyMacAppSignature(payload, job.language);
     }
+    await cleanup();
     backup = installDir + '.previous-' + randomUUID();
     status('installing','正在安装新版本…',0.9);
     // Wait for a manual retry only while the old installation is still intact.

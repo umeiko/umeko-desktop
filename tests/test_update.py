@@ -108,7 +108,7 @@ runpy.run_path('main.py', run_name='__main__')
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             job = root / 'job.json'
-            job.write_text('{"autoLaunch":false}')
+            job.write_text(json.dumps(dict(autoLaunch=False, profileDir=str(root))))
             (root / 'runtime').mkdir()
             (root / 'runtime/update-engine.mjs').write_text('process.exit(1)')
             for missing in (True, False):
@@ -122,6 +122,9 @@ runpy.run_path('main.py', run_name='__main__')
                     installer.begin()
                 self.wait(lambda: installer.status['state'] == 'error')
                 installer.windowRendered()
+                saved = json.loads(job.read_text())
+                self.assertEqual(saved['installerPid'], os.getpid())
+                self.assertEqual(saved['profileDir'], str(root))
                 self.assertFalse(Path(str(job) + '.ready').exists())
                 self.assertTrue(json.loads(failed.read_text())['message'])
 

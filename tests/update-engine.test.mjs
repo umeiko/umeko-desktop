@@ -11,7 +11,7 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
-import {selectAsset, download, install, prepare, platformKey, safeName, windowsProcessGuard, renameRetry, verifyMacAppSignature} from '../runtime/update-engine.mjs';
+import {selectAsset, download, install, prepare, platformKey, safeName, windowsProcessGuard, renameRetry, verifyMacAppSignature, posixCleanupTargets} from '../runtime/update-engine.mjs';
 import {acquireUpdateLock, cleanupStartup} from '../runtime/update-cleanup.mjs';
 
 const sha = b => createHash('sha256').update(b).digest('hex');
@@ -80,7 +80,8 @@ async function fixture(t, bytes, suffix='.zip') {
   const installDir=path.join(base,'installed'); await fs.mkdir(installDir); await fs.writeFile(path.join(installDir,exe),'old app');
   const archive=path.join(base,'update'+suffix);await fs.writeFile(archive,bytes);
   const child=spawn(process.execPath,['-e','']); await once(child,'exit');
-  const job={installDir,executable:path.join(installDir,exe),archive,sha256:sha(bytes),version,payloadRelative:'UmekoCpp',resourceRelative:'',parentPid:child.pid};
+  // Never close a developer’s installed copy when exercising a temporary bundle.
+  const job={installDir,matchUmekoNames:false,executable:path.join(installDir,exe),archive,sha256:sha(bytes),version,payloadRelative:'UmekoCpp',resourceRelative:'',parentPid:child.pid};
   const jobFile=path.join(base,'job.json');await fs.writeFile(jobFile,JSON.stringify(job));await fs.writeFile(jobFile+'.commit','{}');return {base,job,jobFile};
 }
 
@@ -402,12 +403,82 @@ test('Windows parent handle remains unsignaled after exit code is set; timeout l
     const message=language==='en' ? 'The previous version has not fully exited. Restart your computer before updating again.' :
       '旧版本进程没有完全退出，请重启电脑后再更新。';
     await assert.rejects(install(job,jobFile,{guard}), error=>error.message===message);
-    assert.ok(waited>119000 && waited<=120000);
+    assert.equal(waited,8000);
     assert.equal(closed,true);
     assert.equal(await fs.readFile(job.executable,'utf8'),'old app');
     assert.deepEqual(await fs.readdir(base),before);
     console.log(`parent-timeout (${language}): ${message}; installation unchanged`);
   }
+});
+
+test('cleanup protects the installer, stops the hung parent and clears a late worker before swap',async t=>{
+  const {job,jobFile,base}=await fixture(t,zip(entries()));
+  const workers=[];
+  async function launch(executable,cwd) {
+    const child=spawn(executable,['-e',"process.on('SIGTERM',()=>{});console.log('ready');setInterval(()=>{},1000)"],
+      {cwd,windowsHide:true});
+    workers.push(child);
+    await once(child.stdout,'data');
+    return child;
+  }
+  const worker=path.join(job.installDir,path.basename(process.execPath));
+  await fs.copyFile(process.execPath,worker);
+  try {
+    const parent=await launch(process.execPath,base);
+    const installer=await launch(process.execPath,base);
+    Object.assign(job,{parentPid:parent.pid,parentGraceMs:200,installerPid:installer.pid});
+    const first=await launch(worker,job.installDir);
+    if (process.platform!=='win32') {
+      // The installer runs separately so these workers are not its own children.
+      await fs.writeFile(jobFile,JSON.stringify(job));
+      const engine=spawn(process.execPath,[fileURLToPath(new URL('../runtime/update-engine.mjs',import.meta.url)),
+        'install',jobFile],{windowsHide:true});
+      workers.push(engine);
+      let output='';
+      engine.stdout.on('data',data=>{output+=data;});
+      assert.deepEqual(await once(engine,'exit'),[0,null],output);
+      assert.doesNotMatch(output,/"blocked"/);
+      assert.equal(parent.signalCode,'SIGKILL');
+      assert.equal(first.signalCode,'SIGKILL');
+      assert.equal(installer.signalCode,null);
+      assert.equal(await fs.readFile(job.executable,'utf8'),'new app');
+      return;
+    }
+    let late;
+    const read=fs.readFile;
+    t.mock.method(fs,'readFile',async (file,...args)=>{
+      if(path.basename(file)==='build-info.json' && !late) {
+        assert.notEqual(first.exitCode ?? first.signalCode,null);
+        late=await launch(worker,job.installDir);
+      }
+      return read(file,...args);
+    });
+    await install(job,jobFile,{onBlocked(){assert.fail('automatic cleanup must precede rename');}});
+    assert.notEqual(parent.exitCode ?? parent.signalCode,null);
+    assert.notEqual(late.exitCode ?? late.signalCode,null);
+    assert.equal(installer.exitCode,null);
+    assert.equal(installer.signalCode,null);
+    assert.equal(await fs.readFile(job.executable,'utf8'),'new app');
+  } finally {
+    for(const child of workers) if(child.exitCode===null && child.signalCode===null) {
+      const exit=once(child,'exit');child.kill('SIGKILL');await exit;
+    }
+  }
+});
+
+test('POSIX cleanup limits matches to executable paths and protects the installer tree',()=>{
+  const job={installDir:'/apps/Umeko',installerPid:42,cache:'/apps/Umeko/cache',profileDir:'/user/profile'};
+  const rows=[
+    [1,0,'/apps/Umeko/app'],[42,41,'/apps/Umeko/app'],[43,42,'/apps/Umeko/node'],
+    [44,1,'/apps/Umeko/cache/node'],[45,1,'/apps/Umeko/node'],[46,1,'/apps/Umeko2/node'],
+    [47,1,'/user/profile/provider-plugins/tool'],[48,1,'/usr/bin/editor'],[41,1,'/apps/Umeko/app'],
+  ].map(([pid,ppid,image])=>({pid,ppid,image}));
+  rows.push({pid:49,ppid:1,image:'/usr/bin/node',script:'/apps/Umeko/tool.js'},
+    {pid:50,ppid:1,image:'/usr/bin/node',script:'/apps/Umeko/cache/installer.js'},
+    {pid:51,ppid:1,image:'/usr/bin/node',script:'/apps/Umeko/../editor.js'});
+  assert.deepEqual(posixCleanupTargets(job,rows).map(row=>row.pid),[45,47,49]);
+  assert.deepEqual(posixCleanupTargets(job,[]),[]);
+  for(const installDir of ['','/','relative']) assert.deepEqual(posixCleanupTargets({...job,installDir},rows),[]);
 });
 
 test('Windows installer holds the live parent handle until termination before replacing files', {skip:process.platform!=='win32'}, async t=>{
@@ -470,6 +541,8 @@ test('Windows guard stopBlockers terminates locking process so rename succeeds w
   t.after(()=>guard.close());
   try {
     assert.equal(await guard.wait(0),true);
+    await guard.stopUmekoProcesses();
+    assert.equal(holder.exitCode,null);
     const target=path.join(base,'renamed-after-stop');
     let stoppedViaCallback=false;
     await renameRetry(job.installDir,target,{

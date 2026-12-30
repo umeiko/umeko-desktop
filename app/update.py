@@ -941,6 +941,8 @@ class UpdateInstaller(QObject):
                 self.worker.start()
                 return
             self.remember_archive()
+            self.job["installerPid"] = os.getpid()
+            save_job(self.job_file, self.job)
             self.process.start(node_executable(), [str(self.root / 'runtime/update-engine.mjs'),
                                                    'install', str(self.job_file), '--interactive', '--hold-for-launch'])
         except (OSError, ValueError, RuntimeError) as error:

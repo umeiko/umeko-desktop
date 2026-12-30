@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -74,6 +75,13 @@ class ProcessLayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, "32-bit helper"):
             api._current_directory(222)
         api._query_peb.assert_not_called()
+
+    def test_reused_parent_pid_cannot_claim_an_older_child(self):
+        self.assertEqual(update_windows._descendants(
+            {10}, {11: 10, 12: 10, 13: 11, 14: 12, 15: 10},
+            {10: 20, 11: 19, 12: 20, 13: 21, 14: 22}, set()), {10, 12, 14})
+        for root in ("", "C:\\", "relative", os.environ.get("SystemRoot", "C:\\Windows")):
+            self.assertFalse(update_windows._safe_root(root))
 
     def test_exit_code_does_not_substitute_for_signaled_handle(self):
         api = object.__new__(update_windows.WindowsAPI)
@@ -221,6 +229,75 @@ class NativeProcessTests(unittest.TestCase):
         if child.poll() is None:
             child.terminate()
         child.wait(timeout=10)
+
+    def test_auto_cleanup_owns_tree_and_managed_helpers_but_not_cwd(self):
+        base = Path(self.workspace.name)
+        install, profile = base / "app", base / "profile"
+        runtime = install / "installer-runtime"
+        node = shutil.which("node")
+        self.assertIsNotNone(node)
+
+        def launch(directory, script="setInterval(()=>{},1000)", name="worker.exe"):
+            directory.mkdir(parents=True, exist_ok=True)
+            exe = directory / name
+            if not exe.exists():
+                shutil.copyfile(node, exe)
+            child = subprocess.Popen([exe, "-e", script, node], stdout=subprocess.PIPE,
+                                     creationflags=subprocess.CREATE_NO_WINDOW)
+            self.addCleanup(child.stdout.close)
+            self.addCleanup(self._stop_child, child)
+            return child
+
+        script = """
+            const next = Number(process.argv[2] || 0);
+            console.log(process.pid);
+            if(next < 2) require('node:child_process').spawn(process.argv[1],
+                ['-e',process._eval,process.argv[1],String(next+1)],{stdio:'inherit',windowsHide:true});
+            setTimeout(()=>process.exit(2),15000);
+        """
+        tree = launch(install, script)
+        handles, tree_pids = [], set()
+        for _ in range(3):
+            pid = int(tree.stdout.readline())
+            tree_pids.add(pid)
+            handle = self.api.open_parent(pid)
+            self.addCleanup(self.api.close, handle)
+            self.addCleanup(self.api.wait, handle, 2000)
+            self.addCleanup(self.api.kernel32.TerminateProcess, handle, 1)
+            handles.append(handle)
+        managed = launch(profile / "local-capabilities")
+        excluded = launch(install)
+        active = launch(runtime, name="Umeko.exe")
+        other = launch(base / "other", name="uMeKo.exe")
+        helper = launch(base / "other", name="umeko-cua.exe")
+        installer = launch(install, """
+            const child = require('node:child_process').spawn(process.execPath,
+                ['-e','setTimeout(()=>{},15000)'], {windowsHide:true});
+            console.log(child.pid);
+        """)
+        descendant = int(installer.stdout.readline())
+        handle = self.api.open_parent(descendant)
+        self.addCleanup(self.api.close, handle)
+        self.addCleanup(self.api.wait, handle, 2000)
+        self.addCleanup(self.api.kernel32.TerminateProcess, handle, 1)
+        external = self._child(install)
+        # Limit global executable-name matching to real processes started by this test.
+        records = list(self.api._process_records())
+        owned = tree_pids | {os.getpid(), os.getppid(), descendant, installer.pid, managed.pid,
+                             external.pid, other.pid, helper.pid, active.pid, excluded.pid}
+        with patch.object(self.api, "_process_records", return_value=[r for r in records if r[0] in owned]):
+            self.api.stop_umeko_processes(str(install), profile_dir=str(profile),
+                                          installer_pid=installer.pid, exclude_pids=[excluded.pid],
+                                          exclude_dirs=[str(runtime)])
+        self.assertEqual(self.api.wait(handle, 0), "timeout")
+        self.assertIsNotNone(other.wait(timeout=2))
+        self.assertIsNotNone(helper.wait(timeout=2))
+        for handle in handles:
+            self.assertEqual(self.api.wait(handle, 1000), "exited")
+        self.assertIsNotNone(managed.wait(timeout=2))
+        for survivor in (excluded, active, external, installer):
+            self.assertIsNone(survivor.poll())
+        self.assertTrue({os.getpid(), os.getppid()} <= self.api._excluded_pids())
 
     def test_real_process_handle_waits_for_termination(self):
         child = self._child(self.workspace.name)
