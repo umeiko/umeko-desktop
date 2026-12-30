@@ -286,27 +286,40 @@ export function createEditToolDefinition(cwd, {operations = defaultOperations} =
 }
 
 // Pi resolves the workspace path and serializes this entire operation with edit.
-async function writeText(target, content) {
+async function writeText(target, content, signal, {readExisting = readFile, acp}) {
+  signal?.throwIfAborted();
   let bytes;
   try {
-    bytes = await readFile(target);
+    bytes = await readExisting(target);
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    return writeFile(target, content, 'utf8');
   }
-  const file = decodeEditableText(bytes, target);
-  let balance = 0;
-  for (let i = 0; i < file.text.length; i++) {
-    if (file.text[i] === '\n') balance += file.text[i - 1] === '\r' ? 1 : -1;
+  signal?.throwIfAborted();
+  let output = content;
+  if (bytes) {
+    const file = decodeEditableText(bytes, target, acp);
+    signal?.throwIfAborted();
+    // Use the first original line ending, including lone CR. Without one keep incoming endings.
+    const eol = file.text.match(/\r\n?|\n/)?.[0];
+    const body = content.replace(/^\ufeff/, '');
+    output = file.encode(eol ? normalizeToLF(body).replaceAll('\n', eol) : body);
   }
-  const lf = normalizeToLF(content.replace(/^\ufeff/, ''));
-  await writeFile(target, file.encode(balance > 0 ? lf.replaceAll('\n', '\r\n') : lf));
+  signal?.throwIfAborted();
+  await writeFile(target, output);
 }
 
-export function editToolExtension(pi) {
-  pi.registerTool(createEditToolDefinition(process.cwd()));
-  pi.registerTool(createWriteToolDefinition(process.cwd(), {operations: {
-    mkdir: dir => mkdir(dir, {recursive: true}),
-    writeFile: writeText,
-  }}));
+export function editToolExtension(pi, options = {}) {
+  const cwd = process.cwd();
+  pi.registerTool(createEditToolDefinition(cwd));
+  pi.registerTool({
+    ...createWriteToolDefinition(cwd),
+    execute(id, input, signal, update, ctx) {
+      // Pi's operations interface omits the signal. Bind it per invocation, even while queued.
+      const tool = createWriteToolDefinition(cwd, {operations: {
+        mkdir: dir => mkdir(dir, {recursive: true}),
+        writeFile: (target, content) => writeText(target, content, signal, options),
+      }});
+      return tool.execute(id, input, signal, update, ctx);
+    },
+  });
 }

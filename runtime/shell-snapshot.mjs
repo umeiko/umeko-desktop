@@ -12,33 +12,23 @@ const marker = "\0UMEKO_SHELL_ENV\0";
 const captureOptions = { timeout: 10_000, maxBuffer: 2 * 1024 * 1024, windowsHide: true };
 const powershellEncoding = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false);";
 const windows = process.platform === "win32";
-const coreNames = new Map(["SystemDrive", "SystemRoot", "WINDIR", "ProgramData", "LOCALAPPDATA",
-  "APPDATA", "USERPROFILE", "TEMP", "TMP", "ComSpec"].map(name => [name.toUpperCase(), name]));
 const reference = /%([^%]+)%/g;
 const privateName = /(?:API_KEY|TOKEN|PASSWORD|SECRET|_AK|_SK|_SECRET_KEY)$/i;
 const defaults = {
-  SYSTEMDRIVE: "C:", SYSTEMROOT: "%SystemDrive%\\Windows", WINDIR: "%SystemRoot%",
-  PROGRAMDATA: "%SystemDrive%\\ProgramData", USERPROFILE: "%HOMEDRIVE%%HOMEPATH%",
-  LOCALAPPDATA: "%USERPROFILE%\\AppData\\Local", APPDATA: "%USERPROFILE%\\AppData\\Roaming",
-  TEMP: "%LOCALAPPDATA%\\Temp", TMP: "%TEMP%", COMSPEC: "%SystemRoot%\\System32\\cmd.exe",
+  SystemDrive: "C:", SystemRoot: "%SystemDrive%\\Windows", WINDIR: "%SystemRoot%",
+  ComSpec: "%SystemRoot%\\System32\\cmd.exe", ProgramData: "%SystemDrive%\\ProgramData",
+  USERPROFILE: "%SystemDrive%\\Users\\Default", LOCALAPPDATA: "%USERPROFILE%\\AppData\\Local",
+  APPDATA: "%USERPROFILE%\\AppData\\Roaming", TEMP: "%LOCALAPPDATA%\\Temp", TMP: "%TEMP%",
 };
+const coreNames = new Map(Object.keys(defaults).map(name => [name.toUpperCase(), name]));
+const pathKeys = new Set(["PATH", "PATHEXT", "PSMODULEPATH", "PUBLIC", "ALLUSERSPROFILE",
+  "COMMONPROGRAMFILES", "PROGRAMFILES", "PROGRAMFILES(X86)", "COMMONPROGRAMFILES(X86)", "HOMEPATH", "HOMEDRIVE"]);
+const clean = value => value && value.length <= 32767 && !/%[^%]+%/.test(value);
 
-function expandPath(value, source) {
-  const seen = new Set();
-  for (let depth = 0; depth < 16 && value.includes("%") && !seen.has(value); depth++) {
-    seen.add(value);
-    const next = value.replace(reference, (match, key) =>
-      privateName.test(key) ? match : source.get(key.toUpperCase()) ?? match);
-    if (next.length > 32767) break;
-    value = next;
-  }
-  return value;
-}
-
-// Look up inherited values without copying filtered keys into the child.
-export function windowsEnvironment(values, parent = process.env) {
-  const inherited = new Map(Object.entries(parent).map(([key, value]) => [key.toUpperCase(), value]));
-  const merged = new Map(inherited);
+// Partial registry overlays must not introduce absent keys into the snapshot.
+export function windowsEnvironment(values, parent = process.env, {full = true, expandable = new Set()} = {}) {
+  const base = new Map(Object.entries(parent).map(([key, value]) => [key.toUpperCase(), value]));
+  const merged = new Map(base);
   const rows = new Map();
   for (const [name, value] of Object.entries(values)) {
     if (value === undefined) continue;
@@ -46,27 +36,51 @@ export function windowsEnvironment(values, parent = process.env) {
     rows.set(key, coreNames.get(key) ?? name);
     merged.set(key, String(value));
   }
-  // Repair core references before expanding PATH and other dependent folders.
-  for (const key of coreNames.keys()) {
-    if (!rows.has(key)) continue;
-    let value = expandPath(merged.get(key), merged);
-    if (!value || /%[^%]+%/.test(value)) {
-      value = expandPath(inherited.get(key) || "", inherited);
+  const resolving = new Set();
+  const invalid = Symbol("invalid expansion");
+  let remaining;
+  function resolve(key, raw) {
+    if (resolving.has(key) || resolving.size >= 16 || raw.length > 32767 || --remaining < 0) throw invalid;
+    resolving.add(key);
+    try {
+      let size = raw.length;
+      return raw.replace(reference, (match, name) => {
+        const ref = name.toUpperCase();
+        if (privateName.test(ref) || !merged.has(ref)) return match;
+        const value = ref === key ? base.get(key) : resolve(ref, merged.get(ref));
+        if (ref === key && !clean(value)) throw invalid;
+        size += value.length - match.length;
+        if (size > 32767) throw invalid;
+        return value;
+      });
+    } finally {
+      resolving.delete(key);
     }
-    if (!value || /%[^%]+%/.test(value)) value = expandPath(defaults[key], merged);
-    if (value && !/%[^%]+%/.test(value)) merged.set(key, value);
-    else merged.delete(key);
   }
-  const result = [];
-  for (const [key, name] of rows) {
-    if (!merged.has(key)) continue;
-    let value = merged.get(key);
-    if (!privateName.test(key) && (key.endsWith("PATH") || /^%[^%]+%(?:[\\/]|$)/.test(value))) {
-      value = expandPath(value, merged);
+  function expand(key, raw) {
+    remaining = 32767;
+    try { return resolve(key, raw); }
+    catch (error) {
+      if (error !== invalid) throw error;
+      return clean(base.get(key)) ? base.get(key) : raw;
     }
-    result.push([name, value]);
   }
-  return Object.fromEntries(result);
+  for (const [key, name] of coreNames) {
+    const pattern = key === "SYSTEMDRIVE" ? /^[A-Za-z]:$/ : /^[A-Za-z]:[\\/]/;
+    for (const raw of [merged.get(key), base.get(key), defaults[name]]) {
+      const value = expand(key, raw ?? "");
+      if (clean(value) && pattern.test(value)) {
+        merged.set(key, value);
+        break;
+      }
+    }
+    if (full) rows.set(key, name);
+  }
+  return Object.fromEntries(Array.from(rows, ([key, name]) => {
+    const raw = merged.get(key);
+    const allowed = !coreNames.has(key) && !privateName.test(key) && (pathKeys.has(key) || expandable.has(key));
+    return [name, allowed ? expand(key, raw) : raw];
+  }));
 }
 export const blockedShellEnvKey = key =>
   /API_KEY$|ACCESS_TOKEN$|_(AK|SK|SECRET_KEY|SECURITY_TOKEN)$|^NODE_(OPTIONS|PATH)$/i.test(key);
@@ -136,18 +150,64 @@ export function parseCapturedEnvironment(stdout) {
 }
 
 const registryScript = powershellEncoding + String.raw`
-  $separator = [char]0
-  [Console]::Write([string]$separator + "UMEKO_SHELL_ENV" + $separator)
-  $machine = [Environment]::GetEnvironmentVariables("Machine")
-  $user = [Environment]::GetEnvironmentVariables("User")
-  $userPath = $user["Path"]
-  $user.Remove("Path")
-  foreach ($name in $user.Keys) { $machine[$name] = $user[$name] }
-  $machine["Path"] = (@($machine["Path"], $userPath) -ne $null) -join ";"
-  foreach ($name in $machine.Keys) {
-    [Console]::Write($name + "=" + $machine[$name] + $separator)
+  $ErrorActionPreference = "Stop"
+  function Read-Environment($root, $path) {
+    $key = $root.OpenSubKey($path)
+    if ($null -eq $key) { throw "Missing environment key" }
+    try {
+      foreach ($name in $key.GetValueNames()) {
+        $kind = switch ($key.GetValueKind($name)) {
+          "ExpandString" { "REG_EXPAND_SZ" }
+          "String" { "REG_SZ" }
+          default { continue }
+        }
+        if (!$name -or !$kind) { continue }
+        $value = $key.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($null -ne $value) { @{ name = $name; value = $value; kind = $kind } }
+      }
+    } finally { $key.Dispose() }
   }
+  $machine = @(Read-Environment ([Microsoft.Win32.Registry]::LocalMachine) 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment')
+  $user = @(Read-Environment ([Microsoft.Win32.Registry]::CurrentUser) 'Environment')
+  [Console]::Write((ConvertTo-Json -Compress -Depth 4 -InputObject @{ machine = $machine; user = $user }))
 `;
+
+export async function readWindowsRegistry(shell, env, cwd) {
+  const {stdout} = await run(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", registryScript],
+    { ...captureOptions, cwd, env });
+  return JSON.parse(stdout);
+}
+
+export function mergeWindowsRegistry({machine, user}, base) {
+  const rows = new Map();
+  const expandable = new Set();
+  const prior = new Map();
+  for (const layer of [machine, user]) {
+    for (const {name, value, kind} of layer) {
+      if (!name || blockedShellEnvKey(name)) continue;
+      const key = name.toUpperCase();
+      let raw = value;
+      if (layer === user && rows.has(key)) {
+        const previous = rows.get(key)[1];
+        if (key === "PATH" && previous && !/%PATH%/i.test(value)) raw = previous + ";" + value;
+        else prior.set(key, previous);
+      }
+      if (kind === "REG_EXPAND_SZ") expandable.add(key);
+      else expandable.delete(key);
+      rows.set(key, [key === "PATH" ? "Path" : name, raw]);
+    }
+  }
+  const options = {full: false, expandable};
+  const parent = {...base};
+  if (prior.size) {
+    const overlay = new Map(Array.from(rows, ([key, [, value]]) => [key, value]));
+    const resolved = windowsEnvironment(Object.fromEntries([...overlay, ...prior]), base, options);
+    for (const [name, value] of Object.entries(resolved)) {
+      if (prior.has(name.toUpperCase())) parent[name.toUpperCase()] = value;
+    }
+  }
+  return windowsEnvironment(Object.fromEntries(rows.values()), parent, options);
+}
 
 const powershellCapture = powershellEncoding + String.raw`
   $separator = [char]0
@@ -177,10 +237,9 @@ async function refreshWindowsEnvironment(base, powerShell, cwd, previousPath, re
   if (!powerShell) return { environment: base, registryPath: previousPath };
   try {
     const values = await readRegistry?.();
-    const stdout = values ? marker + Object.entries(values).map(([key, value]) => key + "=" + value + "\0").join("")
-      : (await run(powerShell.shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", registryScript],
-          { ...captureOptions, cwd, env: base })).stdout;
-    const persistent = windowsEnvironment(parseCapturedEnvironment(stdout), base);
+    const overlay = values ?? mergeWindowsRegistry(await readWindowsRegistry(powerShell.shell, base, cwd), base);
+    const persistent = windowsEnvironment(Object.fromEntries(Object.entries(overlay).filter(([name]) =>
+      !blockedShellEnvKey(name) && !shellLocalKeys.test(name) && !runtimeSessionKeys.test(name))), base, {full: false});
     const registryPath = entries(getEnv(persistent, "PATH"));
     const currentPath = new Set(registryPath.map(normalized));
     const path = entries(getEnv(base, "PATH")).filter(directory =>

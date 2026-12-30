@@ -8,16 +8,16 @@ import {editToolExtension} from '../runtime/edit-tool.mjs';
 import {windowsAnsiCodePage} from '../runtime/editable-text.mjs';
 import {toolSelection} from '../runtime/session-capabilities.mjs';
 
-async function workspace(t) {
+async function workspace(t, options) {
   const cwd = await mkdtemp(join(tmpdir(), 'write-test-'));
   t.after(() => rm(cwd, {recursive: true, force: true}));
   const tools = new Map();
-  editToolExtension({registerTool: tool => tools.set(tool.name, tool)});
+  editToolExtension({registerTool: tool => tools.set(tool.name, tool)}, options);
   const tool = tools.get('write');
   assert.ok(toolSelection({preset: 'minimal'}, {...tool, source: '<inline:umeko-edit>'}));
   return {
     file: join(cwd, 'sample.txt'),
-    run: content => tool.execute('write-test', {path: 'sample.txt', content}, undefined, undefined, {cwd}),
+    run: (content, signal) => tool.execute('write-test', {path: 'sample.txt', content}, signal, undefined, {cwd}),
   };
 }
 
@@ -56,4 +56,48 @@ test('write respects the system ANSI policy and rejects lossy GBK rewrites', asy
   assert.deepEqual(await readFile(file), expected);
   await assert.rejects(run('😀'), /cannot be represented in GBK/);
   assert.deepEqual(await readFile(file), expected);
+});
+
+for (const [name, original, expected] of [
+  ['CR', 'a\rb\r', 'x\ry\r'],
+  ['tied endings', 'a\r\nb\n', 'x\r\ny\r\n'],
+  ['mixed endings', 'a\nb\r\nc\r\n', 'x\ny\n'],
+  ['single line', 'old', 'x\r\ny\n'],
+  ['empty', '', 'x\r\ny\n'],
+]) {
+  test('write preserves first EOL or incoming endings for ' + name, async t => {
+    const {file, run} = await workspace(t);
+    await writeFile(file, original);
+    await run('x\r\ny\n');
+    assert.equal(await readFile(file, 'utf8'), expected);
+  });
+}
+
+test('abort during the existing-file read prevents overwrite', async t => {
+  const controller = new AbortController();
+  const {file, run} = await workspace(t, {async readExisting(target) {
+    const bytes = await readFile(target);
+    controller.abort();
+    return bytes;
+  }});
+  await writeFile(file, 'original\r\n');
+  await assert.rejects(run('replacement', controller.signal), {name: 'AbortError'});
+  assert.equal(await readFile(file, 'utf8'), 'original\r\n');
+});
+
+test('explicit ACP 936 preserves GBK and rejects unrepresentable emoji', async t => {
+  const {file, run} = await workspace(t, {acp: 936});
+  await writeFile(file, iconv.encode('中文文件\r\nold = 1\r\n', 'cp936'));
+  await run('中文文件\nnew = 2\n');
+  const expected = iconv.encode('中文文件\r\nnew = 2\r\n', 'cp936');
+  assert.deepEqual(await readFile(file), expected);
+  await assert.rejects(run('😀'), /cannot be represented in GBK/);
+  assert.deepEqual(await readFile(file), expected);
+});
+
+test('ACP 936 preserves GB18030 four-byte characters', async t => {
+  const {file, run} = await workspace(t, {acp: 936});
+  await writeFile(file, iconv.encode('中文文件𠮷\r\n', 'gb18030'));
+  await run('更新𠀀𠮷\n');
+  assert.deepEqual(await readFile(file), iconv.encode('更新𠀀𠮷\r\n', 'gb18030'));
 });

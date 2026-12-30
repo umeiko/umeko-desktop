@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { cleanupSessionResources, registerSessionResourceCleanup } from "../runtime/node_modules/@earendil-works/pi-ai/dist/index.js";
-import { createShellSnapshots, parseCapturedEnvironment, preferRealExecutables, windowsEnvironment } from "../runtime/shell-snapshot.mjs";
+import { createShellSnapshots, parseCapturedEnvironment, preferRealExecutables, mergeWindowsRegistry, readWindowsRegistry, windowsEnvironment } from "../runtime/shell-snapshot.mjs";
 
 test("Windows overlays resolve nested references without changing unrelated percent signs", () => {
   const env = windowsEnvironment({
@@ -288,4 +288,54 @@ test("the runtime's bundled Node directory is only a shell fallback", async () =
   } finally {
     process.env[pathKey] = original;
   }
+});
+
+test("Windows references use prior values once and abandon cycles and oversized expansions", () => {
+  const values = {Path: "%PATH%;C:\\Tools", A: "%B%", B: "%A%", SELF: "%SELF%;x"};
+  const env = windowsEnvironment(values, {PATH: "D:\\Base"}, {expandable: new Set(["A", "B", "SELF"])});
+  assert.equal(env.Path, "D:\\Base;C:\\Tools");
+  for (const key of ["A", "B", "SELF"]) assert.equal(env[key], values[key]);
+  assert.equal(windowsEnvironment(values, {}).Path, values.Path);
+  assert.equal(windowsEnvironment({Path: "%PATH%".repeat(10000)}, {Path: "C:\\Base"}).Path, "C:\\Base");
+});
+
+test("Windows fills missing core paths in dependency order and rejects relative parents", () => {
+  const env = windowsEnvironment({USERPROFILE: "%bad%", APPDATA: "%USERPROFILE%\\Roaming",
+    LOCALAPPDATA: "%USERPROFILE%\\Local"}, {SystemDrive: "D:", SystemRoot: "relative", ComSpec: "invalid"});
+  assert.equal(env.ComSpec, "D:\\Windows\\System32\\cmd.exe");
+  assert.equal(env.LOCALAPPDATA, env.USERPROFILE + "\\Local");
+  assert.equal(env.APPDATA, env.USERPROFILE + "\\Roaming");
+  assert.equal(Object.keys(env).length, 10);
+  for (const [key, value] of Object.entries(env)) {
+    assert.match(value, key === "SystemDrive" ? /^D:$/ : /^D:\\/);
+    assert.ok(!value.includes("%"));
+  }
+});
+
+test("Windows registry expansion follows winning type and preserves custom literals", () => {
+  const literals = {TEMPLATE: "%USERNAME%", DISPLAY_PATTERN: "%TEMP%/report", PASSPHRASE: "%SystemDrive%",
+    CUSTOMPATH: "%TEMP%", FMT: "%s", RATE: "100%"};
+  const machine = [{name: "Path", value: "%SystemDrive%\\Base", kind: "REG_EXPAND_SZ"},
+    {name: "TEMPLATE", value: "%TEMP%", kind: "REG_EXPAND_SZ"}];
+  const user = [{name: "PATH", value: "%Path%;C:\\Tools", kind: "REG_EXPAND_SZ"},
+    {name: "Expanded", value: "%TEMP%/report", kind: "REG_EXPAND_SZ"},
+    ...Object.entries(literals).map(([name, value]) => ({name, value, kind: "REG_SZ"}))];
+  assert.deepEqual(mergeWindowsRegistry({machine, user}, {SystemDrive: "D:", TEMP: "D:\\Tmp", USERNAME: "user"}),
+    {...literals, Path: "D:\\Base;C:\\Tools", Expanded: "D:\\Tmp/report"});
+});
+
+test("real Windows PowerShell registry reads preserve raw ExpandString and merge both hives", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const shell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const {machine, user} = await readWindowsRegistry(shell, process.env, tmpdir());
+  assert.ok(machine.some(row => row.kind === "REG_EXPAND_SZ" && /%[^%]+%/.test(row.value)));
+  assert.ok(user.length > 0);
+  const path = rows => rows.find(row => /^path$/i.test(row.name))?.value;
+  assert.ok(path(machine));
+  const merged = mergeWindowsRegistry({machine, user}, process.env);
+  const base = windowsEnvironment({Path: path(machine)}, process.env).Path;
+  const extra = path(user);
+  const expected = extra ? windowsEnvironment({Path: extra}, {...process.env, PATH: base}).Path : "";
+  assert.equal(merged.Path, extra && /%PATH%/i.test(extra) ? expected : [base, expected].filter(Boolean).join(";"));
 });

@@ -26,63 +26,84 @@ from .subagent_admission import SubagentAdmission
 from .batch import Batch
 
 
-_CORE = {key.upper(): key for key in (
-    'SystemDrive', 'SystemRoot', 'WINDIR', 'ProgramData', 'LOCALAPPDATA',
-    'APPDATA', 'USERPROFILE', 'TEMP', 'TMP', 'ComSpec')}
+_DEFAULTS = {
+    'SystemDrive': 'C:', 'SystemRoot': r'%SystemDrive%\Windows', 'WINDIR': '%SystemRoot%',
+    'ComSpec': r'%SystemRoot%\System32\cmd.exe', 'ProgramData': r'%SystemDrive%\ProgramData',
+    'USERPROFILE': r'%SystemDrive%\Users\Default', 'LOCALAPPDATA': r'%USERPROFILE%\AppData\Local',
+    'APPDATA': r'%USERPROFILE%\AppData\Roaming', 'TEMP': r'%LOCALAPPDATA%\Temp', 'TMP': '%TEMP%',
+}
+_CORE = {name.upper(): name for name in _DEFAULTS}
+_PATH_KEYS = set('PATH PATHEXT PSMODULEPATH PUBLIC ALLUSERSPROFILE COMMONPROGRAMFILES PROGRAMFILES '
+                 'PROGRAMFILES(X86) COMMONPROGRAMFILES(X86) HOMEPATH HOMEDRIVE'.split())
 _REFERENCE = re.compile(r'%([^%]+)%')
 _PRIVATE = re.compile(r'(?:API_KEY|TOKEN|PASSWORD|SECRET|_AK|_SK|_SECRET_KEY)$', re.I)
 
 
-def windows_environment(values, expandable=()):
-    """Resolve paths against the final overlay without inheriting extra keys."""
-    parent = {key.upper(): value for key, value in os.environ.items()}
+def windows_environment(values, expandable=(), *, full=True, parent=None):
+    """Repair core paths before expanding typed registry values and known path keys."""
+    if parent is None:
+        parent = os.environ
+    base = {key.upper(): value for key, value in parent.items()}
     rows = {key.upper(): (key, value) for key, value in values.items()}
-    merged = parent | {key: value for key, (_, value) in rows.items()}
+    merged = base | {key: value for key, (_, value) in rows.items()}
+    resolving = set()
 
-    def expand(value, source):
-        seen = set()
-        for _ in range(16):
-            if '%' not in value or value in seen:
+    remaining = 0
+
+    def resolve(key, raw):
+        nonlocal remaining
+        remaining -= 1
+        if remaining < 0:
+            raise ValueError
+        if key in resolving or len(resolving) >= 16 or len(raw) > 32767:
+            raise ValueError
+        resolving.add(key)
+        try:
+            size = len(raw)
+
+            def replace(match):
+                nonlocal size
+                ref = match[1].upper()
+                if _PRIVATE.search(ref) or ref not in merged:
+                    return match[0]
+                if ref == key:
+                    value = base.get(key, '')
+                    if not value or _REFERENCE.search(value) or len(value) > 32767:
+                        raise ValueError
+                else:
+                    value = resolve(ref, merged[ref])
+                size += len(value) - len(match[0])
+                if size > 32767:
+                    raise ValueError
+                return value
+
+            return _REFERENCE.sub(replace, raw)
+        finally:
+            resolving.remove(key)
+
+    def expand(key, raw):
+        nonlocal remaining
+        remaining = 32767
+        try:
+            return resolve(key, raw)
+        except ValueError:
+            prior = base.get(key, '')
+            return prior if prior and not _REFERENCE.search(prior) and len(prior) <= 32767 else raw
+
+    for key, name in _CORE.items():
+        pattern = r'^[A-Za-z]:\Z' if key == 'SYSTEMDRIVE' else r'^[A-Za-z]:[\\/]'
+        for raw in (merged.get(key, ''), base.get(key, ''), _DEFAULTS[name]):
+            value = expand(key, raw)
+            if re.match(pattern, value) and not _REFERENCE.search(value) and len(value) <= 32767:
+                merged[key] = value
                 break
-            seen.add(value)
-            updated = _REFERENCE.sub(lambda m: m[0] if _PRIVATE.search(m[1])
-                                     else source.get(m[1].upper(), m[0]), value)
-            if len(updated) > 32767:
-                break
-            value = updated
-        return value
+        if full:
+            rows.setdefault(key, (name, merged[key]))
 
-    # Repair core references first so PATH and dependent folders use the fallback too.
-    for key in _CORE:
-        if key not in rows:
-            continue
-        value = expand(merged[key], merged)
-        if not value or _REFERENCE.search(value):
-            value = expand(parent.get(key, ''), parent)
-        if not value or _REFERENCE.search(value):
-            defaults = {
-                'SYSTEMDRIVE': 'C:', 'SYSTEMROOT': r'%SystemDrive%\Windows',
-                'WINDIR': '%SystemRoot%', 'PROGRAMDATA': r'%SystemDrive%\ProgramData',
-                'USERPROFILE': '%HOMEDRIVE%%HOMEPATH%', 'LOCALAPPDATA': r'%USERPROFILE%\AppData\Local',
-                'APPDATA': r'%USERPROFILE%\AppData\Roaming', 'TEMP': r'%LOCALAPPDATA%\Temp',
-                'TMP': r'%TEMP%', 'COMSPEC': r'%SystemRoot%\System32\cmd.exe',
-            }
-            value = expand(defaults[key], merged)
-        if value and not _REFERENCE.search(value):
-            merged[key] = value
-        else:
-            merged.pop(key)
-
-    result = {}
-    for key, (name, _) in rows.items():
-        if key not in merged:
-            continue
-        value = merged[key]
-        if not _PRIVATE.search(key) and (key in expandable or key.endswith('PATH')
-                                         or re.match(r'^%[^%]+%(?:[\\/]|$)', value)):
-            value = expand(value, merged)
-        result[_CORE.get(key, name)] = value
-    return result
+    allowed = _PATH_KEYS.union(key.upper() for key in expandable)
+    return {_CORE.get(key, name): (expand(key, raw) if key not in _CORE and key in allowed
+                                   and not _PRIVATE.search(key) else merged[key])
+            for key, (name, raw) in rows.items()}
 
 
 def windows_process_environment(environment):
@@ -98,7 +119,7 @@ def windows_registry_environment():
     import winreg
 
     values = {}
-    paths = []
+    machine = {}
     expandable = set()
     try:
         for hive, key in ((winreg.HKEY_LOCAL_MACHINE,
@@ -115,13 +136,23 @@ def windows_registry_environment():
                         expandable.add(name.upper())
                     else:
                         expandable.discard(name.upper())
-                    if name.lower() == 'path':
-                        paths.append(value)
-                    else:
-                        values[name.lower()] = (name, value)
+                    folded = name.upper()
+                    if hive == winreg.HKEY_CURRENT_USER and folded in values:
+                        previous = values[folded][1]
+                        if folded == 'PATH' and previous and not re.search(r'%PATH%', value, re.I):
+                            value = previous + ';' + value
+                        else:
+                            machine[folded] = previous
+                    values[folded] = ('Path' if folded == 'PATH' else name, value)
     except OSError:
         return None  # Allow the bridge to use its original probe.
-    return windows_environment(dict(values.values(), Path=';'.join(paths)), expandable)
+    # A self-reference in a User override reads the resolved Machine value.
+    prior = dict(os.environ)
+    if machine:
+        overlay = {key: value for key, (_, value) in values.items()}
+        resolved = windows_environment(overlay | machine, expandable, full=False)
+        prior.update({key.upper(): value for key, value in resolved.items() if key.upper() in machine})
+    return windows_environment(dict(values.values()), expandable, parent=prior, full=False)
 
 
 def clean_blocked_tools(value):

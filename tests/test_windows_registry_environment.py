@@ -60,3 +60,42 @@ class RegistryEnvironmentTests(unittest.TestCase):
         self.assertEqual(env['TEMP'], os.environ['TEMP'])
         self.assertEqual(env['TMP'], os.environ['TMP'])
         self.assertEqual(env['Label'], '50% off %UNKNOWN_FOLDER%')
+
+    def test_self_reference_and_cycles_are_bounded(self):
+        values = {'Path': r'%PATH%;C:\Tools', 'A': '%B%', 'B': '%A%', 'SELF': '%SELF%;x'}
+        env = windows_environment(values, {'A', 'B', 'SELF'}, parent={'PATH': r'D:\Base'})
+        self.assertEqual(env['Path'], r'D:\Base;C:\Tools')
+        for name in ('A', 'B', 'SELF'):
+            self.assertEqual(env[name], values[name])
+        for raw in ('%PATH%;x', '%PATH%' * 10000):
+            self.assertEqual(windows_environment({'Path': raw}, parent={})['Path'], raw)
+
+    def test_core_fallback_order_and_missing_keys(self):
+        env = windows_environment({'USERPROFILE': '%bad%', 'APPDATA': r'%USERPROFILE%\Roaming',
+                                   'LOCALAPPDATA': r'%USERPROFILE%\Local'},
+                                  parent={'SystemDrive': 'D:', 'SystemRoot': 'relative', 'ComSpec': 'invalid'})
+        self.assertEqual(env['ComSpec'], r'D:\Windows\System32\cmd.exe')
+        self.assertEqual(env['LOCALAPPDATA'], env['USERPROFILE'] + r'\Local')
+        self.assertEqual(env['APPDATA'], env['USERPROFILE'] + r'\Roaming')
+        self.assertEqual(len(env), 10)
+        for key, value in env.items():
+            self.assertRegex(value, r'^D:$' if key == 'SystemDrive' else r'^D:\\')
+            self.assertNotIn('%', value)
+
+    def test_typed_machine_and_user_overrides(self):
+        import winreg
+        literals = {'TEMPLATE': '%USERNAME%', 'DISPLAY_PATTERN': '%TEMP%/report',
+                    'PASSPHRASE': '%SystemDrive%', 'CUSTOMPATH': '%TEMP%', 'FMT': '%s', 'RATE': '100%'}
+        hives = {
+            winreg.HKEY_LOCAL_MACHINE: [('Path', r'%SystemDrive%\Base', winreg.REG_EXPAND_SZ),
+                                       ('TEMPLATE', '%TEMP%', winreg.REG_EXPAND_SZ)],
+            winreg.HKEY_CURRENT_USER: [('PATH', r'%Path%;C:\Tools', winreg.REG_EXPAND_SZ),
+                                      ('Expanded', '%TEMP%/report', winreg.REG_EXPAND_SZ),
+                                      *((k, v, winreg.REG_SZ) for k, v in literals.items())],
+        }
+        with (patch.object(winreg, 'OpenKey', side_effect=lambda hive, _: nullcontext(hives[hive])),
+              patch.object(winreg, 'QueryInfoKey', side_effect=lambda rows: (0, len(rows), 0)),
+              patch.object(winreg, 'EnumValue', side_effect=lambda rows, i: rows[i])):
+            env = windows_registry_environment()
+        self.assertEqual(env, {**literals, 'Expanded': os.environ['TEMP'] + '/report',
+                               'Path': os.environ['SystemDrive'] + r'\Base;C:\Tools'})
