@@ -7,10 +7,22 @@ import unittest
 from unittest.mock import Mock, patch
 
 from app.terminal_acp import ACP, _redact_error
+from app.provider_errors import safe_text
 from app.terminal_client import TerminalClient, main, parser
 
 
 class TerminalACPTests(unittest.TestCase):
+    def test_gateway_and_acp_redaction_is_idempotent(self):
+        message = ("Invalid token: 401 Unauthorized via https://api.example.test/v1?key=SECRET_QUERY_999 "
+                   "using sk-proj-secret.part_987654")
+        masked = safe_text(message)
+        self.assertEqual(_redact_error(masked), masked)
+        self.assertEqual(_redact_error(_redact_error(message)), _redact_error(message))
+        for marker in ("[REDACTED]", "[redacted]"):
+            text = f"Invalid token: {marker} Unauthorized ?key={marker}&token={marker} Bearer {marker}"
+            self.assertEqual(safe_text(text), text)
+            self.assertEqual(_redact_error(text), text)
+
     def test_error_redaction_preserves_http_diagnostics(self):
         self.assertEqual(_redact_error(
             "400 invalid request https://user:pass@example.org/v1?key=first&mode=chat&key=second&SECRET=third "

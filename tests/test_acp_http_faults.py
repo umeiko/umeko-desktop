@@ -39,6 +39,7 @@ class Upstream(BaseHTTPRequestHandler):
         message = (f"upstream fault {status} Authorization: Bearer secret_tok_12345 "
                    "sk-test1234567890abcdef api_key=mysecret x-api-key: headersecret "
                    "https://user:pass@example.org/?token=querysecret")
+        message = getattr(self.server, "fault_message", message)
         payload = json.dumps({"error": {"message": message,
                                        "type": "server_error" if status >= 500 else "invalid_request_error"}}).encode()
         self.send_response(status)
@@ -128,7 +129,7 @@ class ACPFaultTests(unittest.TestCase):
             if reply.get("method") == "session/update":
                 self.updates.append(reply["params"]["update"])
 
-    def test_upstream_errors_and_recovery(self):
+    def setUp(self):
         self.updates = []
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.env = dict(os.environ, UMEKO_DATA_DIR=str(directory / "profile"),
@@ -145,6 +146,33 @@ class ACPFaultTests(unittest.TestCase):
         self.assertIn("result", self.rpc(1, "initialize", protocolVersion=1))
         session = self.rpc(2, "session/new", cwd=str(directory), mcpServers=[])
         self.assertIn("result", session)
+        self.directory, self.server, self.session = directory, server, session
+
+    def test_redaction_before_session_persistence(self):
+        server = self.server
+        server.status = 400
+        server.fault_message = ("Invalid token: 401 Unauthorized via https://api.example.test/v1?key=SECRET_QUERY_999 "
+                                "using sk-proj-secret.part_987654")
+        server.prompt = "Check provider diagnostics"
+        reply = self.rpc(3, "session/prompt", sessionId=self.session["result"]["sessionId"],
+                         prompt=[{"type": "text", "text": server.prompt}])
+        self.assertEqual([row[2] for row in server.requests], [400], reply)
+        self.assertEqual(reply["error"]["code"], -32603)
+        message = reply["error"]["message"]
+        sessions = list(self.directory.rglob("*.jsonl"))
+        self.assertTrue(sessions)
+        persisted = "\n".join(path.read_text(encoding="utf-8") for path in sessions)
+        self.assertIn(server.prompt, persisted)
+        for target, text in (("ACP", message), ("session", persisted)):
+            with self.subTest(target=target):
+                self.assertNotIn("SECRET_QUERY_999", text)
+                self.assertNotIn(".part_987654", text)
+                self.assertNotIn("[redacted]]", text.lower())
+                self.assertIn("400", text)
+                self.assertIn("401 Unauthorized", text)
+
+    def test_upstream_errors_and_recovery(self):
+        server, session = self.server, self.session
         for status in (400, 500):
             with self.subTest(status=status):
                 server.status = status

@@ -9,6 +9,8 @@ import sys
 import threading
 import time
 
+from umeko_provider_sdk.errors import TOKEN_SEPARATOR, redact_query_secrets
+
 from .project_info import VERSION
 from .terminal_client import TerminalClient
 
@@ -16,15 +18,14 @@ MAX_REQUEST = 2 * 1024 * 1024
 
 
 def _redact_error(message):
-    text = re.sub(r"(?i)(https?://)[^\s/@]+@", r"\1[redacted]@", str(message))
+    text = re.sub(r"(?i)(https?://)(?!\[redacted\]@)[^\s/@]+@", r"\1[redacted]@", str(message))
+    text = redact_query_secrets(text, "[redacted]")
     text = re.sub(r"""(?ix)
         (\bbearer\s+|\b(?:x-api-key|api[_-]?key|(?:access[_-]?|refresh[_-]?)?token)
         ["']?\s*
-        (?:=|:(?!\s*(?:\d{3}|expired|missing|invalid|required)(?:[\s,;:)]|\.(?=\s|$)|$)))
-        \s*["']?)[^\s"'&,;}\]]+
-    """, r"\1[redacted]", text)
-    text = re.sub(r"""(?i)([?&](?:api[_-]?key|key|token|access_token|secret)=)[^&\s"'<>]+""",
-                  r"\1[redacted]", text)
+        """ + TOKEN_SEPARATOR + r"""
+        \s*["']?)(?:(\[redacted\])|[^\s"'&,;}\]]+)
+    """, lambda m: m[0] if m[2] else m[1] + "[redacted]", text)
     return re.sub(r"\bsk-(?:[A-Za-z0-9._-]{8,}|[\w-]+)", "[redacted]", text, flags=re.I)
 
 
