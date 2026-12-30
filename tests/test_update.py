@@ -338,6 +338,41 @@ sys.stdin.read()
                     self.assertFalse(updater._silent)
                     self.assertTrue(updater.job_file.exists())
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows preflight job')
+    def test_preflight_drain_timeout_preserves_stage_and_resumes_install(self):
+        from app.windows_job import DedicatedJob
+
+        class Probe(QProcess):
+            def start(self, program, args):
+                super().start(sys.executable, ['-c', 'pass'])
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            host, updater, _ = self.setup_updater(root)
+            (root / 'installer-runtime').mkdir()
+            updater._silent = True
+            results = []
+            updater.stagingFinished.connect(results.append)
+            release, download = {'version': 'v99.0.0'}, {'path': 'portable.zip'}
+            with (patch('app.update.QProcess', Probe),
+                  patch.object(DedicatedJob, 'active', return_value=True) as active,
+                  patch.object(updater, '_discard') as discard,
+                  patch.object(updater, '_prepare') as prepare):
+                updater._preflight_installer()
+                updater.install(release, download)
+                prepare.assert_not_called()
+                self.wait(lambda: results)
+                self.assertEqual(results, [False])
+                self.assertFalse(updater._silent)
+                self.assertIsNone(updater._probe)
+                discard.assert_not_called()
+                self.assertTrue(updater.job_file.exists())
+                prepare.assert_called_once_with(release, download, True, True)
+                polls = active.call_count
+                self.assertGreater(polls, 1)
+                QTest.qWait(60)
+                self.assertEqual(active.call_count, polls)
+
     def test_immediate_retry_waits_for_cancelled_installer_lock(self):
         self.exercise_staging('retry')
 

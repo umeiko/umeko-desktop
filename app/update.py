@@ -482,13 +482,14 @@ class AppUpdater(QObject):
             if completed:
                 return
             timeout.stop()
+            drain_deadline = time.monotonic() + 2.0
             # TerminateJobObject can return before the last file handle closes.
             def drained(first=False):
                 if completed:
                     return
                 try:
                     if tree_active():
-                        if stop_failed:
+                        if stop_failed or time.monotonic() >= drain_deadline:
                             return complete(False, False)
                         if first and not cancelled:
                             stop_tree()

@@ -263,18 +263,17 @@ from app.update import UpdateInstaller
 class Engine(QQmlApplicationEngine):
     def load(self, url):
         installer = self.rootContext().contextProperty("installer")
-        if mode == "migration":
-            super().load(url)
-            window = self.rootObjects()[0]
-            assert window.isVisible() and not window.close()
-            window.visibleChanged.connect(lambda visible: closed.append(window.property("state")) if not visible else None)
-            return
-        assert installer.process.state() != QProcess.NotRunning
+        if mode != "migration":
+            assert installer.process.state() != QProcess.NotRunning
         if mode == "early":
             assert installer.process.waitForReadyRead(5000)
             assert installer.status["state"] == "waiting"
             assert not installer._ready_sent
         super().load(url)
+        if mode in ("migration", "normal", "early"):
+            window = self.rootObjects()[0]
+            assert window.isVisible() and not window.close()
+            window.visibleChanged.connect(lambda visible: closed.append(window.property("state")) if not visible else None)
         if mode == "crash":
             installer.process.waitForFinished(5000)
             assert installer.closing
@@ -293,8 +292,9 @@ if mode == "crash":
 try:
     runpy.run_path("main.py", run_name="__main__")
 except SystemExit:
-    if mode == "migration":
-        assert closed == ["cancelled"], closed
+    if mode in ("migration", "normal", "early"):
+        expected = "cancelled" if mode == "migration" else "error"
+        assert closed == [expected], closed
     raise
 '''
         ready = Path(str(job)+'.ready')
