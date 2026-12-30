@@ -10,6 +10,44 @@ from app.terminal_client import main, parser
 
 
 class TerminalACPTests(unittest.TestCase):
+    def test_assistant_outcomes_through_host(self):
+        from app.pi_sessions import SessionState
+        from app.terminal_host import TerminalHost
+
+        failure = {"type": "message", "role": "assistant", "stopReason": "error", "error": "500 unavailable"}
+        success = {"type": "message", "role": "assistant", "stopReason": "stop", "error": ""}
+        end = {"result": {"stopReason": "end_turn"}}
+        cases = [
+            ([failure], False, {"error": {"code": -32603, "message": "500 unavailable"}}),
+            ([{**failure, "error": ""}], False, {"error": {"code": -32603, "message": "Umeko assistant failed"}}),
+            ([failure, success], False, end),
+            ([{**failure, "error": "aborted"}], True, {"result": {"stopReason": "cancelled"}}),
+            ([success], False, end),
+        ]
+        adapter = ACP()
+        adapter.initialized = True
+        adapter.write = Mock()
+        client = adapter.sessions["s"] = Mock()
+        record = SessionState(action="prompt")
+        host = Mock(stop_pending=set(), waiting={}, peers={"peer": record}, protocol_peers={"peer"})
+        for identifier, (events, cancel, expected) in enumerate(cases, 1):
+            with self.subTest(identifier=identifier):
+                adapter._start_prompt("s", identifier, "prompt")
+                if cancel:
+                    adapter.handle({"method": "session/cancel", "params": {"sessionId": "s"}})
+                    client.send.assert_called_with("abort")
+                record.failed = False
+                for event in events:
+                    if event["stopReason"] == "error":
+                        record.failed = True
+                    TerminalHost._event(host, record, event)
+                TerminalHost._event(host, record, {"type": "done", "action": "prompt"})
+                client.read.return_value = [call.args[1] for call in host._write.call_args_list]
+                adapter.poll()
+                adapter.write.assert_called_once_with(id=identifier, **expected)
+                adapter.write.reset_mock()
+                host._write.reset_mock()
+
     def test_terminal_and_acp_preserve_only_inputs_sent_during_stop(self):
         from app.pi_sessions import SessionState
         from app.terminal_host import TerminalHost

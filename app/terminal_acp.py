@@ -256,10 +256,12 @@ class ACP:
                 self.respond(turn["id"], {"stopReason": "cancelled"})
             elif turn.get("error") or kind == "exit":
                 self.error(turn["id"], turn.get("error") or "Umeko Pi runtime exited", -32603)
+            elif event.get("failed") or event.get("error"):
+                self.error(turn["id"], event.get("error") or "Umeko assistant failed", -32603)
             else:
                 self.respond(turn["id"], {"stopReason": "end_turn"})
         elif kind == "error":
-            turn["error"] = event.get("message", "Umeko Pi error")
+            turn["error"] = event.get("message") or "Umeko Pi error"
 
     def _poll_deletions(self):
         for session, (client, identifier, request) in tuple(self.deletions.items()):

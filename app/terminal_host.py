@@ -344,7 +344,12 @@ class TerminalHost(QObject):
         kind = event.get("type")
         if kind == "done" and event.get("action") == "background-job-results":
             return
-        if kind == "tool" and event.get("name") == "background_job":
+        if kind == "message" and event.get("role") == "assistant":
+            # The controller's failed flag can outlive a recovered attempt.
+            # None means no assistant outcome yet, "" means the latest succeeded.
+            record.terminal_assistant_error = event.get("error") or (
+                "Umeko assistant failed" if event.get("stopReason") == "error" else "")
+        elif kind == "tool" and event.get("name") == "background_job":
             call = event.get("id")
             if event.get("state") == "running" and event.get("args", {}).get("action") == "wait":
                 self.waiting.setdefault(record.key, set()).add(call)
@@ -356,6 +361,8 @@ class TerminalHost(QObject):
                 if not waits:
                     del self.waiting[record.key]
         elif kind in ("done", "exit"):
+            assistant_error = record.terminal_assistant_error
+            record.terminal_assistant_error = None
             self.stop_pending.discard(record.key)
             record.terminal_completion += 1
             self.waiting.pop(record.key, None)
@@ -375,6 +382,8 @@ class TerminalHost(QObject):
                     fields = {key: event[key] for key in ("type", "text", "message", "name", "id", "path", "state") if key in event}
                     if kind in ("done", "exit"):
                         fields["completion"] = record.terminal_completion
+                        if kind == "done" and (assistant_error or (assistant_error is None and record.failed)):
+                            fields.update(failed=True, error=assistant_error or "")
                     self._write(socket, {"event": "runtime", "value": fields})
         self._dirty(record)
 
