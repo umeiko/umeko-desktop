@@ -30,6 +30,16 @@ class TerminalHostTests(unittest.TestCase):
         self.event("done")
         self.assertTrue(self.host._write.call_args.args[1]["value"]["failed"])
 
+    def test_owner_disconnect_flushes_deferred_stop_without_live_process(self):
+        owner = self.record.terminal_acp_owner = object()
+        self.record.phase = "loading"
+        self.host.stop_pending.add(self.record.key)
+        TerminalHost._abandon_turn(self.host, owner, self.record)
+        self.host.controller._stop.assert_called_once_with(self.record)
+        self.assertFalse(self.host.stop_pending)
+        self.assertIsNone(self.record.terminal_acp_owner)
+        self.host._return_pending.assert_not_called()
+
     def test_error_text_without_error_stop_reason(self):
         self.event("message", role="assistant", error="upstream unavailable")
         self.event("done")

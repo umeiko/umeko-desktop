@@ -7,7 +7,7 @@ import time
 import uuid
 
 from .pi_sessions import is_stopping
-from PySide6.QtCore import QObject, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QProcess, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QLocalServer
 
 from .legacy_history import is_history_only
@@ -92,12 +92,30 @@ class TerminalHost(QObject):
         self.transcripts.pop(socket, None)
         record = self.peers.pop(socket, None)
         if record is not None:
+            self._abandon_turn(socket, record)
             record.terminal_clients -= 1
             if not record.terminal_clients:
                 self.history_error.pop(record.key, None)
                 self.index_rows.pop(record.key, None)
                 self.index_views.pop(record.key, None)
         socket.deleteLater()
+
+    def _abandon_turn(self, socket, record):
+        if record.terminal_acp_owner is not socket:
+            return
+        # Stop also withdraws Pi dialogs. Keep the owner until done/exit so
+        # late output cannot be delivered to another attached ACP client.
+        if not _stopping(self, record):
+            self._return_pending(record)
+        # A deferred loading stop cannot rely on another client publishing state.
+        self.stop_pending.discard(record.key)
+        if not is_stopping(record):
+            self.controller._stop(record)
+        if record.terminal_acp_owner is socket and (
+                not record.busy or record.process is None
+                or record.process.state() == QProcess.NotRunning):
+            record.terminal_acp_owner = None
+            record.terminal_assistant_error = None
 
     def _write(self, socket, value):
         if socket.bytesToWrite() > MAX_FRAME:
@@ -249,6 +267,7 @@ class TerminalHost(QObject):
         previous = self.peers[socket]
         if previous is not record:
             if previous is not None:
+                self._abandon_turn(socket, previous)
                 previous.terminal_clients -= 1
                 if not previous.terminal_clients:
                     self.index_rows.pop(previous.key, None)

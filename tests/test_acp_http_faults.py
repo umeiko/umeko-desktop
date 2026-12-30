@@ -36,7 +36,10 @@ class Upstream(BaseHTTPRequestHandler):
                 time.sleep(0.05)
             self.wfile.write(b"data: [DONE]\n\n")
             return
-        payload = json.dumps({"error": {"message": f"upstream fault {status}",
+        message = (f"upstream fault {status} Authorization: Bearer secret_tok_12345 "
+                   "sk-test1234567890abcdef api_key=mysecret x-api-key: headersecret "
+                   "https://user:pass@example.org/?token=querysecret")
+        payload = json.dumps({"error": {"message": message,
                                        "type": "server_error" if status >= 500 else "invalid_request_error"}}).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -157,6 +160,9 @@ class ACPFaultTests(unittest.TestCase):
                 self.assertNotIn("result", reply)
                 self.assertEqual(reply["error"]["code"], -32603)
                 self.assertIn(f"upstream fault {status}", reply["error"]["message"])
+                for secret in ("secret_tok_12345", "sk-test1234567890abcdef", "mysecret",
+                               "headersecret", "user:pass", "querysecret"):
+                    self.assertNotIn(secret, reply["error"]["message"])
         self.updates.clear()
         server.requests.clear()
         server.status, server.recover = 500, True

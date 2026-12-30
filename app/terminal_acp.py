@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from queue import Empty, Queue
+import re
 import sys
 import threading
 import time
@@ -12,6 +13,15 @@ from .project_info import VERSION
 from .terminal_client import TerminalClient
 
 MAX_REQUEST = 2 * 1024 * 1024
+
+
+def _redact_error(message):
+    text = re.sub(r"(?i)(https?://)[^\s/@]+@", r"\1[redacted]@", str(message))
+    text = re.sub(r"""(?ix)
+        (\bbearer\s+|\b(?:x-api-key|api[_-]?key|(?:access[_-]?|refresh[_-]?)?token)
+        ["']?\s*[:=]\s*["']?)[^\s"'&,;}\]]+
+    """, r"\1[redacted]", text)
+    return re.sub(r"\bsk-[\w-]+", "[redacted]", text, flags=re.I)
 
 
 class ACP:
@@ -36,7 +46,7 @@ class ACP:
 
     def error(self, identifier, message, code=-32602):
         if identifier is not None:
-            self.write(id=identifier, error={"code": code, "message": message})
+            self.write(id=identifier, error={"code": code, "message": _redact_error(message)})
 
     def update(self, session, kind, **update):
         self.write(method="session/update", params={

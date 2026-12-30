@@ -1,3 +1,4 @@
+from collections import deque
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -6,10 +7,64 @@ import unittest
 from unittest.mock import Mock, patch
 
 from app.terminal_acp import ACP
-from app.terminal_client import main, parser
+from app.terminal_client import TerminalClient, main, parser
 
 
 class TerminalACPTests(unittest.TestCase):
+    def test_state_call_preserves_earlier_send_rejection(self):
+        from PySide6.QtNetwork import QLocalSocket
+        from app.terminal_ipc import encode
+
+        adapter = ACP()
+        adapter.write = Mock()
+        client = adapter.sessions["s"] = TerminalClient.__new__(TerminalClient)
+        client.app, client.socket = Mock(), Mock()
+        client.socket.state.return_value = QLocalSocket.ConnectedState
+        client.sequence, client.inbox = 0, deque()
+        adapter._start_prompt("s", "prompt", "hello")
+        rejection = {"id": 1, "error": "This Umeko session is already active"}
+        incoming = deque(map(encode, [rejection, {"id": 2, "result": {"busy": True}}]))
+        client.socket.canReadLine.side_effect = lambda: bool(incoming)
+        client.socket.readLine.side_effect = lambda size: incoming.popleft()
+        client.socket.bytesAvailable.return_value = 0
+        self.assertEqual(client.call("state"), {"busy": True})
+        self.assertEqual(list(client.inbox), [rejection])
+        adapter.poll()
+        self.assertNotIn("s", adapter.turns)
+        adapter.write.assert_called_once_with(id="prompt", error={"code": -32602, "message": rejection["error"]})
+
+    def test_disconnect_with_pending_select_stops_before_next_owner(self):
+        from app.controller_runtime import PiControllerMixin
+        from app.pi_sessions import SessionState
+        from app.terminal_host import TerminalHost
+
+        a, b = Mock(), Mock()
+        record = SessionState(id="s", model="demo", terminal_owned=True, terminal_clients=2,
+                              phase="running", action="prompt", process=Mock(), terminal_acp_owner=a,
+                              approval={"method": "select", "id": "choice", "options": ["one", "two"]})
+        host = Mock(peers={a: record, b: record}, protocol_peers={a, b}, tui_peers=set(),
+                    transcripts={}, pending={}, waiting={}, history_error={}, loading=set(), stop_pending=set())
+        host._abandon_turn = lambda *args: TerminalHost._abandon_turn(host, *args)
+        host._input = lambda *args, **kw: TerminalHost._input(host, *args, **kw)
+        controller = host.controller
+        controller._session_files.pending = controller._session_files.deleted = set()
+        controller._pending_pi_starts = []
+        controller._stop = lambda rec: PiControllerMixin._stop(controller, rec)
+        with patch("app.controller_runtime.QTimer"):
+            TerminalHost._disconnect(host, a)
+        controller._pool.write.assert_called_once_with(record, {"type": "abort"})
+        self.assertFalse(record.approval)
+        self.assertIs(record.terminal_acp_owner, a)
+        TerminalHost._event(host, record, {"type": "delta", "text": "late"})
+        host._write.assert_not_called()
+        record.phase, record.stop_token, record.stop_state = "idle", "", "stopped"
+        TerminalHost._event(host, record, {"type": "done", "action": "prompt"})
+        host._write.assert_called_once_with(b, {"event": "settled", "completion": 1})
+        self.assertIsNone(record.terminal_acp_owner)
+        TerminalHost._handle(host, b, {"op": "send", "text": "next"})
+        self.assertIs(record.terminal_acp_owner, b)
+        controller._send.assert_called_once_with("next", terminal_record=record, hold=False, acp=True)
+
     def test_shared_session_rejects_racing_prompt_and_isolates_completion(self):
         from app.pi_sessions import SessionState
         from app.terminal_host import TerminalHost
