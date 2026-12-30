@@ -21,9 +21,15 @@ class DraftCompositionTests(unittest.TestCase):
 
     def setUp(self):
         self.controller = Controller()
-        self.editor = QObject()
+        self.addCleanup(self.dispose_controller)
+        self.editor = QObject(self.controller)
         self.guard = DraftComposition(self.editor, self.controller)
         self.dismiss()
+
+    def dispose_controller(self):
+        # Destroy the editors and their child filters on the Qt thread.
+        self.controller.deleteLater()
+        self.app.sendPostedEvents(self.controller, QEvent.DeferredDelete)
 
     def dismiss(self):
         self.editor.setProperty("preeditText", self.raw)
@@ -88,7 +94,7 @@ class DraftCompositionTests(unittest.TestCase):
         self.assertFalse(self.commit(self.raw))
 
     def test_other_editor_and_replacement_pass_through(self):
-        other = QObject()
+        other = QObject(self.controller)
         guard = DraftComposition(other, self.controller)
         event = QInputMethodEvent()
         event.setCommitString(self.raw)

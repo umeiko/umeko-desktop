@@ -48,13 +48,15 @@ class DraftAttachmentTests(unittest.TestCase):
             self.assertNotIn("digest", item)
 
     def test_removed_names_are_localized(self):
-        from PySide6.QtCore import QCoreApplication, QObject, Signal
+        from PySide6.QtCore import QObject, Signal
+        from PySide6.QtWidgets import QApplication
         from app.draft_attachments import report_removed
 
         class Host(QObject):
             toast = Signal(str)
 
-        app = QCoreApplication.instance() or QCoreApplication([])
+        # Later clipboard tests need a GUI-capable application in this process.
+        app = QApplication.instance() or QApplication([])
         host = Host()
         notices = []
         host.toast.connect(notices.append)

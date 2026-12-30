@@ -506,7 +506,8 @@ class SideChat(QObject):
             accepted = True
         if accepted:
             from .remote_attachments import stage_pane_attachments
-            if not self._persist_draft(record, attachments=items):
+            persist = getattr(self, "_persist_draft", None)
+            if persist is not None and not persist(record, attachments=items):
                 return False
             state.attachments = items
             stage_pane_attachments(self, record, record, lambda: state.attachments, self.changed.emit,
