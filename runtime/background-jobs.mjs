@@ -69,7 +69,10 @@ function activity(job) {
       job.lastOutputAt = Date.now();
       return { lastOutputAt: job.lastOutputAt };
     }
-  } catch { return {}; }
+  } catch {
+    job.lastOutputAt = Date.now();
+    return {};
+  }
   return { lastOutputAt, silentMs,
     warning: `No new stdout or stderr for ${(silentMs / 1000).toFixed(1)}s. Check for an input prompt or deadlock before waiting longer. The command is still running.` };
 }
@@ -245,7 +248,10 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     registry.totalStarted++;
     let killTimer;
     const abort = () => void kill(id, "aborted").catch(() => {});
-    if (timeoutMs !== undefined) killTimer = setTimeout(() => void kill(id, "timeout").catch(() => {}), timeoutMs);
+    if (timeoutMs !== undefined) {
+      job.timeoutDeadlineAt = Date.now() + timeoutMs;
+      killTimer = setTimeout(() => void kill(id, "timeout").catch(() => {}), timeoutMs);
+    }
     const ready = child.ready.then(info => {
       if (info) Object.assign(job, info, { managedLogs: !!info.logPath });
     });
@@ -419,20 +425,52 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       ...(revision !== stdinRevision ? { stdin: inputHistory.get(id) ?? "", stdinRevision: revision,
         stdinTruncated: job.stdinTruncated === true || (revision > 0 && !inputHistory.has(id)) } : {}) };
   }
-  async function wait(id, { timeoutMs = 10000, signal } = {}) {
+  async function wait(id, { timeoutMs = 10000, signal } = {}, mode = "background") {
     const job = owned(id);
     if (timeoutMs !== Infinity && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 60000))
       throw new Error("timeoutMs must be between 0 and 60000");
     if (job.status !== "running") return { ...snapshot(job), timedOut: false };
+    // Count startup against the hard deadline. Treat a few milliseconds of
+    // timer jitter as a tie so cleanup wins over a near-simultaneous yield.
+    const hard = job.timeoutDeadlineAt ?? Infinity;
+    const deadline = Date.now() + timeoutMs;
+    const cleanup = mode === "cleanup";
+    const yieldAt = mode === "foreground" && hard <= deadline + 5 ? Infinity : deadline;
     let timer, abort;
     try {
       const result = await Promise.race([job.donePromise, new Promise((resolve, reject) => {
-        if (timeoutMs !== Infinity) timer = setTimeout(() => resolve(null), timeoutMs);
+        function schedule() {
+          const now = Date.now();
+          const stopping = job.stopping || now >= hard;
+          if (mode === "foreground" && stopping) return;
+          // Only new bytes re-arm an early wake. While already warned, check
+          // again one interval later, before any new quiet period can expire.
+          const warned = job.lastSilentWarnedBytes === job.outputBytes;
+          const silentAt = !stopping && !cleanup && mode !== "exit" && job.silentTimeoutMs
+            ? (warned ? now : job.lastOutputAt ?? job.startedAt) + job.silentTimeoutMs
+            : Infinity;
+          if (now >= silentAt) {
+            const state = snapshot(job); // Recheck both log sizes at the deadline.
+            if (state.warning) {
+              job.lastSilentWarnedBytes = job.outputBytes;
+              return resolve(state);
+            }
+            if (job.status !== "running") return;
+            return schedule();
+          }
+          if (now >= yieldAt) return resolve(null);
+          const next = Math.min(yieldAt, silentAt);
+          if (Number.isFinite(next) && (mode !== "foreground" || next < hard))
+            timer = setTimeout(schedule, next - now);
+        }
+        schedule();
         abort = () => reject(new Error("aborted"));
         signal?.addEventListener("abort", abort, { once: true });
         if (signal?.aborted) abort();
       })]);
-      return { ...(result || snapshot(job)), timedOut: result === null };
+      const state = result || snapshot(job);
+      if (!result && state.warning) job.lastSilentWarnedBytes = job.outputBytes;
+      return { ...state, timedOut: result === null };
     } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
   }
   async function kill(id, reason = "stopped", toolStop = false) {
@@ -445,7 +483,7 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
       job.reason = reason;
       try {
         await job.child.terminate();
-        const result = await wait(id, { timeoutMs: 10000 });
+        const result = await wait(id, { timeoutMs: 10000 }, "cleanup");
         if (result.timedOut) throw new Error("Background process did not exit after stop");
         if (job.cleanup.cleanup !== "done") throw new Error(`Command tree cleanup ${job.cleanup.cleanup}`);
         return snapshot(job);
@@ -511,7 +549,11 @@ export async function createJobManager({ shellPath, cwd = process.cwd(), host, h
     })();
     return disposal;
   }
-  return { start, status, read, monitor, wait, detach, kill, stopBackground, write, stopRunning,
+  function pendingStop(id) {
+    const job = owned(id);
+    if (job.stopping || Date.now() >= job.timeoutDeadlineAt) return job.donePromise;
+  }
+  return { start, status, read, monitor, wait, pendingStop, detach, kill, stopBackground, write, stopRunning,
     list: () => [...registry.jobs.values()].map(snapshot), dispose, directory };
 }
 
@@ -527,7 +569,7 @@ const parameters = { type: "object", properties: {
   stdoutOffset: { type: "integer", minimum: 0, description: "Byte cursor returned by the previous read" },
   stderrOffset: { type: "integer", minimum: 0, description: "Byte cursor returned by the previous read" },
   maxBytes: { type: "integer", minimum: 1, maximum: 1048576, description: "Maximum bytes per stream for a read" },
-  silentTimeoutMs: { type: "integer", minimum: 0, maximum: 86400000, description: "For start, warn on inspection after this many milliseconds without stdout or stderr (default 25000, 0 disables). Never stops the job." },
+  silentTimeoutMs: { type: "integer", minimum: 0, maximum: 86400000, description: "For start, wake waits and warn after this many milliseconds without stdout or stderr (default 25000, 0 disables). Never stops the job." },
   timeoutMs: { type: "integer", minimum: 0, maximum: 60000, description: "Maximum time to wait for exit in milliseconds" },
 }, required: ["action"] };
 
@@ -580,16 +622,20 @@ export function createBackgroundJobsExtension(options = {}) {
     if (signal?.aborted) abort();
     try {
       const delay = Number.isFinite(yieldMs) ? Math.max(0, Math.min(60_000, Math.trunc(yieldMs))) : DEFAULT_YIELD_MS;
-      // When the hard deadline comes first, let the kill timer finish cleanup
-      // instead of racing it and returning a running session during teardown.
-      const untilExit = waitForExit || request.timeoutMs <= delay;
-      const state = await jobs.wait(job.id, { timeoutMs: untilExit ? Infinity : delay, signal });
+      const state = await jobs.wait(job.id, { timeoutMs: waitForExit ? Infinity : delay, signal },
+        waitForExit ? "exit" : "foreground");
       let chunk = await jobs.read(job.id, { maxBytes: modelBytesPerStream });
+      // A stop may have started while reading the log files.
+      const stopping = chunk.status === "running" && jobs.pendingStop(job.id);
+      if (stopping) {
+        await stopping;
+        chunk = await jobs.read(job.id, { maxBytes: modelBytesPerStream });
+      }
       if (signal?.aborted || chunk.reason === "aborted") throw new Error("aborted");
       if (chunk.status !== "running" && chunk.reason === "timeout") throw new Error(`timeout:${timeout}`);
       if (chunk.error) throw new Error(chunk.error);
       const details = [chunk.sandboxNotice, chunk.sandboxFailure].filter(Boolean);
-      if (state.timedOut && chunk.status === "running") {
+      if ((state.timedOut || state.warning) && chunk.status === "running") {
         if (chunk.stdout) onData(Buffer.from(chunk.stdout));
         if (chunk.stderr) onData(Buffer.from(`${chunk.stdout ? "\n" : ""}${chunk.stderr}`));
         if (chunk.warning) details.push(chunk.warning);

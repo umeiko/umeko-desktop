@@ -87,6 +87,54 @@ test("hard timeout takes precedence over a longer foreground wait", async t => {
     timeout: 0.3, timeoutMs: 300, yieldMs: 90_000, onData() {} }), /timeout:0.3/);
 });
 
+test("silence wakes foreground before yield or hard timeout and leaves a stoppable job", async t => {
+  const adapter = createBackgroundJobsExtension();
+  const jobs = await adapter.getManager("silent");
+  t.after(() => adapter.dispose("silent", { removeDirectory: true }));
+  for (const options of [{ command: "sleep 1", yieldMs: 2500 }, { command: "sleep 35", timeoutMs: 1000 }]) {
+    const { commandSession } = await adapter.foreground({ sessionId: "silent", ...options,
+      silentTimeoutMs: 200, onData() {} });
+    assert.equal(commandSession.status, "running");
+    assert.match(commandSession.warning, /deadlock/);
+    assert.ok(commandSession.silentMs >= 200 && commandSession.silentMs < 800);
+    assert.equal((await jobs.stopBackground(commandSession.id)).status, "killed");
+  }
+});
+
+test("background wait wakes once per quiet period and follows both streams", async t => {
+  const adapter = createBackgroundJobsExtension();
+  const jobs = await adapter.getManager("waiting");
+  t.after(() => adapter.dispose("waiting", { removeDirectory: true }));
+  const { commandSession } = await adapter.foreground({ sessionId: "waiting", command: "sleep 2",
+    yieldMs: 50, silentTimeoutMs: 300, onData() {} });
+  assert.equal(commandSession.warning, undefined);
+  const quiet = await jobs.wait(commandSession.id, { timeoutMs: 3000 });
+  assert.match(quiet.warning, /deadlock/);
+  assert.ok(quiet.silentMs >= 300 && quiet.silentMs < 900);
+  assert.equal((await jobs.wait(commandSession.id, { timeoutMs: 3000 })).status, "completed");
+  for (const stream of [1, 2]) {
+    const live = await jobs.start({ command: "for i in {1..8}; do printf x >&" + stream + "; sleep .08; done",
+      silentTimeoutMs: 350 });
+    const result = await jobs.wait(live.id, { timeoutMs: 3000 });
+    assert.equal(result.status, "completed");
+    assert.equal(result.warning, undefined);
+    assert.equal((await jobs.read(live.id))[stream === 1 ? "stdout" : "stderr"], "xxxxxxxx");
+  }
+});
+
+test("near-equal yield and hard deadlines finish timeout cleanup before handoff", async t => {
+  const adapter = createBackgroundJobsExtension();
+  const jobs = await adapter.getManager("race");
+  t.after(() => adapter.dispose("race", { removeDirectory: true }));
+  for (const [yieldMs, timeoutMs] of [[300, 303], [500, 502]]) {
+    await assert.rejects(adapter.foreground({ sessionId: "race", command: "sleep 5", yieldMs,
+      timeoutMs, timeout: timeoutMs / 1000, onData() {} }), { message: "timeout:" + timeoutMs / 1000 });
+    const job = jobs.list().at(-1);
+    assert.equal(job.status, "killed");
+    assert.equal(job.reason, "timeout");
+  }
+});
+
 test("repeated failures preserve JSON and reset on success, user input and session changes", () => {
   const handlers = {};
   toolFailureExtension({ on(name, handler) { handlers[name] = handler; } });
@@ -106,16 +154,58 @@ test("repeated failures preserve JSON and reset on success, user input and sessi
     assert.equal(content.length, 1);
   }
   assert.equal(fail("other"), undefined);
+  assert.equal(fail("other"), undefined);
   handlers.tool_result({ isError: false });
+  assert.equal(fail("other"), undefined);
   assert.equal(fail(), undefined);
   assert.equal(fail(), undefined);
   handlers.message_start({ message: { role: "user" } });
   assert.equal(fail(), undefined);
   assert.equal(fail("other"), undefined);
   assert.equal(fail(), undefined);
+  assert.equal(fail(), undefined);
+  assert.ok(fail());
   assert.ok(fail());
   handlers.session_start();
   assert.equal(fail(), undefined);
+});
+
+function bashFailures() {
+  const handlers = {};
+  toolFailureExtension({ on(name, handler) { handlers[name] = handler; } });
+  return (command, text) => handlers.tool_result({ toolName: "bash", input: { command }, isError: true,
+    content: [{ type: "text", text }] });
+}
+
+test("failure signatures include long command tails and error prefixes", () => {
+  const fail = bashFailures();
+  const prefix = "cat " + "x".repeat(3100);
+  for (const file of ["a", "b", "c", "c"]) assert.equal(fail(prefix + file, "missing"), undefined);
+  assert.ok(fail(prefix + "c", "missing"));
+  for (const code of [1, 2, 3]) assert.equal(fail("run", "exit " + code + prefix), undefined);
+});
+
+test("volatile process labels and timestamps preserve meaningful diagnostics", async t => {
+  const fail = bashFailures();
+  const jobs = await createJobManager();
+  t.after(() => jobs.dispose({ removeDirectory: true }));
+  const command = 'echo "PID=$$ missing" >&2; exit 2';
+  const pids = new Set();
+  for (let i = 1; i <= 4; i++) {
+    const job = await jobs.start({ command });
+    assert.equal((await jobs.wait(job.id)).exitCode, 2);
+    const { stderr } = await jobs.read(job.id);
+    assert.match(stderr, /PID=\d+ missing/);
+    pids.add(stderr);
+    assert.equal(Boolean(fail(command, stderr)), i >= 3);
+  }
+  assert.ok(pids.size > 1);
+  for (const i of [1, 2, 3]) {
+    assert.equal(Boolean(fail("run", "2026-01-01T10:00:0" + i + ".123Z ppid: " + i)), i === 3);
+  }
+  for (const label of ["exit ", "code ", "line ", "column ", "HTTP ", "order ", "/tmp/file", "/tmp/pid=", "index["]) {
+    for (const i of [1, 2, 2]) assert.equal(fail("run", label + i + (label.endsWith("[") ? "]" : "")), undefined);
+  }
 });
 
 test("a long explicit timeout remains a hard deadline after yielding", async () => {

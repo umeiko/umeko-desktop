@@ -424,7 +424,7 @@ def patch_command_waits(release: Path):
         '        parameters: options?.supportsOutputEncoding ?':
             '        parameters: options?.operations && !options.supportsCommandWait ? bashSchema : Type.Object({\n'
             '            yieldMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 60000, description: "Foreground wait in ms before background handoff (default 25000). Does not extend timeout." })),\n'
-            '            silentTimeoutMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 86400000, description: "Warn on handoff or inspection after no stdout or stderr for this many ms (default 25000, 0 disables). Does not stop execution." })),\n'
+            '            silentTimeoutMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 86400000, description: "Hand off the running command and warn after no stdout or stderr for this many ms (default 25000, 0 disables). Does not stop execution." })),\n'
             '            ...(options?.supportsOutputEncoding ?',
         '        }) : bashSchema,': '        }) : bashSchema).properties,\n        }),',
         'command, timeout, output_encoding': 'command, timeout, output_encoding, yieldMs, silentTimeoutMs',
