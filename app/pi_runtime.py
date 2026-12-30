@@ -35,6 +35,7 @@ _PATCHED_RUNTIME_TARGETS = (
     "node_modules/@earendil-works/pi-mcp/dist/output-limit.js",
     "node_modules/@gotgenes/pi-subagents/src/lifecycle/subagent.ts",
     "node_modules/@gotgenes/pi-subagents/src/session/builtin-extensions.ts",
+    "node_modules/@gotgenes/pi-subagents/src/config/agent-types.ts",
 )
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CATALOG = '''// Umeko provider policy. Native coding-agent implementation is unchanged.
@@ -826,6 +827,12 @@ def patch_child_mcp(release: Path):
             const create = values => new runtime.McpServerConnection(values);
             const connection = options.acquireConnection?.(connectionOptions, create) ?? create(connectionOptions);
             server.connection = connection;''',
+        }),
+        # Both the bundled and Jiti loaders use this fallback for agents without
+        # an explicit tool list. Leave restricted agent definitions intact.
+        (modules / '@gotgenes/pi-subagents/src/config/agent-types.ts', {
+            'export const BUILTIN_TOOL_NAMES: string[] = ["read",':
+            'export const BUILTIN_TOOL_NAMES: string[] = ["update_plan", "read",',
         }),
         (builtins, {
             '    factory,\n    builtin: true,': '''    factory: name === "mcp" ? selectMcpFactory(toolNames) ?? factory : factory,

@@ -371,6 +371,10 @@ class TerminalHost(QObject):
             for socket, attached in tuple(self.peers.items()):
                 if attached is record:
                     self._write(socket, payload)
+        # Pi also reports provider failures as terminal assistant messages.
+        # Forward only the failure status, never the raw provider response.
+        if kind == "message" and event.get("role") == "assistant" and event.get("stopReason") == "error":
+            event = {"type": "error", "message": "Assistant request failed"}
         if event.get("type") in ("delta", "thinking_delta", "tool", "done", "exit", "error"):
             for socket in tuple(self.protocol_peers):
                 if self.peers.get(socket) is record:
@@ -622,7 +626,7 @@ class TerminalHost(QObject):
             raise ValueError("Answer the pending request first")
         queue = self.pending.get(record.key, [])
         # Consent belongs to the client, never to a saved session or a previous peer.
-        if record.terminal_hooks != hooks:
+        if getattr(record, "terminal_hooks", False) != hooks:
             if record.busy or record.subagents_active or record.background_jobs_active or queue or record.queue:
                 raise ValueError("Wait for the session to finish before changing hook permissions")
             record.terminal_hooks = hooks

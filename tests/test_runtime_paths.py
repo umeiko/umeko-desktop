@@ -217,6 +217,7 @@ class RuntimeReaderTests(unittest.TestCase):
                 'node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js',
                 'node_modules/@earendil-works/pi-mcp/dist/output-limit.js',
                 'node_modules/@gotgenes/pi-subagents/src/session/builtin-extensions.ts',
+                'node_modules/@gotgenes/pi-subagents/src/config/agent-types.ts',
             ):
                 adapter = release / relative
                 adapter.parent.mkdir(parents=True, exist_ok=True)

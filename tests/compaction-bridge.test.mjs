@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, renameSync, rmSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,18 +22,7 @@ async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryE
     pi.registerCommand("probe-compaction", {description:"test settings",handler:async (_args,ctx) => ctx.ui.notify(JSON.stringify({model:ctx.model.id,compaction:pi.getSettings().compaction}))});
     ${hook}
   };`);
-  // Other Node test processes import this same release while this fixture starts.
-  // Publish complete adapters by rename so those readers never see a truncated file.
-  const staging = mkdtempSync(join(release,".compaction-adapters-"));
-  try {
-    for (const name of readdirSync(join(root,"runtime")).filter(name=>/\.(mjs|json)$/.test(name))) {
-      const staged = join(staging,name);
-      copyFileSync(join(root,"runtime",name),staged);
-      renameSync(staged,join(release,name));
-    }
-  } finally {
-    rmSync(staging,{recursive:true,force:true});
-  }
+  // Run the prepared release as-is. Other suites may have its files open on Windows.
   const calls = [];
   const server = createServer(async (req,res) => {
     let raw=""; for await (const chunk of req) raw+=chunk;
@@ -306,6 +295,26 @@ test("emergency recovery leaves original projection intact if verification fails
   limits.rejectProbe=false;
   await f.command({type:"prompt",text:"still here?"});
   assert.match(JSON.stringify(f.calls.at(-1).messages),/remember-original-history/);
+});
+
+test("update_plan accepts inclusive limits and rejects oversized replacements", async t => {
+  const steps = (count, size) => Array.from({length:count}, () => ({step:"x".repeat(size), status:"pending"}));
+  const exact = {plan:steps(32, 215), explanation:"界"};
+  exact.explanation += "x".repeat(8192 - Buffer.byteLength(JSON.stringify(exact)));
+  const first = {plan:steps(1, 300), explanation:"x".repeat(500)};
+  const f = await fixture(t, {plans:[first, exact, {plan:steps(33, 1)}, {plan:steps(1, 301)},
+    {...first, explanation:"x".repeat(501)}, {...exact, explanation:exact.explanation+"x"}]});
+  await f.command(f.init);
+  await f.command({type:"prompt",text:"Plan the task. ".repeat(500)});
+  const results = f.calls.at(-1).messages.filter(m => m.role === "tool");
+  assert.equal(results.length, 6);
+  assert.deepEqual(JSON.parse(results[0].content), first);
+  assert.deepEqual(JSON.parse(results[1].content), exact);
+  for (const [index, limit] of [[2,32],[3,300],[4,500],[5,8192]])
+    assert.match(results[index].content, new RegExp(String(limit)));
+  await f.command({type:"prompt",text:"Keep the current plan. ".repeat(80)});
+  const [,result] = lifecycle(await f.command({type:"compact"}),"manual","success");
+  assert.deepEqual(JSON.parse(result.summary.split("\nupdate_plan\n").at(-1).split("\n")[0]), exact);
 });
 
 test("native update_plan preserves the last successful plan across manual compaction", async t => {

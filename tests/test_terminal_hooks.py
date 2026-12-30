@@ -32,23 +32,43 @@ class TerminalHooks(unittest.TestCase):
                 self.assertTrue(parser().parse_args(args).enable_hooks)
 
     def test_acp_verification(self):
+        self.run_scenario("verify")
+
+    def test_cancel_initial_skips_stop(self):
+        self.run_scenario("cancel_initial")
+
+    def test_assistant_error_skips_stop(self):
+        self.run_scenario("error")
+
+    def test_cancel_stop_continuation(self):
+        self.run_scenario("cancel_continuation")
+
+    def run_scenario(self, scenario):
         # Native CI can already have a QCoreApplication in the discovery process.
-        subprocess.run([sys.executable, "-m", "tests.test_terminal_hooks"], cwd=ROOT,
+        subprocess.run([sys.executable, "-m", "tests.test_terminal_hooks", scenario], cwd=ROOT,
                        env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software",
                             "UMEKO_PET_TEST_MUTE": "1"}, check=True, timeout=120, creationflags=CREATE_NO_WINDOW)
 
-    def run_host(self):
+    def run_host(self, scenario):
         calls = []
+        release = threading.Event()
 
         class Provider(BaseHTTPRequestHandler):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 calls.append(body)
+                if scenario == "error":
+                    self.send_error(400, "Assistant request rejected")
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
                 delta = {"role": "assistant"}
-                if len(calls) == 1:
+                hold = (scenario == "cancel_initial" or
+                        (scenario == "cancel_continuation" and len(calls) == 3))
+                if hold:
+                    delta["content"] = "Waiting for cancellation"
+                elif len(calls) == 1:
                     delta["tool_calls"] = [{"index": 0, "id": "plan1", "type": "function", "function": {
                         "name": "update_plan", "arguments": json.dumps({"plan": [
                             {"step": "Inspect", "status": "completed"}]})}}]
@@ -59,6 +79,10 @@ class TerminalHooks(unittest.TestCase):
                     chunk = {"id": "response", "object": "chat.completion.chunk", "model": body["model"],
                              "choices": [{"index": 0, "delta": data, "finish_reason": finish}]}
                     self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+                    if hold:
+                        self.wfile.flush()
+                        release.wait(50)
+                        return
                 self.wfile.write(b"data: [DONE]\n\n")
 
         app = qt_application()
@@ -99,13 +123,28 @@ class TerminalHooks(unittest.TestCase):
                     self.assertEqual(len(approved), 4)
                     for row in approved:
                         self.assertEqual(engine.manage("enable", row["source"], row["id"], row["digest"], workspace), "")
+                    events = workspace / "events"
+                    if scenario != "verify":
+                        replies = self.prompt(workspace, True, cancel=scenario.startswith("cancel_"))
+                        self.assertEqual(replies[-1].get("id"), 3, replies)
+                        if scenario == "error":
+                            self.assertEqual(replies[-1]["error"]["code"], -32603, replies)
+                        else:
+                            self.assertEqual(replies[-1].get("result"), {"stopReason": "cancelled"}, replies)
+                        if scenario == "cancel_continuation":
+                            self.assertEqual(len(calls), 3)
+                            self.assertIn(FEEDBACK, json.dumps(calls[2]["messages"]))
+                            self.assertCountEqual(events.read_text().splitlines(), ["user", "workspace", "Stop"])
+                        else:
+                            self.assertEqual(len(calls), 1)
+                            self.assertFalse(events.exists())
+                        return
                     for enabled in (False, True):
                         calls.clear()
                         replies = self.prompt(workspace, enabled)
                         self.assertEqual(replies[-1].get("result"), {"stopReason": "end_turn"}, replies)
                         self.assertEqual(len(calls), 3 if enabled else 2, replies)
                         self.assertIn("Inspect", json.dumps(calls[1]["messages"]))
-                        events = workspace / "events"
                         if enabled:
                             self.assertCountEqual(events.read_text().splitlines(), ["user", "workspace", "Stop"])
                             event = json.loads((workspace / "tool.json").read_text(encoding="utf-8"))
@@ -116,12 +155,13 @@ class TerminalHooks(unittest.TestCase):
                         else:
                             self.assertFalse(events.exists())
                 finally:
+                    release.set()
                     host.close()
                     controller.close()
                     server.shutdown()
                     app.processEvents()
 
-    def prompt(self, workspace, enabled):
+    def prompt(self, workspace, enabled, *, cancel=False):
         loop = QEventLoop()
         replies = []
         command = [sys.executable, "main.py", "--umeko-cli", "acp", "--connect-only"]
@@ -141,6 +181,11 @@ class TerminalHooks(unittest.TestCase):
                         child.stdin.flush()
                         for line in child.stdout:
                             replies.append(json.loads(line))
+                            update = replies[-1].get("params", {}).get("update", {})
+                            if cancel and update.get("content", {}).get("text") == "Waiting for cancellation":
+                                child.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "session/cancel",
+                                                             "params": {"sessionId": params["sessionId"]}}) + "\n")
+                                child.stdin.flush()
                             if "error" in replies[-1]:
                                 return
                             if replies[-1].get("id") == index:
@@ -164,4 +209,4 @@ class TerminalHooks(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    TerminalHooks().run_host()
+    TerminalHooks().run_host(sys.argv[1] if len(sys.argv) > 1 else "verify")

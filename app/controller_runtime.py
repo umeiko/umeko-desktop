@@ -772,10 +772,11 @@ class PiControllerMixin:
     def _hook_context(self, record):
         workspace = record.workspace or str(self.store.default_workspace)
         sources = self.user_hooks.sources(workspace)
-        if record.terminal_owned:
+        terminal = bool(getattr(record, 'terminal_owned', False))
+        if terminal:
             sources = [row for row in sources if row['source'] in ('user', 'workspace')]
         return {'workspace': workspace, 'executable': str(self.user_hooks.executable), 'sources': sources,
-                'terminal': record.terminal_owned}
+                'terminal': terminal}
 
     def _refresh_user_hooks(self):
         for record in self._pool.records.values():
@@ -1078,7 +1079,8 @@ class PiControllerMixin:
         if getattr(self, '_session_group', None):
             payload.update(self._session_group.runtime_config(record))
         if (hasattr(self, 'user_hooks') and not (remote_workspace or plugin_policy or record.global_agent
-                or (record.terminal_owned and not record.terminal_hooks) or record.task_attempt or record.prepared_task
+                or (getattr(record, 'terminal_owned', False) and not getattr(record, 'terminal_hooks', False))
+                or record.task_attempt or record.prepared_task
                 or payload.get('imChannel') or 'sessionGroup' in payload)):
             record.hooks_available = True
             payload['userHooks'] = self._hook_context(record)

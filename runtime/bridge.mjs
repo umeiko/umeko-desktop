@@ -823,6 +823,7 @@ const currentToolPolicy = () => ({ ...permissionPolicy,
   generation: generationTaskContext.getStore()?.config.generation ?? permissionPolicy.generation,
   powerShellEnabled: powerShellEnabled() });
 const permissionExtension = createToolPermissionExtension({ getPolicy: currentToolPolicy, suggestPrefixes: true });
+// Each session owns its successful tool results. Never cache a plan on the shared factory.
 const planExtension = {
   name: "umeko-plan", hidden: true, replaceable: false,
   factory: pi => pi.registerTool({
@@ -831,12 +832,14 @@ const planExtension = {
     annotations: {readOnlyHint: true, destructiveHint: false},
     parameters: Type.Object({
       plan: Type.Array(Type.Object({
-        step: Type.String(), status: Type.String({enum: ["pending", "in_progress", "completed"]}),
-      })),
+        step: Type.String({maxLength: 300}), status: Type.String({enum: ["pending", "in_progress", "completed"]}),
+      }), {maxItems: 32}),
       explanation: Type.Optional(Type.String({maxLength: 500})),
     }),
     prepareArguments(args) {
       if (!Array.isArray(args?.plan) || !args.plan.length) throw Error("Provide a non-empty plan array.");
+      if (Buffer.byteLength(JSON.stringify(args)) > 8192)
+        throw Error("update_plan payload must be at most 8192 UTF-8 bytes.");
       return args;
     },
     async execute(_id, {plan, explanation}) {
@@ -848,6 +851,13 @@ const planExtension = {
     },
   }),
 };
+
+function childPlanExtensions(profile) {
+  const policy = config?.pluginSessionPolicy;
+  if (policy?.isolatedContext || (policy && !policy.allowedTools.includes("update_plan")) ||
+      (profile && !coworkSubagentTools(profile).includes("update_plan"))) return [];
+  return [planExtension];
+}
 
 const userHooks = createUserHooks({
   getConfig: () => eligibleForHooks(config, sideWorker) ? config.userHooks : undefined,
@@ -1016,6 +1026,7 @@ globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolP
   hooks: () => userHooks.extension(true) };
 
 globalThis[Symbol.for("umeko:tool-visibility-host")] = {
+  childPlanExtensions,
   getBlockedTools: () => blockedToolNames(config?.blockedTools),
   getDesktopBlockedTools: desktopBlockedTools,
   editFactory: cwd => workspaceEditFactory(config?.remoteWorkspace, cwd),
@@ -1758,6 +1769,7 @@ async function restoreSubagentSession(child, context, customTools) {
       compactionExtension,
       desktopPromptExtension(process.platform === "win32" && !remoteProject ? getPowerShellConfig : undefined),
       ...(scoped?.extensionFactories || []),
+      ...childPlanExtensions(profile),
       ...(restoredMcpTools.length ? [{
         name: "child-mcp", hidden: true, replaceable: false, factory: childMcpFactory(config, restoredMcpTools),
       }] : []),
@@ -1840,7 +1852,7 @@ function isolatePluginContext(input) {
 }
 
 // Bump with changes to bundled TS, desktop patches, settings or the loader contract.
-const SUBAGENT_BUNDLE_COMPAT = "25.0.5-1";
+const SUBAGENT_BUNDLE_COMPAT = "25.0.5-2";
 
 async function compatibleSubagents(url) {
   try {
@@ -2075,7 +2087,7 @@ async function init(input, testExtensions = []) {
           compactionExtension,
           desktopPromptExtension(process.platform === "win32" && !isRemoteWorkspace ? getPowerShellConfig : undefined),
           ...(archive ? [createArchiveExtension(archive, Type)] : []),
-          ...(!sideWorker && !isolatedPlugin ? [planExtension] : []),
+          ...(!isolatedPlugin ? [planExtension] : []),
           ...testExtensions,
           ...(sideWorker ? [{name: "side-chat", hidden: true, replaceable: false, factory: pi => pi.registerTool({
             name: SPEC_MAIN_CHAT, label: "Inspect main chat", parameters: Type.Object({}),

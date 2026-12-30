@@ -76,6 +76,7 @@ class CoworkSharingTests(unittest.TestCase):
         self.assertEqual(info['requirements'], ['local_plugin', 'mcp__notes__list'])
         self.assertTrue(self.share.exportFile(self.path.as_uri()))
         text = self.path.read_text(encoding='utf-8')
+        self.assertIn('update_plan', json.loads(text)['role']['tools'])
         for value in (original, 'toolOwners', 'private-model', 'PRIVATE_TOKEN', 'plugin.js', str(self.base)):
             self.assertNotIn(value, text)
         self.assertEqual(self.preview()['name'], '周报 (2)')

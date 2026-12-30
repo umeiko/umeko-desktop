@@ -72,6 +72,7 @@ class KernelUpdateTests(unittest.TestCase):
             "@earendil-works/pi-ai/dist/providers/all.js", "@earendil-works/pi-ai/dist/models.generated.js",
             "@earendil-works/pi-ai/dist/utils/retry.js", "@gotgenes/pi-subagents/src/lifecycle/subagent.ts",
             "@gotgenes/pi-subagents/src/session/builtin-extensions.ts",
+            "@gotgenes/pi-subagents/src/config/agent-types.ts",
         ):
             path = modules / relative
             path.parent.mkdir(parents=True, exist_ok=True)

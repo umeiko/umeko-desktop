@@ -6,6 +6,7 @@ const artwork = {
     write: "tool-write",
     edit: "tool-edit",
     apply_patch: "tool-patch",
+    update_plan: "tool-badge-list",
     grep: "tool-grep",
     find: "tool-find",
     ls: "sidebar-folder",
