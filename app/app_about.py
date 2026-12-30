@@ -226,6 +226,7 @@ class AppAbout(QObject):
         self._download_cancel = threading.Event()
         self.updater = AppUpdater(controller)
         self.updater.changed.connect(self._install_changed)
+        self.updater.migrationBusyChanged.connect(self.changed)
         self.updater.stagingCancelled.connect(self._staging_cancelled)
         self.updater.stagingFinished.connect(self._staging_finished)
         self._automatic = QTimer(self)
@@ -292,7 +293,7 @@ class AppAbout(QObject):
         return self._preview
 
     @Property(bool, notify=changed)
-    def busy(self): return self._busy
+    def busy(self): return self._busy or self.updater.migration_busy
 
     @Property(bool, constant=True)
     def msiManaged(self): return self._msi_managed
@@ -481,7 +482,7 @@ class AppAbout(QObject):
     @Slot(result=bool)
     def restartToUpdate(self):
         """Immediately launch the detached updater when idle; return False if busy tasks need confirmation."""
-        if self._busy or self._download.get('state') != 'ready':
+        if self.busy or self._download.get('state') != 'ready':
             return False
         if self._has_active_tasks():
             return False
@@ -624,7 +625,7 @@ class AppAbout(QObject):
     @Slot()
     @Slot(bool)
     def installUpdate(self, confirmed=True):
-        if not self._busy and self._download.get('state') == 'ready':
+        if not self.busy and self._download.get('state') == 'ready':
             self.updater.install(self._release, self._download, confirmed=confirmed)
 
     @Slot()

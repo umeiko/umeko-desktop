@@ -59,7 +59,7 @@ def run_installer(job_file, *, preflight=False):
         except (OSError, RuntimeError, subprocess.TimeoutExpired):
             return 1
     engine.load(url)
-    if not engine.rootObjects():
+    if installer.closing or not engine.rootObjects():
         return 1
     window = engine.rootObjects()[0]
     window.frameSwapped.connect(installer.windowRendered, Qt.QueuedConnection)
@@ -74,6 +74,13 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--update-process-helper']:
     sys.exit(update_process_main(sys.argv[2:]))
 
 if __name__ == '__main__' and sys.argv[1:2] == ['--check-installer']:
+    if "--wait-for-job" in sys.argv[3:]:
+        # Frozen windowed builds do not necessarily have a stdin stream.
+        deadline = time.monotonic() + 5
+        while not Path(sys.argv[2] + ".probe").exists():
+            if time.monotonic() >= deadline:
+                sys.exit(1)
+            time.sleep(0.01)
     sys.exit(run_installer(sys.argv[2], preflight=True))
 
 if __name__ == '__main__' and sys.argv[1:2] == ['--install-update']:

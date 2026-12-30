@@ -49,6 +49,12 @@ if sys.platform == "win32":
     set_job = api("SetInformationJobObject", boolean, handle, ctypes.c_int, pointer, dword)
     close_handle = api("CloseHandle", boolean, handle)
     assign_job = api("AssignProcessToJobObject", boolean, handle, handle)
+    terminate_job = api("TerminateJobObject", boolean, handle, dword)
+    query_job = api("QueryInformationJobObject", boolean, handle, ctypes.c_int, pointer, dword, pointer)
+
+    class BasicAccounting(ctypes.Structure):
+        _fields_ = [("times", ctypes.c_longlong * 4), ("page_faults", dword),
+                    ("total", dword), ("active", dword), ("terminated", dword)]
     open_process = api("OpenProcess", handle, dword, boolean, dword)
     set_priority_class = api("SetPriorityClass", boolean, handle, dword)
 
@@ -91,6 +97,18 @@ class DedicatedJob:
             return bool(assign_job(self._handle, process))
         finally:
             close_handle(process)
+
+    def terminate(self):
+        if self._handle:
+            expect(terminate_job(self._handle, 1))
+
+    def active(self):
+        if not self._handle:
+            return False
+        info = BasicAccounting()
+        # JobObjectBasicAccountingInformation includes all descendants.
+        expect(query_job(self._handle, 1, ctypes.byref(info), ctypes.sizeof(info), None))
+        return bool(info.active)
 
     def close(self):
         if self._handle:

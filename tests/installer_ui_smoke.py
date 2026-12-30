@@ -22,7 +22,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtTest import QTest
-from app.update import UpdateInstaller, update_environment
+from app.update import AppUpdater, UpdateInstaller, update_environment
 
 app = QGuiApplication([])
 app.setQuitOnLastWindowClosed(False)
@@ -266,6 +266,9 @@ class Engine(QQmlApplicationEngine):
             assert installer.status["state"] == "waiting"
             assert not installer._ready_sent
         super().load(url)
+        if mode == "crash":
+            installer.process.waitForFinished(5000)
+            assert installer.closing
 import PySide6.QtQml
 PySide6.QtQml.QQmlApplicationEngine = Engine
 mode = sys.argv.pop()
@@ -290,8 +293,22 @@ runpy.run_path("main.py", run_name="__main__")
                         QTest.qWait(5)
                     assert ready.is_file() and not failed.exists()
                     print(mode, 'launch to ready (ms)', round((time.monotonic()-started)*1000))
-                    Path(str(job)+'.cancel').write_text('{}')
-                assert child.wait(timeout=6) == 0
+                    updater = AppUpdater(app)
+                    updater.job_file = job
+                    updater.timer = QTimer(updater)
+                    updater._installer = child
+                    lock = base / '.installed.update-lock'
+                    assert lock.is_dir()
+                    cancelled = time.monotonic()
+                    updater._abort_handoff('cancel')
+                    assert updater._installer is None
+                    while child.poll() is None and time.monotonic()-cancelled < 2:
+                        QTest.qWait(10)
+                    assert child.poll() == 0 and not lock.exists()
+                    print(mode, 'cancel to exit (ms)', round((time.monotonic()-cancelled)*1000))
+                else:
+                    code = child.wait(timeout=6)
+                    assert code == 1 if mode == 'crash' else code in (0, 1)
                 if mode in ('locked', 'crash'):
                     message = json.loads(failed.read_text())['message']
                     assert message and not ready.exists()

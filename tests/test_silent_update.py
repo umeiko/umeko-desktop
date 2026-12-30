@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -160,11 +162,15 @@ class SilentBackgroundUpdateTests(unittest.TestCase):
                 host.appAbout = about = AppAbout(host)
                 host.hideForUpdate = Mock()
                 host.persist_shutdown_recovery = Mock()
-                about._download = dict(state='ready')
+                about._release = make_release()
+                about._download = dict(state='ready', path='update.zip', sha256='a' * 64)
                 prompt = Mock()
                 about.confirmationRequired.connect(prompt)
                 updater = about.updater
-                with patch.object(updater, '_prepare'):
+                with (patch.object(sys, 'frozen', True, create=True),
+                      patch('app.update.is_msi_install', return_value=False),
+                      patch('app.update.QStandardPaths.writableLocation', return_value=temp),
+                      patch.object(updater, 'run')):
                     if confirmed:
                         about.installUpdate(True)
                     else:
@@ -189,15 +195,65 @@ class SilentBackgroundUpdateTests(unittest.TestCase):
                 self.assertEqual(host.persist_shutdown_recovery.called, confirmed)
                 self.assertEqual(Path(temp, 'job.commit').exists(), confirmed)
                 self.assertEqual(Path(temp, 'job.cancel').exists(), not confirmed)
-                self.assertEqual(child.terminate.called, not confirmed)
+                child.terminate.assert_not_called()
                 self.assertEqual(prompt.call_count, int(not confirmed))
                 self.assertFalse(host.toasts)
                 if not confirmed:
                     self.assertFalse(about.busy)
 
+    def test_migration_owns_confirmation_even_when_tasks_start_after_update_click(self):
+        for abort in (False, True):
+            with self.subTest(abort=abort), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                host = FakeHost(root / 'profile')
+                host.appAbout = about = AppAbout(host)
+                host.hideForUpdate = Mock()
+                host.persist_shutdown_recovery = Mock()
+                prompt = Mock()
+                about.confirmationRequired.connect(prompt)
+                about._download = dict(state='preparing')
+                updater = about.updater
+                from app.pi_runtime import node_executable
+                host.root = Path(__file__).resolve().parents[1]
+                archive = root / 'update.zip'
+                archive.touch()
+                with (patch('app.update.node_executable', return_value=node_executable()),
+                      patch.object(sys, 'frozen', True, create=True),
+                      patch.object(sys, 'platform', 'win32'),
+                      patch('app.update.is_msi_install', return_value=False),
+                      patch('app.update.QStandardPaths.writableLocation', return_value=temp)):
+                    self.assertTrue(updater.prestage(make_release(), dict(path=str(archive), sha256='a' * 64)))
+                    self.assertTrue(updater.process.waitForStarted())
+                with (patch('app.update.subprocess.Popen') as spawn,
+                      patch('app.update.tempfile.mkdtemp', return_value=temp),
+                      patch('app.data_location.validate_destination')):
+                    spawn.return_value.poll.return_value = None
+                    self.assertTrue(updater.migrate(root / 'destination'))
+                self.assertTrue(about.busy)
+                self.assertEqual(about._download['state'], 'ready')
+                self.assertFalse(about.restartToUpdate())
+                updater.install({}, {}, confirmed=False)
+                host.busy = True
+                if abort:
+                    spawn.return_value.poll.return_value = 1
+                    updater.wait_ready()
+                    self.assertFalse(about.busy)
+                else:
+                    updater._ready_since = 0
+                    (root / 'job.json.ready').write_text('{"pid":42}')
+                    with (patch('app.update._installer_alive', return_value=True),
+                          patch('app.update.detach_subprocess'),
+                          patch('app.task_recovery.close_controller_with_reason') as close,
+                          patch('app.update.QGuiApplication.instance')):
+                        updater.wait_ready()
+                        close.assert_called_once()
+                    self.assertTrue((root / 'job.json.commit').exists())
+                    self.assertFalse((root / 'job.json.cancel').exists())
+                prompt.assert_not_called()
+
     def test_migration_cancels_silent_copy_or_preflight(self):
-        import sys
         from PySide6.QtCore import QProcess
+        from PySide6.QtTest import QTest
         for stage in ('process', '_probe'):
             with self.subTest(stage=stage), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)
@@ -209,26 +265,65 @@ class SilentBackgroundUpdateTests(unittest.TestCase):
                 updater._silent = True
                 updater.job_file = root / 'cache' / 'job.json'
 
+                cache = updater.job_file.parent
+                runtime = cache / 'installer-runtime'
+                runtime.mkdir(parents=True)
+                updater.job_file.write_text('{}')
+                ready = runtime / 'ready'
+                worker = """import os, time
+from pathlib import Path
+with open('held', 'w'):
+    Path('pid').write_text(str(os.getpid()))
+    Path('ready').touch()
+    time.sleep(15)
+"""
+                parent = """import subprocess, sys
+subprocess.run([sys.executable, '-c', sys.argv[1]],
+               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+"""
+
                 class SlowChild(QProcess):
                     def start(self, program, args):
-                        self.setWorkingDirectory(str(root))
-                        super().start(sys.executable, ['-c', 'import time; time.sleep(10)'])
+                        self.setWorkingDirectory(str(runtime))
+                        super().start(sys.executable, ['-c', parent, worker] if stage == '_probe'
+                                      else ['-c', worker])
 
-                child = SlowChild(updater)
-                with (patch('app.update.manage_qprocess', return_value=child),
-                      patch('app.update.manage_low_priority_qprocess', return_value=child)):
+                with (patch('app.update.manage_qprocess', side_effect=lambda p: p),
+                      patch('app.update.QProcess', SlowChild)):
                     if stage == 'process':
                         updater.run('prepare')
                     else:
                         updater._preflight_installer()
+                child = getattr(updater, stage)
                 self.assertTrue(child.waitForStarted())
+                deadline = time.monotonic() + 5
+                while not ready.exists() and time.monotonic() < deadline:
+                    QTest.qWait(10)
+                self.assertTrue(ready.exists())
+                pids = {child.processId(), int((runtime / 'pid').read_text())}
+                self.assertEqual(len(pids), 2 if stage == '_probe' else 1)
+                if os.name == 'nt':
+                    import _winapi
+                    handles = [_winapi.OpenProcess(0x100000, False, pid) for pid in pids]
+                    for handle in handles:
+                        self.addCleanup(_winapi.CloseHandle, handle)
                 with (patch.object(updater, 'launch_installer', return_value=True),
                       patch('app.update.tempfile.mkdtemp', return_value=temp),
                       patch('app.data_location.validate_destination')):
                     self.assertTrue(updater.migrate(root / 'destination'))
                 self.assertIsNone(getattr(updater, stage))
                 self.assertFalse(updater._silent)
-                self.assertEqual(child.state(), QProcess.NotRunning)
+                deadline = time.monotonic() + 5
+                while cache.exists() and time.monotonic() < deadline:
+                    QTest.qWait(10)
+                self.assertFalse(cache.exists())
+                if os.name == 'nt':
+                    for handle in handles:
+                        self.assertEqual(_winapi.WaitForSingleObject(handle, 0), 0)
+                else:
+                    for pid in pids:
+                        with self.assertRaises(ProcessLookupError):
+                            os.kill(pid, 0)
                 self.assertEqual(about._download['state'], 'ready')
                 self.assertEqual(updater.job['operation'], 'data-migration')
 

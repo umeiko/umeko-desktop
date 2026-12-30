@@ -225,6 +225,9 @@ sys.stdin.read()
             with self.subTest(damage=damage):
                 self.exercise_staging(damage)
 
+    def test_cold_click_fails_fast_after_silent_lock_wait_and_failed_preflight(self):
+        self.exercise_staging('contention')
+
     def test_failed_preflight_discards_copy_and_manual_retry_succeeds(self):
         self.exercise_staging('failed')
 
@@ -275,7 +278,15 @@ sys.stdin.read()
                   patch('app.update.node_executable', return_value=node_executable_path),
                   patch('app.update.QStandardPaths.writableLocation', return_value=str(base / 'cache')),
                   patch.object(updater, 'launch_installer') as launch):
+                lock = base / '.Umeko.update-lock'
+                if scenario == 'contention':
+                    lock.mkdir()
                 updater.prestage(release, download)
+                if scenario == 'contention':
+                    self.assertTrue(json.loads(updater.job_file.read_text())['silentPrestage'])
+                    QTest.qWait(400)
+                    self.assertIsNotNone(updater.process)
+                    lock.rmdir()
                 staged = updater.job_file
                 self.assertEqual(events, [])
                 host.language = 'en'
@@ -286,17 +297,29 @@ sys.stdin.read()
                         def start(self, program, args):
                             if scenario == 'invalidate':
                                 updater.invalidate_staging()
-                                self.started_obsolete = staged.exists()
-                            super().start(original_python, ['-c', 'raise SystemExit(%d)' % (scenario == 'failed')])
+                                Probe.started_obsolete = staged.exists()
+                            failed = scenario in ('failed', 'contention')
+                            super().start(original_python, ['-c', 'raise SystemExit(%d)' % failed])
 
-                    probe = Probe(updater)
-                    with patch('app.update.manage_low_priority_qprocess', return_value=probe):
+                    with patch('app.update.QProcess', Probe):
                         self.wait(lambda: not updater._silent)
                     if scenario == 'invalidate':
-                        self.assertTrue(probe.started_obsolete)
+                        self.assertTrue(Probe.started_obsolete)
                         self.wait(lambda: not staged.parent.exists())
                         self.assertFalse(results)
                         self.assertIsNone(updater._staged)
+                        return
+                    if scenario == 'contention':
+                        self.assertEqual(results, [False])
+                        lock.mkdir()
+                        started = time.monotonic()
+                        updater.install(release, download)
+                        self.assertFalse(json.loads(updater.job_file.read_text())['silentPrestage'])
+                        self.assertFalse((updater.job_file.parent / 'installer-runtime').exists())
+                        self.wait(lambda: updater.process is None)
+                        self.assertLess(time.monotonic() - started, 1)
+                        self.assertIn('Another Umeko update', updater.last_error)
+                        launch.assert_not_called()
                         return
                     self.assertEqual(results, [scenario != 'failed'])
                     if scenario == 'failed':

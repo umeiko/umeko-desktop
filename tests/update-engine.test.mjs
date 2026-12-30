@@ -313,6 +313,23 @@ test('prepare restores missing or truncated files throughout the staged runtime'
   assert.equal(await fs.readFile(staged(files[0]),'utf8'),'original');
 });
 
+test('only silent preparation waits for a lock on an empty cache',async t=>{
+  const {job,jobFile}=await fixture(t,zip(entries()));
+  await fs.writeFile(path.join(job.installDir,'build-info.json'),JSON.stringify(info));
+  const {held}=await acquireUpdateLock(lockOf(job.installDir),'install');
+  assert.ok(held);
+  try {
+    const start=performance.now();
+    await assert.rejects(prepare({...job,silentPrestage:false,language:'en'},jobFile),/Another Umeko update/);
+    assert.ok(performance.now()-start<1000);
+    const silent=prepare({...job,silentPrestage:true},jobFile);
+    await Promise.all([silent,new Promise(resolve=>setTimeout(resolve,300)).then(()=>held.release())]);
+  } catch (error) {
+    await held.release();
+    throw error;
+  }
+});
+
 test('a warm click reports contention without waiting behind another installer',async t=>{
   const {job,jobFile}=await fixture(t,zip(entries()));
   await fs.writeFile(path.join(job.installDir,'build-info.json'),JSON.stringify(info));
@@ -342,6 +359,27 @@ test('a warm helper is reused only for the same build and verified target',async
   await assert.rejects(prepare({...job,sha256:'b'.repeat(64)},jobFile),/安装任务/);
   await fs.appendFile(build,' ');
   await assert.rejects(prepare(job,jobFile),/安装任务/);
+});
+
+test('a waiting installer releases its lock on cancellation before an immediate retry',async t=>{
+  const {job,jobFile}=await fixture(t,zip(entries()));
+  await fs.writeFile(jobFile,JSON.stringify({...job,parentPid:process.pid}));
+  await fs.rm(jobFile+'.commit');
+  const child=spawn(process.execPath,[fileURLToPath(new URL('../runtime/update-engine.mjs',import.meta.url)),
+    'install',jobFile,'--interactive'],{windowsHide:true});
+  t.after(()=>{if(child.exitCode===null)child.kill();});
+  const exit=once(child,'exit');
+  const lines=createInterface({input:child.stdout});
+  assert.equal(JSON.parse((await once(lines,'line'))[0]).state,'waiting');
+  assert.ok(await present(lockOf(job.installDir)));
+  await fs.writeFile(jobFile+'.cancel','{}');
+  const [code,signal]=await exit;
+  assert.equal(signal,null);
+  assert.equal(code,1);
+  assert.equal(await present(lockOf(job.installDir)),false);
+  await fs.rm(jobFile+'.cancel');
+  await fs.writeFile(jobFile+'.commit','{}');
+  await install(job,jobFile);
 });
 
 test('an uncommitted or cancelled handoff never replaces the application',async t=>{

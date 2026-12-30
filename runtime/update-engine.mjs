@@ -891,7 +891,7 @@ export async function prepare(job, jobFile) {
   const helper = path.join(await fsp.realpath(path.dirname(jobFile)),'installer-runtime' + (process.platform === 'darwin' ? '.app' : ''));
   if (insideDirectory(install,helper)) throw Error('更新缓存目录不能位于安装目录内');
   // A ready button must never queue behind another update for 25 seconds.
-  const wait = await exists(helper) ? 0 : 25000;
+  const wait = job.silentPrestage === true ? 25000 : 0;
   const {held} = await acquireUpdateLock(updateLockPath(install),'prepare',{wait});
   if (!held) throw Error(updateLockBusyMessage(job.language));
   try {
@@ -979,7 +979,7 @@ export async function windowsProcessGuard(job, jobFile) {
       const deadline = Date.now() + timeout;
       let result;
       do {
-        result = await request('wait', Math.min(250, Math.max(0, deadline-Date.now())));
+        result = await request('wait', Math.min(75, Math.max(0, deadline-Date.now())));
         if (result.state !== 'timeout') break;
         if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
       } while (Date.now() < deadline);
@@ -1135,7 +1135,7 @@ async function installWithGuard(job, jobFile, installDir, guard, onBlocked) {
     if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
     try {process.kill(job.parentPid,0);} catch (error) {if (error.code === 'ESRCH') break; throw error;}
     if (Date.now() > until) throw Error('主程序尚未退出，未修改安装文件。请关闭其他窗口后重试。');
-    await sleep(200);
+    await sleep(75);
   }
   if (await exists(jobFile+'.cancel')) throw Error('安装已取消，未修改现有版本。');
   if (!await exists(jobFile+'.commit')) throw Error('主程序未确认安装交接，未修改现有版本。');
