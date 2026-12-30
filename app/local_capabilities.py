@@ -339,20 +339,23 @@ class LocalCapabilities(QObject):
 
     @Property(bool, notify=changed)
     def busy(self):
-        return self._pending is not None or bool(self._download_queue)
+        return getattr(self, '_pending', None) is not None or bool(getattr(self, '_download_queue', None))
 
     def blocks_update(self):
         # User requests may be waiting behind an automatic operation.
-        state = self.migration.get('state')
-        if self._download_queue or (state and state not in ('done', 'incomplete', 'failed')):
+        migration = getattr(self, 'migration', None)
+        state = migration.get('state') if isinstance(migration, dict) else None
+        if getattr(self, '_download_queue', None) or (state and state not in ('done', 'incomplete', 'failed')):
             return True
-        if self._pending_automatic:
+        if getattr(self, '_pending_automatic', False):
             return False
-        return bool(self._pending_login) or (self.busy and self.activeOperation != 'refresh')
+        return bool(getattr(self, '_pending_login', None)) or (
+            getattr(self, 'busy', False) and getattr(self, 'activeOperation', '') != 'refresh')
 
     def automatic_login_account(self):
-        if self._pending_automatic and self._pending_login:
-            return self._pending_login[1]
+        login = getattr(self, '_pending_login', None)
+        if getattr(self, '_pending_automatic', False) and login:
+            return login[1]
         return None
 
     @Property('QVariantMap', notify=downloadsChanged)
@@ -365,7 +368,7 @@ class LocalCapabilities(QObject):
 
     @Property('QVariantMap', notify=migrationChanged)
     def migration(self):
-        return self._migration
+        return getattr(self, '_migration', {})
 
     @Slot(str, float)
     def _migration_progress(self, state, fraction):
@@ -385,13 +388,15 @@ class LocalCapabilities(QObject):
 
     @Property(str, notify=changed)
     def activeAsset(self):
-        return self._pending[1] if self._pending else ''
+        pending = getattr(self, '_pending', None)
+        return pending[1] if pending else ''
 
     @Property(str, notify=changed)
     def activeOperation(self):
-        if self._pending_login:
+        if getattr(self, '_pending_login', None):
             return 'installProvider'
-        return self._pending[2] if self._pending else ''
+        pending = getattr(self, '_pending', None)
+        return pending[2] if pending else ''
 
     @Property(str, notify=changed)
     def error(self):

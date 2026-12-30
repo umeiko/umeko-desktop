@@ -479,6 +479,53 @@ subprocess.run([sys.executable, '-c', sys.argv[1]],
             host.jobDone.emit("app-update-check", {"ok": True, "value": release})
             self.assertEqual(len(host.jobs), 2)
 
+    def test_automatic_login_without_optional_provider_helpers(self):
+        from app.provider_plugins import ProviderPlugins
+
+        class Host(FakeHost):
+            changed = Signal()
+
+        with tempfile.TemporaryDirectory() as temp:
+            host = Host(Path(temp))
+            plugins = ProviderPlugins(host)
+            host.store.data['providers'] = [dict(api='plugin', id='asr')]
+            plugins.busy.add('asr')
+            plugins._login_cancels['asr'] = object()
+            plugins.leases['asr'] = 1
+            for cloning in (None, SimpleNamespace()):
+                with self.subTest(cloning=cloning):
+                    host.voiceCloning = cloning
+                    self.assertFalse(plugins.blocks_update('asr'))
+            plugins.leases['asr'] += 1
+            self.assertTrue(plugins.blocks_update('asr'))
+
+    def test_partial_local_capabilities_preserve_user_work(self):
+        from app.local_capabilities import LocalCapabilities
+
+        class Assets:
+            blocks_update = LocalCapabilities.blocks_update
+            automatic_login_account = LocalCapabilities.automatic_login_account
+
+        with tempfile.TemporaryDirectory() as temp:
+            host = FakeHost(Path(temp))
+            about = AppAbout(host)
+            host._provider_plugins = SimpleNamespace()
+            partial = LocalCapabilities.__new__(LocalCapabilities)
+            QObject.__init__(partial, host)
+            for assets in (Assets(), partial):
+                with self.subTest(kind=type(assets).__name__):
+                    host._local_capabilities = assets
+                    self.assertFalse(assets.blocks_update())
+                    self.assertFalse(about.hasActiveTasks)
+                    if assets is partial:
+                        self.assertEqual(assets.activeAsset, '')
+                        self.assertEqual(assets.activeOperation, '')
+                        assets._pending = ('job', 'ocr', 'download')
+                    else:
+                        assets.busy = True
+                    self.assertTrue(assets.blocks_update())
+                    self.assertTrue(about.hasActiveTasks)
+
     def test_startup_asset_scan_and_speculative_download_are_not_user_work(self):
         from app.local_capabilities import LocalCapabilities
 

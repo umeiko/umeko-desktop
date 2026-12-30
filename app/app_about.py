@@ -418,8 +418,9 @@ class AppAbout(QObject):
             return True
         lc = getattr(controller, '_local_capabilities', None) or getattr(controller, 'localCapabilities', None)
         if lc is not None:
-            if hasattr(lc, 'blocks_update'):
-                if lc.blocks_update():
+            blocks_update = getattr(lc, 'blocks_update', None)
+            if callable(blocks_update):
+                if blocks_update():
                     return True
             else:
                 migration = getattr(lc, 'migration', None)
@@ -452,7 +453,8 @@ class AppAbout(QObject):
             return True
         pp = getattr(controller, '_provider_plugins', None) or getattr(controller, 'providerPlugins', None)
         if pp is not None:
-            login = lc.automatic_login_account() if hasattr(lc, 'automatic_login_account') else None
+            automatic_login = getattr(lc, 'automatic_login_account', None)
+            login = automatic_login() if callable(automatic_login) else None
             if login and hasattr(pp, 'blocks_update'):
                 if pp.blocks_update(login):
                     return True

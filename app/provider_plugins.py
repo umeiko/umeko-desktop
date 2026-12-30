@@ -360,9 +360,8 @@ class ProviderPlugins(QObject):
 
     def _voice_cloning_uses(self, provider_id, owner=None):
         cloning = (self.c._voice_cloning if hasattr(self.c, '_voice_cloning') else getattr(self.c, 'voiceCloning', None))
-        if not cloning:
-            return False
-        return cloning.occupies(asset_id=provider_id, owner=owner)
+        occupies = getattr(cloning, 'occupies', None)
+        return callable(occupies) and occupies(asset_id=provider_id, owner=owner)
 
     def _account_in_use(self, provider_id, owner=None, *, automatic_login=None):
         paused = provider_id in self._paused_local
@@ -370,10 +369,11 @@ class ProviderPlugins(QObject):
         # Login holds exclusive management access and takes one worker lease.
         login = (provider_id == automatic_login and provider_id in self.busy
                  and provider_id in self._login_cancels)
+        models_busy = getattr(self.c, '_models_busy', None)
         return ((provider_id in self.busy and not login) or (paused and not owned_pause)
                 or provider_id in self._stopping_local or self.leases.get(provider_id, 0) > int(login)
                 or self._voice_cloning_uses(provider_id, owner)
-                or self.c._models_busy(provider_id))
+                or (callable(models_busy) and models_busy(provider_id)))
 
     def blocks_update(self, automatic_login):
         with self.lock:
