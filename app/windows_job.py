@@ -181,8 +181,18 @@ def assign_process_id(pid):
         close_handle(process_handle)
 
 
+_managed_children = weakref.WeakSet()
+_popen_type = subprocess.Popen
+
+
+def managed_children():
+    return list(_managed_children)
+
+
 def assign_subprocess(process):
     """Assign a managed subprocess.Popen instance to the desktop Job."""
+    if isinstance(process, _popen_type):
+        _managed_children.add(process)
     if os.name != "nt" or process is None:
         return False
     handle_value = getattr(process, "_handle", None)
@@ -360,6 +370,7 @@ def detach_subprocess(process):
     popen_type = subprocess.Popen
     if not isinstance(popen_type, type) or not isinstance(process, popen_type):
         return
+    _managed_children.discard(process)
     if process.poll() is not None:
         return
     if os.name == "nt":

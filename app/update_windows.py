@@ -277,23 +277,33 @@ class WindowsAPI:
         return excluded
 
     def _installer_excluded_pids(self, exclude_pids=(), *, parents=None, installer_pid=None,
-                                 parent_pid=None, parent_handle=None, parent_start=None):
+                                 parent_pid=None, parent_handle=None, parent_start=None, install_directory=None):
         if parents is None:
             parents = {pid: ppid for pid, ppid, _ in self._process_records()}
         protected = {0, 4, os.getpid(), *exclude_pids}
         runtime = {installer_pid} if installer_pid and installer_pid > 4 else set()
         protected.update(runtime)
         excluded = self._excluded_pids(protected, parents=parents)
-        # Only a pinned launcher of this installer may cross the ancestor boundary.
+        # A candidate stays protected until this helper can verify it.
+        if parent_pid and (parent_start is not None or (runtime and parents.get(installer_pid) == parent_pid)):
+            excluded.add(parent_pid)
         if (runtime and parent_pid and parent_pid > 4 and parent_pid not in protected
                 and parents.get(installer_pid) == parent_pid and parent_handle):
+            installer_handle = None
             try:
-                if (self.kernel32.GetProcessId(parent_handle) == parent_pid
-                        and (parent_start is None or self._created(parent_handle) == parent_start)
-                        and ntpath.basename(self._image_path(parent_handle)).casefold() not in _EXTERNAL_APPS):
+                image = self._image_path(parent_handle)
+                started = self._created(parent_handle)
+                installer_handle = self.open_parent(installer_pid)
+                if (installer_handle and self.kernel32.GetProcessId(parent_handle) == parent_pid
+                        and 0 < started <= self._created(installer_handle)
+                        and (parent_start is None or started == parent_start)
+                        and (ntpath.basename(image).casefold() == "umeko.exe"
+                             or _within_directory(image, install_directory))):
                     excluded.discard(parent_pid)
             except OSError:
                 pass
+            finally:
+                self.close(installer_handle)
         while True:
             more = {pid for pid, ppid in parents.items() if ppid in runtime} - runtime
             if not more:
@@ -349,7 +359,7 @@ class WindowsAPI:
 
     def stop_umeko_processes(self, install_directory, *, parent_pid=None, parent_handle=None,
                              profile_dir=None, installer_pid=None, exclude_pids=(), exclude_dirs=(),
-                             match_names=True):
+                             match_names=True, managed_processes=()):
         """Automatic pass. Never use cwd, request elevation or terminate by an unverified PID."""
         if not _safe_root(install_directory):
             raise ValueError("Invalid application directory")
@@ -365,9 +375,11 @@ class WindowsAPI:
         parents = {pid: ppid for pid, ppid, _ in self._process_records()}
         excluded = self._installer_excluded_pids(
             exclude_pids, parents=parents, installer_pid=installer_pid,
-            parent_pid=parent_pid, parent_handle=parent_handle)
+            parent_pid=parent_pid, parent_handle=parent_handle, install_directory=install_directory)
         live = parent_handle and self.wait(parent_handle, 0) == "timeout"
-        created, targets, workers = {}, set(), set()
+        created, targets, workers, services = {}, set(), set(), set()
+        registered = {row["pid"]: row for row in managed_processes
+                      if isinstance(row, dict) and type(row.get("pid")) is int}
         excluded.update(pid for pid in parents if pid <= 4)
         # A gracefully exited launcher can leave external children behind.
         # Its pinned handle still gives us its creation time.
@@ -390,9 +402,6 @@ class WindowsAPI:
                     continue
                 try:
                     image = _normalized_path(self._image_path(handle))
-                    if any(_under_root(image, d) for d in exclude_dirs):
-                        excluded.add(pid)
-                        continue
                     started = self._created(handle)
                     if started > snapshot_time:
                         continue  # PID was recycled since the topology snapshot.
@@ -402,19 +411,27 @@ class WindowsAPI:
                 finally:
                     self.close(handle)
                 name = ntpath.basename(image).casefold()
-                if name in _EXTERNAL_APPS:
+                if name in _EXTERNAL_APPS or any(_under_root(image, d) for d in exclude_dirs):
                     excluded.add(pid)
-                elif name in _WORKERS:
+                    continue
+                if name in _WORKERS:
                     workers.add(pid)
-                if ((match_names and name in _OWNED_IMAGES)
-                        or any(_under_root(image, root) for root in roots)):
+                record = registered.get(pid)
+                managed = (record and record.get("start") == str(started)
+                           and isinstance(record.get("image"), str)
+                           and _normalized_path(record["image"]) == image)
+                bundled = any(_under_root(image, root) for root in roots)
+                dedicated = match_names and name in _OWNED_IMAGES
+                if managed or bundled or dedicated:
                     targets.add(pid)
+                    if managed or (dedicated and name != "umeko.exe") or (bundled and name in _WORKERS):
+                        services.add(pid)
             # A browser or other external opener owns its entire subtree, even
             # when a child independently resembles a bundled tool.
-            boundary = _descendants(targets, parents, created, excluded, workers)
+            boundary = targets | _descendants(services, parents, created, excluded, workers)
             external = {pid for pid, ppid in parents.items() if ppid in boundary
                         and pid not in boundary and pid in created and created[pid] >= created[ppid]}
-            excluded.update(_descendants(external, parents, created, set(), created))
+            excluded.update(_descendants(external | (excluded & created.keys()), parents, created, set(), created))
             handles = []
             for pid in boundary - excluded:
                 if pid == parent_pid:
@@ -569,15 +586,40 @@ class WindowsAPI:
 
     def stop_blockers(self, install_directory: str, *, elevate: bool = True, exclude_pids=(),
                       installer_pid=None, parent_pid=None, parent_handle=None, parent_start=None) -> dict:
+        parents = {pid: ppid for pid, ppid, _ in self._process_records()} if installer_pid else None
+        candidate = (installer_pid and parent_pid and parent_handle and parent_pid > 4
+                     and parents.get(installer_pid) == parent_pid
+                     and parent_pid != os.getpid() and self.wait(parent_handle, 0) == "timeout")
+        permanent = set(exclude_pids)
+        if candidate:
+            permanent.discard(parent_pid)
         excluded = self._installer_excluded_pids(
-            exclude_pids, installer_pid=installer_pid, parent_pid=parent_pid,
-            parent_handle=parent_handle, parent_start=parent_start)
+            permanent, parents=parents, installer_pid=installer_pid, parent_pid=parent_pid,
+            parent_handle=parent_handle, parent_start=parent_start, install_directory=install_directory)
+        if parent_pid and installer_pid and not candidate:
+            excluded.add(parent_pid)
+        # An elevated launcher may live outside the directory and have no
+        # cwd lock. Use its verified handle rather than reopening by PID.
+        stopped_launcher = failed_launcher = None
+        if not elevate and candidate and parent_pid not in excluded and parent_start is not None:
+            excluded.add(parent_pid)
+            name = ntpath.basename(self._image_path(parent_handle))
+            if self.kernel32.TerminateProcess(parent_handle, 1) and self.wait(parent_handle, 5000) == "exited":
+                stopped_launcher = name
+            else:
+                failed_launcher = name
         first = self.terminate_blockers(install_directory, exclude_pids=excluded)
+        if stopped_launcher and stopped_launcher not in first["stopped"]:
+            first["stopped"].append(stopped_launcher)
+        if failed_launcher:
+            first["failed"].append(failed_launcher)
+            first["remaining"].append(failed_launcher)
         needs_elevation = (
             elevate
             and not self.is_elevated()
             and (
-                first["accessDenied"]
+                (candidate and parent_pid in excluded)
+                or first["accessDenied"]
                 or bool(first["remaining"])
                 or (not first["stopped"] and not first["remaining"])
             )
@@ -585,11 +627,13 @@ class WindowsAPI:
         if not needs_elevation:
             return {**first, "elevated": self.is_elevated(), "cancelled": False}
         launcher = ()
-        if installer_pid and parent_handle and parent_pid not in excluded:
+        if candidate:
             try:
-                launcher = (installer_pid, parent_pid, self._created(parent_handle))
+                start = self._created(parent_handle)
             except OSError:
-                pass
+                start = 0  # SYNCHRONIZE only. Verify against the installer creation time after UAC.
+            launcher = (installer_pid, parent_pid, start)
+            excluded.discard(parent_pid)
         elevated = self._run_elevated_stop_blockers(install_directory, excluded, launcher=launcher)
         if elevated.get("cancelled"):
             return {**first, "elevated": False, "cancelled": True}
@@ -669,6 +713,11 @@ def main(argv=None) -> int:
             if len(arguments) == 7:
                 installer, parent, start = map(int, arguments[4:])
                 parent_handle = api.open_parent(parent)
+                if not start and parent_handle:
+                    try:
+                        start = api._created(parent_handle)
+                    except OSError:
+                        pass  # Zero cannot validate against a real creation time.
                 launcher = dict(installer_pid=installer, parent_pid=parent,
                                 parent_handle=parent_handle, parent_start=start)
             try:
@@ -719,7 +768,8 @@ def main(argv=None) -> int:
                 protected = api.stop_umeko_processes(
                     install_directory, **launcher, profile_dir=command.get("profileDir"),
                     exclude_pids=command.get("excludePids", ()), exclude_dirs=command.get("excludeDirs", ()),
-                    match_names=command.get("matchNames", True))
+                    match_names=command.get("matchNames", True),
+                    managed_processes=command.get("managedProcesses", ()))
                 _emit({"state": "cleaned", "exited": api.wait(parent_handle, 0) == "exited"}, output)
             elif command.get("command") == "blockers":
                 exclusions = {"exclude_pids": protected} if protected else {}

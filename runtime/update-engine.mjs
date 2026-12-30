@@ -986,9 +986,9 @@ export async function windowsProcessGuard(job, jobFile) {
       if (!['exited','timeout'].includes(result.state)) throw Error('Invalid Windows process wait result');
       return result.state === 'exited';
     },
-    async stopUmekoProcesses() {
+    async stopUmekoProcesses(managedProcesses = []) {
       const result = await request('stop-umeko', 4000, {
-        installerPid: job.installerPid, profileDir: job.profileDir,
+        installerPid: job.installerPid, profileDir: job.profileDir, managedProcesses,
         matchNames: job.matchUmekoNames !== false,
         excludePids: [process.pid, child.pid],
         excludeDirs: [job.cache, path.join(path.dirname(jobFile),'installer-runtime')].filter(Boolean),
@@ -1163,11 +1163,31 @@ export function psProcesses(pid, run = spawnSync) {
     rows.push({pid:Number(match[1]), ppid:Number(match[2]), start:match[3], image:match[4]});
   }
   if (!rows.length) throw Error('No readable ps records');
+  if (!pid && process.platform === 'darwin') {
+    // Keep comm separate: executable paths can contain spaces. Join on PID and start.
+    const commands = run('/bin/ps',['-axww','-o','pid=,lstart=,args='],
+      {encoding:'utf8',timeout:1500,maxBuffer:8*1024*1024,env:{...process.env,LC_ALL:'C'}});
+    if (!commands.error && commands.status === 0) {
+      const byPid = new Map(rows.map(row => [row.pid,row]));
+      for (const line of commands.stdout.split('\n')) {
+        const match = line.match(/^\s*(\d+)\s+(.{24})\s+(\S+)\s+(\/.+)$/);
+        const row = match && byPid.get(Number(match[1]));
+        if (row && row.start === match[2] && workerImage.test(path.posix.basename(row.image))
+            && path.posix.basename(match[3]) === path.posix.basename(row.image)) {
+          // ps flattens argv. Only accept an unambiguous, existing script path.
+          if (fs.existsSync(match[4])) row.script = match[4];
+        }
+      }
+    }
+  }
   return rows;
 }
 
-function posixProcesses() {
-  if (process.platform !== 'linux') return psProcesses();
+function posixProcesses(inaccessible) {
+  return process.platform === 'linux' ? linuxProcesses(inaccessible) : psProcesses();
+}
+
+export function linuxProcesses(inaccessible) {
   const rows = [];
   for (const entry of fs.readdirSync('/proc')) {
     if (!/^\d+$/.test(entry)) continue;
@@ -1175,7 +1195,7 @@ function posixProcesses() {
       const row = linuxProcess(Number(entry), true);
       if (row) rows.push(row);
     } catch (error) {
-      // Other users' processes and short-lived children are commonly inaccessible.
+      if (['EACCES','EPERM'].includes(error.code)) inaccessible.add(Number(entry));
       if (!['ENOENT','ESRCH','EACCES','EPERM'].includes(error.code)) throw error;
     }
   }
@@ -1220,6 +1240,8 @@ export function posixCleanupTargets(job, rows, parent) {
     if (validPid(ancestor)) excluded.add(ancestor);
   }
   const children = new Map(), selected = new Set(), workers = new Set();
+  const services = new Set();
+  const registered = new Map((job.managedProcesses || []).map(row => [row.pid,row]));
   const normalized = rows.map(row => ({...row, image:canonicalPosix(row.image) || row.image}));
   for (const row of normalized) {
     const {pid,ppid,image} = row;
@@ -1229,8 +1251,7 @@ export function posixCleanupTargets(job, rows, parent) {
     const name = path.posix.basename(image || '');
     const script = workerImage.test(name) ? canonicalPosix(row.script) : '';
     const matches = dir => under(dir,image) || under(dir,script);
-    if (externalImage.test(name)) continue;
-    if (protectedDirs.some(matches)) {
+    if (sameProcess(row,job.protectedProcesses?.get(pid)) || externalImage.test(name) || protectedDirs.some(matches)) {
       runtime.add(pid);
       continue;
     }
@@ -1239,19 +1260,35 @@ export function posixCleanupTargets(job, rows, parent) {
         selected.add(pid);
       else runtime.add(pid);
     } else if (!excluded.has(pid)) {
-      if (roots.some(matches) || (job.matchUmekoNames !== false && umekoImage.test(name))) selected.add(pid);
-      else if (workerImage.test(name)) workers.add(pid);
+      const managed = sameProcess(row,registered.get(pid));
+      const bundled = roots.some(matches);
+      const dedicated = job.matchUmekoNames !== false && umekoImage.test(name);
+      if (managed || bundled || dedicated) selected.add(pid);
+      if (managed || (dedicated && /^umeko-/i.test(name)) || (bundled && workerImage.test(name)))
+        services.add(pid);
+      if (workerImage.test(name)) workers.add(pid);
     }
   }
   // Set iteration also visits newly added descendants. A boundary wins over
   // independent name/path matches further down the same branch.
+  for (const pid of services) {
+    for (const child of children.get(pid) || []) {
+      if (workers.has(child)) {
+        selected.add(child);
+        services.add(child);
+      }
+    }
+  }
   for (const pid of selected) {
     for (const child of children.get(pid) || []) {
-      if (workers.has(child)) selected.add(child);
-      else if (!selected.has(child)) runtime.add(child);
+      if (!selected.has(child)) runtime.add(child);
     }
   }
   for (const pid of runtime) for (const child of children.get(pid) || []) runtime.add(child);
+  if (job.protectedProcesses) for (const row of normalized) {
+    if (runtime.has(row.pid) && row.start && row.image && row.pid !== job.parentPid)
+      job.protectedProcesses.set(row.pid,row);
+  }
   return normalized.filter(row => selected.has(row.pid) && !runtime.has(row.pid));
 }
 
@@ -1266,7 +1303,18 @@ export async function stopPosix(job, parent, {
   const outcome = {discoveryFailed:false, discoveryError:null, stopped:[], denied:[], failed:[], remaining:[]};
   let targets;
   try {
-    targets = posixCleanupTargets(job,discover(),parent);
+    const inaccessible = new Set();
+    targets = posixCleanupTargets(job,discover(inaccessible),parent);
+    if (inaccessible.size) {
+      outcome.inaccessibleCount = inaccessible.size;
+      const known = new Set([job.parentPid,...(job.managedProcesses || []).map(row => row.pid)]);
+      for (const pid of inaccessible) {
+        if (!known.has(pid)) continue;
+        outcome.discoveryIncomplete = true;
+        outcome.denied.push(pid);
+        outcome.remaining.push(pid);
+      }
+    }
   } catch (error) {
     outcome.discoveryFailed = true;
     outcome.discoveryError = error.code || error.message;
@@ -1335,6 +1383,20 @@ async function installWithGuard(job, jobFile, installDir, guard, onBlocked) {
     try {parent = readIdentity(job.parentPid);}
     catch (error) {console.error('Cannot identify update parent:',error.code || error.message);}
   }
+  const cleanupJob = {
+    ...job,installDir,runtimeDir:path.join(path.dirname(jobFile),'installer-runtime'+(process.platform==='darwin'?'.app':'')),
+    managedProcesses:[], protectedProcesses:new Map(),
+  };
+  // Capture service trees while their ancestry is still intact. No signals before commit.
+  const snapshot = () => {
+    try {
+      return posixProcesses(new Set());
+    } catch (error) {
+      console.error('Cannot snapshot update workers:',error.code || error.message);
+      return [];
+    }
+  };
+  const initial = !guard && parent ? snapshot() : [];
   const handoffDeadline = Date.now()+120000;
   while (!await exists(jobFile+'.commit')) {
     await checkCancel();
@@ -1345,6 +1407,19 @@ async function installWithGuard(job, jobFile, installDir, guard, onBlocked) {
     if (!guard) await sleep(75);
   }
   await checkCancel();
+  const commit = JSON.parse(await fsp.readFile(jobFile+'.commit','utf8') || '{}');
+  if (Array.isArray(commit.managedProcesses))
+    cleanupJob.managedProcesses.push(...commit.managedProcesses.filter(row => validPid(row?.pid) && row.start && row.image));
+  if (!guard) {
+    // Classify both samples with the controller's registrations. The parent
+    // may already have exited by the time we observe its commit marker.
+    for (const rows of [initial,snapshot()]) {
+      for (const {pid,start,image} of posixCleanupTargets(cleanupJob,rows,parent)) {
+        if (pid !== job.parentPid && start && image && workerImage.test(path.posix.basename(image)))
+          cleanupJob.managedProcesses.push({pid,start,image});
+      }
+    }
+  }
   const grace = Number.isFinite(job.parentGraceMs) ? Math.max(0,Math.min(30000,Math.trunc(job.parentGraceMs))) : 8000;
   const deadline = Date.now()+grace;
   const parentError = job.language === 'en' ?
@@ -1362,11 +1437,9 @@ async function installWithGuard(job, jobFile, installDir, guard, onBlocked) {
     await checkCancel();
     status('cleaning', job.language === 'en' ? 'Stopping background Umeko processes…' : '正在清理后台 Umeko 及相关进程…');
     let exited;
-    if (guard) exited = await guard.stopUmekoProcesses?.();
+    if (guard) exited = await guard.stopUmekoProcesses?.(cleanupJob.managedProcesses);
     else {
-      const outcome = await stopPosix({
-        ...job,installDir,runtimeDir:path.join(path.dirname(jobFile),'installer-runtime'+(process.platform==='darwin'?'.app':'')),
-      },parent);
+      const outcome = await stopPosix(cleanupJob,parent);
       if (outcome.discoveryFailed || outcome.remaining.length)
         console.error('Incomplete background process cleanup:', JSON.stringify(outcome));
       exited = !alive(job.parentPid);

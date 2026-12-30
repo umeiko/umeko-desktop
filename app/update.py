@@ -24,6 +24,80 @@ from .windows_job import (DedicatedJob, detach_subprocess, IDLE_PRIORITY_CLASS, 
                           manage_qprocess, set_process_priority)
 
 
+_popen_type = subprocess.Popen
+
+
+def _managed_processes(controller):
+    """Snapshot only owned process objects, never arbitrary children of the desktop."""
+    from .windows_job import managed_children
+
+    def values(owner, name):
+        mapping = getattr(owner, name, None)
+        return list(mapping.values()) if isinstance(mapping, dict) else []
+
+    def items(owner, name):
+        collection = getattr(owner, name, None)
+        return list(collection) if isinstance(collection, (set, list, tuple, dict)) else []
+
+    pool = getattr(controller, '_pool', None)
+    desktop = getattr(controller, '_desktop_plugins', None)
+    transcript = getattr(sys.modules.get(__package__ + '.transcript_worker'), '_SHARED_WORKER', None)
+    children = managed_children() + items(pool, 'retiring') + items(desktop, '_retiring_workers')
+    children += items(QGuiApplication.instance(), '_update_cleanup_workers') + items(transcript, '_recycling')
+    children.append(getattr(pool, '_command_host', None))
+    children.extend(w.get('process') for w in values(desktop, 'workers') if isinstance(w, dict))
+    owners = values(pool, 'records') + values(getattr(controller, '_provider_plugins', None), 'clients')
+    owners.extend([transcript, getattr(pool, '_standby', None), getattr(controller, '_local_capabilities', None),
+                   getattr(controller, '_side_chat', None), getattr(controller, '_subagents', None)])
+    for owner in owners:
+        for key in ('process', '_process', 'retiring_process'):
+            try:
+                children.append(getattr(owner, key, None))
+            except (RuntimeError, OSError):
+                continue
+
+    def pid_of(child):
+        if isinstance(child, _popen_type):
+            return child.pid if child.poll() is None else None
+        method = getattr(child, 'processId', None)
+        return method() if callable(method) else None
+
+    api = None
+    if os.name == 'nt':
+        from .update_windows import WindowsAPI
+        api = WindowsAPI()
+    result = {}
+    for child in children:
+        try:
+            pid = pid_of(child)
+            if type(pid) is not int or pid <= 1 or pid == os.getpid() or pid in result:
+                continue
+            if api:
+                handle = api.open_parent(pid)
+                if not handle:
+                    continue
+                try:
+                    start, image = str(api._created(handle)), api._image_path(handle)
+                finally:
+                    api.close(handle)
+            elif sys.platform.startswith('linux'):
+                base = Path('/proc') / str(pid)
+                start = (base / 'stat').read_text(errors='replace').rsplit(')', 1)[1].split()[19]
+                image = os.path.realpath(os.readlink(base / 'exe'))
+            else:
+                record = subprocess.check_output(
+                    ['/bin/ps', '-ww', '-p', str(pid), '-o', 'lstart=,comm='],
+                    env={**os.environ, 'LC_ALL': 'C'}, text=True, timeout=1.5).strip()
+                start, image = record[:24], record[24:].strip()
+                if os.path.isabs(image):
+                    image = os.path.realpath(image)
+            if start and image and pid_of(child) == pid:
+                result[pid] = dict(pid=pid, start=start, image=image)
+        except (OSError, RuntimeError, TypeError, ValueError, IndexError, subprocess.SubprocessError):
+            continue  # The worker may have exited during handoff.
+    return list(result.values())
+
+
 def _installer_alive(proc, ready_pid):
     if type(ready_pid) is not int or ready_pid <= 0 or proc.poll() is not None:
         return False
@@ -783,7 +857,10 @@ class AppUpdater(QObject):
             return self._abort_handoff(message)
         commit = Path(str(self.job_file) + '.commit')
         try:
-            save_job(commit, dict(confirmed=True))
+            payload = dict(confirmed=True)
+            if self.job.get('operation') != 'data-migration':
+                payload['managedProcesses'] = _managed_processes(self.controller)
+            save_job(commit, payload)
         except (OSError, RuntimeError):
             return self._abort_handoff('无法确认安装交接，当前程序保持运行。')
         # Ownership has transferred. A disappearing window cannot undo commit.

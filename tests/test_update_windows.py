@@ -268,7 +268,8 @@ class NativeProcessTests(unittest.TestCase):
         browser = base / "chrome.exe"
         host = base / "umeko-command-host.exe"
         bundled = install / "node.exe"
-        for exe in (browser, host, bundled):
+        editor = base / "java.exe"
+        for exe in (browser, host, bundled, editor):
             shutil.copyfile(node, exe)
         # Use a launcher without a kill-on-close job so a surviving browser
         # remains independent when the updater terminates the launcher.
@@ -280,14 +281,14 @@ for exe in sys.argv[1:]:
         sys.executable], stdout=sys.stdout, creationflags=subprocess.CREATE_NO_WINDOW)
 time.sleep(20)
 """
-        branches = subprocess.Popen([sys._base_executable, "-c", launcher, browser, host, bundled],
+        branches = subprocess.Popen([sys._base_executable, "-c", launcher, browser, host, bundled, editor],
                                     stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
         launcher_handle = self.api.open_parent(branches.pid)
         self.addCleanup(self.api.close, launcher_handle)
         self.addCleanup(branches.stdout.close)
         self.addCleanup(self._stop_child, branches)
         survivors = []
-        for _ in range(3):
+        for _ in range(4):
             pair = list(map(int, branches.stdout.readline().split()))
             self.assertEqual(len(pair), 2)
             tree_pids.update(pair)
@@ -297,9 +298,9 @@ time.sleep(20)
                 self.addCleanup(self.api.wait, handle, 2000)
                 self.addCleanup(self.api.kernel32.TerminateProcess, handle, 1)
                 if pid == pair[0]:
-                    is_browser = Path(self.api._image_path(handle)) == browser
-                (survivors if is_browser else handles).append(handle)
-        self.assertEqual(len(survivors), 2)
+                    is_external = Path(self.api._image_path(handle)) in (browser, editor)
+                (survivors if is_external else handles).append(handle)
+        self.assertEqual(len(survivors), 4)
         tree_pids.add(branches.pid)
         managed = launch(profile / "local-capabilities")
         excluded = launch(install)
@@ -325,6 +326,8 @@ time.sleep(20)
             protected = self.api.stop_umeko_processes(
                 str(install), profile_dir=str(profile), parent_pid=branches.pid, parent_handle=launcher_handle,
                 installer_pid=installer.pid, exclude_pids=[excluded.pid],
+                managed_processes=[dict(pid=tree.pid, start=str(self.api._created(handles[0])),
+                                        image=self.api._image_path(handles[0]))],
                 exclude_dirs=[str(runtime)])
         self.assertEqual(self.api.wait(handle, 0), "timeout")
         self.assertEqual(self.api.wait(launcher_handle, 0), "exited")
@@ -349,11 +352,62 @@ time.sleep(20)
         self.assertTrue(update_windows._within_directory(str(real / "node.exe"), str(alias)))
         self.assertTrue(update_windows._within_directory(str(alias / "node.exe"), str(real)))
 
+    def test_registered_worker_after_launcher_exit(self):
+        from types import SimpleNamespace
+        from app.update import _managed_processes
+        root = Path(self.workspace.name) / "install"
+        root.mkdir()
+        server = """
+import subprocess, sys, time
+child = subprocess.Popen([sys.argv[1], '-e', 'setInterval(()=>{},30000)'],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         creationflags=subprocess.CREATE_NO_WINDOW)
+print(child.pid, flush=True)
+time.sleep(30)
+"""
+        launcher = """
+import subprocess, sys
+worker = subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]],
+                          creationflags=subprocess.CREATE_NO_WINDOW, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE)
+print(worker.pid, int(worker.stdout.readline()), flush=True)
+sys.stdin.readline()
+"""
+        child = subprocess.Popen([sys._base_executable, "-c", launcher, server, shutil.which("node")],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+        self.addCleanup(self._stop_child, child)
+        self.addCleanup(child.stdout.close)
+        worker, tool = map(int, child.stdout.readline().split())
+        handles = []
+        for pid in (worker, tool):
+            handle = self.api.open_parent(pid)
+            handles.append(handle)
+            self.addCleanup(self.api.close, handle)
+            self.addCleanup(self.api.wait, handle, 2000)
+            self.addCleanup(self.api.kernel32.TerminateProcess, handle, 1)
+        record = SimpleNamespace(process=SimpleNamespace(processId=lambda: worker))
+        controller = SimpleNamespace(_pool=SimpleNamespace(records={"session": record}))
+        registered = next(row for row in _managed_processes(controller) if row["pid"] == worker)
+        child.stdin.write(b"exit\n")
+        child.stdin.close()
+        self.assertEqual(child.wait(timeout=5), 0)
+        args = dict(parent_pid=child.pid, match_names=False)
+        for change in (dict(start="1"), dict(image="other.exe")):
+            self.api.stop_umeko_processes(str(root), managed_processes=[{**registered, **change}], **args)
+            self.assertEqual([self.api.wait(h, 0) for h in handles], ["timeout", "timeout"])
+        self.api.stop_umeko_processes(str(root), managed_processes=[registered], **args)
+        self.assertEqual([self.api.wait(h, 0) for h in handles], ["exited", "exited"])
+
     def test_launcher_installer_and_helper_chain(self):
         base = Path(self.workspace.name)
         node = shutil.which("node")
         install = base / "app"
         install.mkdir()
+        # Use a real interpreter installed under the test application root.
+        launcher = install / Path(sys._base_executable).name
+        shutil.copyfile(sys._base_executable, launcher)
+        dll = Path(sys.base_prefix) / f"python{sys.version_info.major}{sys.version_info.minor}.dll"
+        shutil.copyfile(dll, install / dll.name)
         installer = install / "installer.exe"
         shutil.copyfile(node, installer)
         # The helper runs below the installer. A query-only pinned handle
@@ -366,6 +420,18 @@ root, mode, old, installer = sys.argv[1:]
 old, installer = int(old), int(installer)
 handle = (api.open_parent(old) if mode == 'auto' else
           api.kernel32.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, old))
+if mode == 'sync':
+    import ctypes
+    from unittest.mock import patch
+    api.close(handle)
+    native_open = api.kernel32.OpenProcess
+    def limited(access, inherit, pid):
+        if pid == old and access & PROCESS_QUERY_LIMITED_INFORMATION:
+            ctypes.set_last_error(5)
+            return None
+        return native_open(access, inherit, pid)
+    with patch.object(api.kernel32, 'OpenProcess', side_effect=limited):
+        handle = api.open_parent(old)
 try:
     args = dict(parent_pid=old, parent_handle=handle, installer_pid=installer)
     protected = api.stop_umeko_processes(root, match_names=False, **args)
@@ -378,6 +444,22 @@ try:
         main(['--stop-blockers', root, output, csv, str(installer), str(old), str(api._created(handle))])
         with open(output, encoding='utf-8') as stream:
             result['manual'] = json.load(stream)
+    elif mode == 'sync':
+        from app.update_windows import main
+        def elevate(directory, excluded, *, launcher):
+            assert old not in excluded and installer in excluded and os.getpid() in excluded
+            assert launcher == (installer, old, 0)
+            output = os.path.join(root, 'result.json')
+            csv = ','.join(map(str, excluded))
+            for start in (1, launcher[2]):
+                assert main(['--stop-blockers', directory, output, csv, str(installer), str(old), str(start)]) == 0
+                if start:
+                    assert api.wait(handle, 0) == 'timeout'
+            with open(output, encoding='utf-8') as stream:
+                return json.load(stream)
+        with patch.object(api, 'is_elevated', return_value=False), patch.object(
+                api, '_run_elevated_stop_blockers', side_effect=elevate):
+            result['manual'] = api.stop_blockers(root, exclude_pids=protected, **args)
     elif mode == 'manual':
         result['manual'] = api.stop_blockers(root, elevate=False, exclude_pids=protected, **args)
     result['after'] = api.wait(handle, 0)
@@ -398,9 +480,10 @@ os.chdir(sys.argv[-2])
 subprocess.Popen([*sys.argv[1:], str(os.getpid())], cwd=base, stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, creationflags=subprocess.CREATE_NO_WINDOW)
 time.sleep(20)
 """
-        for mode in ("auto", "manual", "oneshot"):
-            child = subprocess.Popen([sys._base_executable, "-c", run_old, installer, "-e", run_installer,
+        for mode in ("auto", "manual", "oneshot", "sync"):
+            child = subprocess.Popen([launcher, "-c", run_old, installer, "-e", run_installer,
                                       sys._base_executable, helper, install, mode],
+                                     env={**os.environ, "PYTHONHOME": sys.base_prefix},
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      creationflags=subprocess.CREATE_NO_WINDOW)
             self.addCleanup(self._stop_child, child)
