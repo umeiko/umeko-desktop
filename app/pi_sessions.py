@@ -424,10 +424,11 @@ class _Activation:
 
 
 @dataclass
-class _ColdStart:
+class _WorkerStart:
     timer: QTimer
     restart: tuple
     retried: bool
+    replay_safe: bool = True
     pid: int = 0
     timed_out: bool = False
     job: object = None
@@ -818,6 +819,10 @@ class PiSessionPool(QObject):
 
     @staticmethod
     def _configure_process(process, program, bridge, environment, output, data_dir, *, standby=False):
+        # A standby can be claimed after started. Establish its process group
+        # at launch, before it can create any session-owned children.
+        if os.name != "nt":
+            process.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
         if data_dir and Path(bridge).name == "bridge.mjs":
             # Node creates the directory and falls back to uncached execution
             # on read-only profiles. V8 adds its own Node/architecture scope.
@@ -912,22 +917,32 @@ class PiSessionPool(QObject):
         if not claim.expected:
             self._activations.pop(process)
             claim.timer.stop()
+            # ACK only accepts the private launch frame. The worker hasn't
+            # received the session command yet and still owes a real ready.
+            start = self._starting[process]
+            # Extra queued commands may have independent effects. Once handed
+            # to the worker they cannot be safely replayed as a batch.
+            if len(claim.queued) != 1:
+                start.replay_safe = False
+            start.timer.start(self.WORKER_READY_TIMEOUT_MS)
             for frame in claim.queued:
                 process.write(frame)
 
     def _retry_activation(self, record, process):
         claim = self._activations.pop(process)
         claim.timer.stop()
+        if start := self._cancel_start(process):
+            self._kill_start_group(start)
         self._batches.pop(process, None)  # FailedToStart has no finished signal.
         self._cleanup_spool(process)
-        if self.closing or record.process is not process:
+        if self.closing or record.process is not process or record.cancelled or is_stopping(record):
             self._finish_record(record, process)
             return
         # No session command has reached the worker. Keep the record and
         # leases intact, and never claim a second standby on this retry.
         process.deleteLater()
         program, bridge, payload, spool_events = claim.restart
-        self.start(record, program, bridge, payload, spool_events=spool_events, _retry=claim.queued)
+        self.start(record, program, bridge, payload, spool_events=spool_events, _retry=claim.queued, _retried=True)
 
     def _cancel_start(self, process):
         start = self._starting.pop(process, None)
@@ -961,9 +976,7 @@ class PiSessionPool(QObject):
         timer = QTimer(process)
         timer.setSingleShot(True)
         timer.setTimerType(QtCore.Qt.PreciseTimer)
-        start = self._starting[process] = _ColdStart(timer, restart, retried)
-        if os.name != "nt":
-            process.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
+        start = self._starting[process] = _WorkerStart(timer, restart, retried)
 
         def started():
             if self.closing or record.process is not process or self._starting.get(process) is not start:
@@ -990,6 +1003,10 @@ class PiSessionPool(QObject):
             # The wake notification and timer may be queued in either order.
             # Only drain this worker, including ready behind a full dispatch batch.
             output = self._spools.get(process)
+            if output is None and process.bytesAvailable():
+                self._read(record, process)
+                if self._starting.get(process) is not start or self.closing or record.process is not process:
+                    return
             while output is not None:
                 # A pending batch skips the file read, so check disk once it drains.
                 had_pending = bool(output.pending)
@@ -1004,9 +1021,13 @@ class PiSessionPool(QObject):
             self._kill_start_group(start)
             process.kill()  # Restart only from finished, after the old worker exits.
 
-        process.started.connect(started, QtCore.Qt.SingleShotConnection)
+        if process.state() == QProcess.Running:
+            started()
+        else:
+            process.started.connect(started, QtCore.Qt.SingleShotConnection)
         timer.timeout.connect(expired)
-        timer.start(self.WORKER_READY_TIMEOUT_MS)
+        if process not in self._activations:
+            timer.start(self.WORKER_READY_TIMEOUT_MS)
 
     def start(self, record, program, bridge, payload, *, spool_events=False, _retry=None, _retried=False):
         from .windows_job import manage_qprocess
@@ -1032,7 +1053,6 @@ class PiSessionPool(QObject):
             process = manage_qprocess(QProcess(self))
             self._configure_process(process, program, bridge, environment, output,
                                     None if record.external_pi else payload.get("dataDir"))
-            self._watch_start(record, process, (program, bridge, payload, spool_events, _retry), _retried)
             if agent.get("automaticWorktrees"):
                 process.setWorkingDirectory(payload.get("workspace") or payload["defaultCwd"])
         record.process, record.buffer, record.ready = process, b"", False
@@ -1080,6 +1100,13 @@ class PiSessionPool(QObject):
             self.write(record, payload)
         process.finished.connect(lambda code, _: self._finished(record, process, code))
         process.errorOccurred.connect(lambda error: self._error(record, process, error))
+        # Replay only the original startup frames. Later replies (registry,
+        # admissions, etc.) belong exclusively to this process.
+        queued = self._activations[process].queued if blank else _retry
+        self._watch_start(record, process, (program, bridge, payload, spool_events, queued), _retried)
+        # A snapshot fork creates its new transcript inside init(), before ready.
+        if payload.get("type") == "fork" and payload.get("targetFile"):
+            self._starting[process].replay_safe = False
         if process.state() == QProcess.Running:
             initialize()
         else:
@@ -1135,8 +1162,10 @@ class PiSessionPool(QObject):
                 continue
             if (start := self._starting.get(process)) and start.timed_out:
                 return
-            if event.get("type") == "ready":
+            if event.get("type") in ("ready", "warm_error", "done"):
                 self._cancel_start(process)
+            elif start and event.get("type") in ("error", "batch-request", "subagent_admission", "session"):
+                start.replay_safe = False
             if event.get('type') in ('widget_catalog', 'background_job_output'):
                 self._catalog_reply(record, event)
             elif event.get('type') == 'batch-request':
@@ -1261,7 +1290,7 @@ class PiSessionPool(QObject):
                 self._kill_start_group(start)
             if start.timed_out:
                 self._cancel_start(process)
-                if (not start.retried and not self.closing and record.process is process
+                if (start.replay_safe and not start.retried and not self.closing and record.process is process
                         and not record.cancelled and not is_stopping(record)):
                     self._cleanup_spool(process)
                     process.deleteLater()
@@ -1330,10 +1359,9 @@ class PiSessionPool(QObject):
         self._cancel_catalogs(record)
         self.subagent_admission.remove_waiters(process)
         if isinstance(process, QProcess) and (start := self._cancel_start(process)):
+            if claim := self._activations.pop(process, None):
+                claim.timer.stop()
             self._kill_start_group(start)
-            process.kill()
-        elif isinstance(process, QProcess) and process in self._activations:
-            self._activations.pop(process).timer.stop()
             process.kill()
         else:
             self.write(record, {"type": "shutdown"})
@@ -1466,6 +1494,8 @@ class PiSessionPool(QObject):
         processes = set(self.retiring)
         for process in tuple(self._starting):
             start = self._cancel_start(process)
+            if claim := self._activations.pop(process, None):
+                claim.timer.stop()
             self._kill_start_group(start)
             process.kill()
             processes.add(process)
@@ -1476,10 +1506,7 @@ class PiSessionPool(QObject):
             if record.process:
                 if isinstance(record.process, QProcess) and record.process in processes:
                     continue
-                if isinstance(record.process, QProcess) and record.process in self._activations:
-                    record.process.kill()
-                else:
-                    self.write(record, {"type": "shutdown"})
+                self.write(record, {"type": "shutdown"})
                 processes.add(record.process)
         deadline = time.monotonic() + 2.5
         for process in processes:

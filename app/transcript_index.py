@@ -1146,20 +1146,22 @@ class TranscriptRepository:
         return snapshot
 
     @staticmethod
-    def same_tail(recent, complete):
-        """True when the complete index ends with exactly the rows of recent."""
-        start = complete.count - recent.count
+    def same_tail(recent, complete, *, start=None):
+        """Compare recent with the tail, or its original position after a concurrent append."""
+        if start is None:
+            start = complete.count - recent.count
         if start < 0:
             return False
         def rows(snapshot, first):
             with _open_connection(snapshot.database, readonly=True, timeout_ms=250) as db:
                 return [(row['body'], row['logical'], row['continuation'], row['last']) for row in db.execute(
-                    'SELECT body,logical,continuation,last FROM display WHERE seq>=? ORDER BY seq', (first,))]
+                    'SELECT body,logical,continuation,last FROM display WHERE seq>=? ORDER BY seq LIMIT ?',
+                    (first, recent.count))]
         try:
             ours, theirs = rows(recent, 0), rows(complete, start)
         except sqlite3.Error:
             return False
-        return len(ours) == len(theirs) and all(
+        return len(ours) == len(theirs) == recent.count and all(
             json.loads(zlib.decompress(a[0])) == json.loads(zlib.decompress(b[0])) and a[1:] == b[1:] for a, b in zip(ours, theirs))
 
     def discard(self, file):

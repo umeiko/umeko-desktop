@@ -390,6 +390,27 @@ impl Page {
     }
 }
 
+fn read_source(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        Err(error) => {
+            // As in runtime/read-text.mjs, GB18030 covers GBK/CP936. Never
+            // replace malformed bytes or reinterpret an explicit UTF-8 BOM.
+            let bytes = error.as_bytes();
+            if bytes.starts_with(b"\xef\xbb\xbf") {
+                return None;
+            }
+            encoding_rs::GB18030
+                .decode_without_bom_handling_and_without_replacement(bytes)
+                .map(|text| text.into_owned())
+        }
+    }
+}
+
 fn run(input: Value) -> Result<Value, Box<dyn std::error::Error>> {
     let root = env::current_dir()?.canonicalize()?;
     let target = root
@@ -463,19 +484,17 @@ fn run(input: Value) -> Result<Value, Box<dyn std::error::Error>> {
         };
         let Some(lang) = grammar(ext) else { continue };
         if !path.canonicalize().is_ok_and(|p| p.starts_with(&root)) {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else { continue };
-        if meta.len() > 1024 * 1024 {
             page.partial = true;
             continue;
         }
-        let Ok(text) = fs::read_to_string(path) else {
-            continue;
-        };
-        if text.contains('\0') {
+        if !entry.metadata().is_ok_and(|meta| meta.len() <= 1024 * 1024) {
+            page.partial = true;
             continue;
         }
+        let Some(text) = read_source(path) else {
+            page.partial = true;
+            continue;
+        };
         files += 1;
         bytes += text.len();
         if files > 10000 || bytes > 64 * 1024 * 1024 {
@@ -514,8 +533,9 @@ fn run(input: Value) -> Result<Value, Box<dyn std::error::Error>> {
             break;
         }
     }
+    let complete_sources = !page.partial && !sources.is_empty();
     let mut result = page.finish(offset);
-    if !sources.is_empty() {
+    if complete_sources {
         result["sources"] = json!(sources)
     }
     Ok(result)

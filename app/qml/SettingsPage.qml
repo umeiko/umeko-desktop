@@ -1158,7 +1158,17 @@ Item {
                     function onOpenAppearance() { root.tabSelected(5) }
                     function onOpenTranscription() { root.openTranscriptionSettings() }
                 }
-                AboutPage { visible: root.tab === 6; width: parent.width }
+                Loader {
+                    id: aboutTabLoader
+                    width: parent.width
+                    active: root.tab === 6
+                    visible: root.tab === 6
+                    source: active ? Qt.resolvedUrl("AboutPage.qml") : ""
+                    onLoaded: {
+                        active = true // Preserve release-note selection and scroll on return.
+                        item.width = Qt.binding(() => aboutTabLoader.width)
+                    }
+                }
                 Item { visible: !root.widgetSettingsOpen; width: 1; height: 12 }
             }
             }

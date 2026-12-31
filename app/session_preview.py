@@ -5,6 +5,7 @@ and startup prefetch reads instead of queueing behind them. If a speculative
 read is already loading the exact clicked session, it is promoted in-place.
 """
 from collections import OrderedDict
+from dataclasses import dataclass
 import copy
 from pathlib import Path
 import threading
@@ -28,6 +29,65 @@ PREFETCH_GRACE_SECONDS = 0.8
 RECENT_MESSAGES = INDEX_RECENT_MESSAGES
 PREFETCH_SECONDS = 15
 PREFETCH_SESSIONS = 10
+
+
+@dataclass(frozen=True)
+class SyncPreview:
+    """Identity of the small JSONL read synchronously before the first frame."""
+    source: str
+    size: int
+    mtime_ns: int
+    live_revision: int
+    rows: tuple
+    plain_rows: tuple
+
+    @classmethod
+    def capture(cls, record, stat):
+        # The non-paged Pi state republishes plain rows as new dictionaries.
+        # Only those scalar fields have identical Python and bridge projections.
+        plain = {'entryId', 'role', 'text', 'timestamp', 'error', 'stopReason'}
+        comparable = all(row.keys() <= plain and row.get('entryId') and not row.get('error')
+                         and row.get('role') in ('user', 'assistant') for row in record.messages)
+        return cls(record.file, stat.st_size, stat.st_mtime_ns, record.live_revision,
+                   tuple(map(id, record.messages)),
+                   tuple(row.copy() for row in record.messages) if comparable else ())
+
+    def matches_source(self):
+        try:
+            stat = Path(self.source).stat()
+            return (stat.st_size, stat.st_mtime_ns) == (self.size, self.mtime_ns)
+        except OSError:
+            return False
+
+
+def display_source(record):
+    if record.transcript is not None:
+        return record.transcript
+    preview = getattr(record, 'sync_preview', None)
+    # A Pi handoff or an optimistic/live row takes ownership of the body.
+    # Never discard that body to refresh an old synchronous preview.
+    if preview and preview.source == record.file and len(preview.rows) == len(record.messages):
+        if preview.plain_rows:
+            if preview.plain_rows == tuple(record.messages):
+                return preview
+        elif preview.live_revision == record.live_revision and preview.rows == tuple(map(id, record.messages)):
+            return preview
+    return None
+
+
+def current_body(record):
+    source = display_source(record)
+    return record.busy or source is None or source.matches_source()
+
+
+def adopt_external_leaf(record, snapshot):
+    """A resident kernel must not answer from an older branch on its next prompt."""
+    old = display_source(record)
+    if record.process and (old is None or old.size != snapshot.size or old.mtime_ns != snapshot.mtime_ns
+                           or getattr(old, 'leaf', None) != snapshot.leaf):
+        record.stale = True
+    record.search_leaf = snapshot.leaf
+    record.sync_preview = None
 
 
 class _JobControl:
@@ -148,9 +208,7 @@ class SessionPreview(QObject):
 
     def _is_loaded_current(self, session_id):
         record = self.controller._pool.find(session_id)
-        return bool(
-            record and record.loaded and (record.busy or not record.transcript or record.transcript.matches_source())
-        )
+        return bool(record and record.loaded and current_body(record))
 
     @Slot()
     def cancel(self):
@@ -259,7 +317,7 @@ class SessionPreview(QObject):
             trace.size_bytes = size_bytes
         cached = self.controller._pool.find(session_id)
         partial = bool(cached and cached.transcript and cached.transcript.partial and not recent)
-        if cached and cached.loaded and not partial and (cached.busy or not cached.transcript or cached.transcript.matches_source()):
+        if cached and cached.loaded and not partial and current_body(cached):
             self._interrupt_background()
             if trace is not None:
                 trace.mode = 'hot_cache'
@@ -618,6 +676,8 @@ class SessionPreview(QObject):
             if record.history_only:
                 record.file = ''
             record.located_entry = result.get('located')
+            if result.get('snapshot') is not None:
+                adopt_external_leaf(record, result['snapshot'])
             record.live_revision += 1
             record.messages = [] if 'snapshot' in result else result['messages']
             record.tree = result.get('tree', [])
