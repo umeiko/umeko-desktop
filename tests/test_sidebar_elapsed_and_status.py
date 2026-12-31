@@ -253,9 +253,9 @@ class ControllerSidebarActivityTests(unittest.TestCase):
         call_threads = []
         real_extract = extract_jsonl_last_run_ms
 
-        def spy_extract(path):
+        def spy_extract(path, **kwargs):
             call_threads.append(threading.get_ident())
-            return real_extract(path)
+            return real_extract(path, **kwargs)
 
         with patch("app.controller.extract_jsonl_last_run_ms", side_effect=spy_extract):
             # Initial GUI-thread read does NOT touch disk synchronously.
@@ -290,6 +290,38 @@ class ControllerSidebarActivityTests(unittest.TestCase):
         c._last_sidebar_rows = None
         rows3 = {row["id"]: row for row in c.projectRows if row["kind"] == "session"}
         self.assertEqual(rows3["hist-1"]["lastRunAt"], normalize_epoch_ms(newer_ts))
+
+    def test_backfilled_file_times_are_displayed_without_reordering_undated_chats(self):
+        c = self.controller
+        ws = self.root / "undated"
+        ws.mkdir()
+        c._ensure_project(str(ws), reopen=True)
+        # The last file was touched most recently, but only the first chat has
+        # a real time. Its timestamp deliberately matches its file mtime.
+        base = 1_766_650_000_000
+        c._sessions = []
+        for index, sid in enumerate(("dated", "first", "second")):
+            path = ws / (sid + ".jsonl")
+            message = {"role": "assistant", "content": "done"}
+            if sid == "dated":
+                message["timestamp"] = base
+            path.write_text(json.dumps({"type": "message", "message": message}) + "\n", encoding="utf-8")
+            modified = base // 1000 + index * 60
+            os.utime(path, (modified, modified))
+            c._sessions.append(dict(id=sid, title=sid, workspace=str(ws), file=str(path)))
+
+        def rows():
+            return [row for row in c.projectRows if row["kind"] == "session"]
+
+        c.chatChanged.emit()
+        expected = ["dated", "first", "second"]
+        self.assertEqual([r["id"] for r in rows()], expected)
+        self.assertTrue(wait_events(lambda: all(sid in c._session_run_times for sid in expected)))
+        self.assertEqual([r["id"] for r in rows()], expected)
+        self.assertEqual([r["lastRunAt"] for r in rows()], [base, base + 60_000, base + 120_000])
+        c.store.data["sessionMeta"]["second"] = {"lastRunAt": base + 180_000}
+        c.chatChanged.emit()
+        self.assertEqual([r["id"] for r in rows()], ["second", "dated", "first"])
 
     def test_rename_and_move_preserve_original_last_run_timestamp(self):
         c = self.controller

@@ -138,6 +138,17 @@ class CoworkSidebarTests(unittest.TestCase):
         self.assertEqual(shown(cowork.rows), [pinned, pinned2, ids[-1], *ids[:4]])
         self.assertEqual(shown(cowork.recent), [pinned, pinned2, ids[-1], *ids[:5]])
 
+    def test_file_modification_does_not_displace_a_visible_cowork_session(self):
+        controller = self.start()
+        cowork = controller.cowork
+        office = self.instance(cowork, 'office', '文档生成', self.folder('docs'))
+        ids = [self.session(controller, office, str(i)) for i in range(6)]
+        controller._sessions[-1]['fileModifiedAt'] = 1766650000000
+        cowork.refresh_rows()
+        self.assertEqual([r['id'] for r in cowork.rows if r['kind'] == 'session'], ids[:5])
+        self.assertEqual([r['id'] for r in cowork.recent], ids)
+        self.assertEqual(cowork.recent[-1]['lastRunAt'], 1766650000000)
+
     def test_time_view_rows_of_custom_features_carry_the_first_letter(self):
         controller = self.start()
         cowork = controller.cowork
