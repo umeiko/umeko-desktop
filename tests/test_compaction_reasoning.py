@@ -37,9 +37,12 @@ class CompactionReasoningTests(unittest.TestCase):
     def setUp(self):
         self.refuse = False
         self.failure = None
+        self.reject = None
         self.corrected_reply = None
 
         def respond(body, count):
+            if self.reject and self.reject[0] in body:
+                return self.reject[1]
             if self.failure:
                 return self.failure
             if self.refuse and body.get("enable_thinking") is not True:
@@ -94,6 +97,116 @@ class CompactionReasoningTests(unittest.TestCase):
                     self.send(_umeko_compaction=preference)
                     self.assertEqual(len(self.requests) - before, 3)
                     self.assertIs(self.requests[-1]["enable_thinking"], True)
+
+    def test_summaries_omit_chat_grades_even_after_discovery_or_prefix_replay(self):
+        self.row.update(reasoningLevels=["low", "high"], reasoningLevelsAuto=True)
+        for source, verified in (("metadata", False), ("probe", True)):
+            self.row["reasoningDetection"] = dict(state="known", source=source, verified=verified,
+                                                   levels=["low", "high"])
+            self.send(_umeko_reasoning_effort="high")
+            self.assertEqual(self.requests[-1]["reasoning_effort"], "high")
+            self.reject = "reasoning_effort", (502, {"error": {"message": "Bad gateway"}}, {})
+            before = len(self.requests)
+            self.send(_umeko_compaction="high", reasoning_effort="low", _umeko_reasoning_effort="low",
+                      thinking={"type": "enabled"}, reasoning={"effort": "high"},
+                      chat_template_kwargs={"reasoning_effort": "old", "custom": 3})
+            self.assertEqual(len(self.requests), before + 1)
+            body = self.requests[-1]
+            self.assertFalse({"reasoning_effort", "thinking", "reasoning", "enable_thinking"} & body.keys())
+            self.assertEqual(body["chat_template_kwargs"], {"custom": 3})
+            self.reject = None
+
+    def test_uses_chat_compatibility_memory_without_writing_back(self):
+        self.row.update(reasoningFormatAuto=False, reasoningFormat="qwen-switch")
+        self.reject = "enable_thinking", (400, {"error": {"message": "unsupported parameter: enable_thinking"}}, {})
+        self.send(_umeko_reasoning_effort="high")
+        self.assertEqual([r.get("enable_thinking") for r in self.requests], [True, None])
+        self.reject = "enable_thinking", (502, {"error": {"message": "Bad gateway"}}, {})
+        self.send(_umeko_compaction="high")
+        self.assertEqual(len(self.requests), 3)
+        self.assertNotIn("enable_thinking", self.requests[-1])
+        self.gateway.compatibility.clear_all()
+        self.reject = None
+        self.send(_umeko_compaction="high")
+        self.assertIs(self.requests[-1]["enable_thinking"], True)
+
+    def test_summary_only_switch_rejection_is_recovered_and_scoped(self):
+        for api in ("openai", "plugin"):
+            for status in (400, 422, 502):
+                with self.subTest(api=api, status=status):
+                    self.provider["api"] = api
+                    self.row = dict(self.row, reasoningFormat="qwen", reasoningFormatAuto=False)
+                    self.provider["models"][0] = self.row
+                    error = {"error": {"type": "invalid_parameter_error", "param": "enable_thinking",
+                                       "message": "Unsupported parameter: enable_thinking"}}
+                    if status == 502:
+                        error["error"]["message"] = "Parameter rejected"
+                        error = {"error_code": "gateway.502", "error_msg": "data: " + json.dumps(error)}
+                    self.reject = "enable_thinking", (status, error, {})
+                    before = len(self.requests)
+                    self.send(_umeko_compaction="high", stream=True, temperature=0.2,
+                              _umeko_auto_parameters=["enable_thinking"])
+                    original, fixed = self.requests[before:]
+                    self.assertNotIn("enable_thinking", fixed)
+                    self.assertNotIn("reasoning_effort", original)
+                    self.assertEqual(original, {**fixed, "enable_thinking": True})
+                    self.reject = None
+                    self.send(_umeko_compaction="high")
+                    self.assertNotIn("enable_thinking", self.requests[-1])
+                    self.send(_umeko_reasoning_effort="high")
+                    self.assertIs(self.requests[-1]["enable_thinking"], True)
+
+    def test_effort_only_endpoint_rejects_an_obsolete_observation(self):
+        self.row.update(reasoningDetection=dict(state="known", source="effect", levels=["small"]),
+                        reasoningFormatDetection=dict(state="known", status="cannot-disable",
+                                                      format="openai", onEffort="small", onObserved=True))
+        self.reject = "reasoning_effort", (502, {"error": {"message": "Unsupported parameter: reasoning_effort"}}, {})
+        self.send(_umeko_compaction="high")
+        first, retry = self.requests
+        self.assertEqual(first["reasoning_effort"], "small")
+        self.assertNotIn("reasoning_effort", retry)
+        self.send(_umeko_compaction="high")
+        self.assertEqual(len(self.requests), 3)
+        self.assertNotIn("reasoning_effort", self.requests[-1])
+        self.row["reasoningFormatDetection"]["format"] = "qwen"
+        self.send(_umeko_compaction="high")
+        self.assertIs(self.requests[-1]["enable_thinking"], True)
+        self.assertNotIn("reasoning_effort", self.requests[-1])
+
+    def test_omit_retry_keeps_unrelated_template_options_and_requires_a_complete_summary(self):
+        self.row.update(reasoningFormatAuto=False, reasoningFormat="chat-template")
+        error = {"error": {"param": "chat_template_kwargs.enable_thinking",
+                           "message": "unsupported parameter"}}
+        self.failure = (422, error, {})
+        with self.assertRaises(HTTPError) as result:
+            self.send(_umeko_compaction="off", chat_template_kwargs={"custom": "keep"})
+        result.exception.close()
+        first, retry = self.requests
+        self.assertEqual(first["chat_template_kwargs"], {"custom": "keep", "enable_thinking": False})
+        self.assertEqual(retry["chat_template_kwargs"], {"custom": "keep"})
+        self.failure = None
+        self.send(_umeko_compaction="off")
+        self.assertIs(self.requests[-1]["chat_template_kwargs"]["enable_thinking"], False)
+
+    def test_no_omit_retry_for_outages_unrelated_rejections_continuations_or_partial_output(self):
+        self.row.update(reasoningFormatAuto=False, reasoningFormat="qwen-switch")
+        unsupported = {"error": {"message": "unsupported parameter: enable_thinking"}}
+        partial = b'data: {"choices":[{"delta":{"content":"<thi"}}]}\n\n'
+        for status, error, options in (
+                (502, {"error": {"message": "Bad gateway"}}, {}),
+                (502, {"error": {"message": "unsupported parameter: temperature"}}, {}),
+                (403, unsupported, {}),
+                (502, unsupported, {"_umeko_gateway_continuation": True}),
+                (200, partial + b"data: " + json.dumps(unsupported).encode() + b"\n\n", {"stream": True})):
+            before = len(self.requests)
+            self.failure = (status, error, {})
+            try:
+                data = self.send(_umeko_compaction="high", **options)
+            except HTTPError as exc:
+                exc.close()
+            else:
+                self.assertIn(b'"error"', data)
+            self.assertEqual(len(self.requests), before + 1)
 
     def test_learning_is_scoped_to_route_and_capabilities_not_chat_or_other_members(self):
         self.refuse = True
@@ -171,7 +284,9 @@ class CompactionReasoningTests(unittest.TestCase):
         for _ in members:
             self.send(model=GROUP_MODEL, _umeko_compaction="high", reasoning_effort="high")
         first, second = self.requests
-        self.assertEqual(first["reasoning_effort"], "vendor-tier")
+        self.assertEqual(first["model"], "actual")
+        self.assertNotIn("reasoning_effort", first)
+        self.assertNotIn("enable_thinking", first)
         self.assertEqual(second["model"], "other-engine")
         self.assertIs(second["enable_thinking"], True)
         self.assertNotIn("reasoning_effort", second)
@@ -259,7 +374,15 @@ class CapabilityTests(unittest.TestCase):
                          {"custom": "keep", "enable_thinking": True})
         row["reasoningDetection"].update(source="metadata", levels=["high"], aliases=["old"])
         self.assertEqual(compaction_parameters(row, params)["chat_template_kwargs"],
-                         {"custom": "keep", "enable_thinking": True, "reasoning_effort": "high"})
+                         {"custom": "keep", "enable_thinking": True})
+
+    def test_no_synthetic_effort_for_off_or_unverified_mandatory_routes(self):
+        row = dict(reasoningFormatAuto=False, reasoningFormat="openai-none")
+        self.assertNotIn("reasoning_effort", compaction_parameters(row, {"_umeko_compaction": "off"}))
+        row.update(reasoningDetection=dict(state="known", source="metadata", levels=["high"]),
+                   reasoningFormatDetection=dict(state="known", status="cannot-disable",
+                                                 format="openai-none", onEffort="high", onObserved=True))
+        self.assertNotIn("reasoning_effort", compaction_parameters(row, {"_umeko_compaction": "high"}))
 
     def test_no_record_and_structured_error(self):
         error = ProviderError("HTTP 502 " + json.dumps(REFUSAL, indent=2))

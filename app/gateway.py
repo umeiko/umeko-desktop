@@ -37,7 +37,7 @@ from .network_retry import upstream_failure
 from .context_images import ContextImageRecovery
 from .provider_errors import format_http_error, safe_text
 from .model_reasoning import reasoning_levels, reconcile_effort
-from .compaction_reasoning import capability_scope, compaction_parameters, requires_thinking, valid_preference
+from .compaction_reasoning import capability_scope, compaction_parameters, summary_correction, valid_preference
 from .model_groups import GROUP_MODEL, MAX_MEMBERS, configured_members, descriptor, routing
 from .multimodal_settings import (
     MULTIMODAL_APIS, is_embedding_plugin, is_gemini_chat_provider, is_generation_plugin,
@@ -243,11 +243,11 @@ class Gateway:
         self.diagnostics = RequestDiagnostics(store.directory)
         self.context_images = ContextImageRecovery(store.directory)
         self.compatibility = ParameterMemory(store.directory, app_version=VERSION)
-        self._summary_requires_thinking = {}
+        self._summary_policies = {}
         self._pool = ConnectionPool()
 
     def close(self):
-        self._summary_requires_thinking.clear()
+        self._summary_policies.clear()
         self._pool.close()
 
     def provider(self, provider_id):
@@ -584,15 +584,22 @@ class Gateway:
                 yield from title_events(self, p, alias, messages, max_tokens)
             return
         compact = "_umeko_compaction" in (parameters or {}) and "_umeko_reasoning_format" not in parameters
-        corrected = has_summary = finished = False
+        correction = None
+        has_summary = finished = False
         if compact:
             row = next(m for m in p["models"] if m["alias"] == alias)
             route = (p["id"], alias)
             scope = capability_scope(p, row)
-            learned = self._summary_requires_thinking.get(route)
-            if learned is not None and learned != scope:
-                self._summary_requires_thinking.pop(route, None)
-            parameters = compaction_parameters(row, parameters, require_true=learned == scope)
+            learned_scope, policy = self._summary_policies.get(route, (None, None))
+            if learned_scope != scope:
+                policy = None
+                self._summary_policies.pop(route, None)
+            # Match the HTTP transport's per-provider, per-endpoint, per-model key.
+            http_route = None
+            if p["api"] not in ("internal", "plugin"):
+                http_route = (p["id"], validate_base_url(p["baseUrl"]), model)
+            parameters = compaction_parameters(row, parameters, policy=policy, scope=http_route,
+                                               memory=self.compatibility if http_route else None)
             auxiliary = True
         records = []
         request_headers = self.store.data.get('requestHeaders')
@@ -602,7 +609,7 @@ class Gateway:
         try:
             with self.reasoning_activity.chat((p.get('id', ''), model)), network_scope(p.get('proxy'), records, pool=self._pool):
                 def summary_events(projected, extra):
-                    nonlocal parameters, corrected
+                    nonlocal parameters, correction
                     # Check before normalization: even a buffered tool or role frame
                     # commits the request. A second refusal propagates unchanged.
                     source = self._events(alias, projected, tools, max_tokens, p["id"], parameters, **extra)
@@ -613,12 +620,12 @@ class Gateway:
                     except (ValueError, ProviderError) as error:
                         source.close()
                         check_cancelled(cancelled)
-                        if (parameters.get("enable_thinking") is True
-                                or parameters.get("_umeko_gateway_continuation")
-                                or not requires_thinking(error, records)):
+                        if correction is not None:
                             raise
-                        parameters = compaction_parameters(row, parameters, require_true=True)
-                        corrected = True
+                        correction = summary_correction(parameters, error, records)
+                        if correction is None:
+                            raise
+                        parameters = compaction_parameters(row, parameters, policy=correction)
                         request["parameters"] = parameters
                         yield from self._events(alias, projected, tools, max_tokens, p["id"], parameters, **extra)
                         return
@@ -643,7 +650,7 @@ class Gateway:
                             check_cancelled(cancelled)
                             if event.get('error'):
                                 raise ValueError(json.dumps(event, ensure_ascii=False))
-                            if corrected:
+                            if correction:
                                 for choice in event.get("choices", ()):
                                     part = choice.get("delta") or choice.get("message") or {}
                                     content = part.get("content")
@@ -679,8 +686,8 @@ class Gateway:
                 else:
                     yield from open_events(messages)
             check_cancelled(cancelled)
-            if corrected and has_summary and finished:
-                self._summary_requires_thinking[route] = scope
+            if correction and has_summary and finished:
+                self._summary_policies[route] = (scope, correction)
             # Background requests do not establish whether the chat parameters recovered.
             if not auxiliary:
                 self.diagnostics.compatibility(p, request, records)
