@@ -264,13 +264,50 @@ if __name__ == '__main__':
     suites = COMMON + (WINDOWS if os.name == 'nt' else UNIX)
     # Keep unittest's module loader and its load_tests isolation hooks while
     # emitting stacks before a stalled native runner reaches the job deadline.
-    diagnostic_runner = '''import faulthandler, unittest
+    diagnostic_runner = '''import faulthandler, os, unittest
 faulthandler.enable()
-faulthandler.dump_traceback_later(120, repeat=True)
+runner = None
+if os.name == 'nt':
+    import threading
+    # On Windows a timed native traceback dump has crashed while another
+    # thread advanced through Python frames. Sample from Python with the GIL
+    # instead, and only when the suite has stopped making progress.
+    progress = threading.Event()
+    stopped = threading.Event()
+
+    class ProgressResult(unittest.TextTestResult):
+        def startTest(self, test):
+            progress.set()
+            super().startTest(test)
+
+        def stopTest(self, test):
+            super().stopTest(test)
+            progress.set()
+
+    class ProgressRunner(unittest.TextTestRunner):
+        resultclass = ProgressResult
+
+    def watch():
+        while not stopped.is_set():
+            if not progress.wait(120) and not progress.is_set() and not stopped.is_set():
+                os.write(2, b'No unittest progress for 120 seconds; dumping all threads.\\n')
+                faulthandler.dump_traceback(all_threads=True)
+            progress.clear()
+
+    runner = ProgressRunner
+    watchdog = threading.Thread(target=watch, name='native-test-watchdog', daemon=True)
+    watchdog.start()
+else:
+    faulthandler.dump_traceback_later(120, repeat=True)
 try:
-    unittest.main(module=None)
+    unittest.main(module=None, testRunner=runner)
 finally:
-    faulthandler.cancel_dump_traceback_later()
+    if runner is None:
+        faulthandler.cancel_dump_traceback_later()
+    else:
+        stopped.set()
+        progress.set()
+        watchdog.join()
 '''
     python_cmd = [sys.executable, '-u', '-c', diagnostic_runner, *suites, '-v']
     # Linux discovery/Node checks already run all Linux branches. Other hosts
