@@ -37,6 +37,15 @@ def refocus(editor):
     editor.forceActiveFocus()
 
 
+def switch_while_composing(controller):
+    # Cancelling preedit can defer navigation to the next event loop turn.
+    source = controller._view
+    changed = QSignalSpy(controller.viewChanged)
+    controller.newSession()
+    if controller._view is source:
+        assert changed.wait(1000), "Session did not switch after cancelling preedit"
+
+
 def exercise_late_echo(window, editor, controller):
     raw = "ni'hao"
     failures = []
@@ -54,7 +63,7 @@ def exercise_late_echo(window, editor, controller):
                 assert not editor.contains(editor.mapFromScene(point))
                 QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, point)
             elif action == "new":
-                controller.newSession()
+                switch_while_composing(controller)
             QTest.qWait(delay)
             target = controller._view
             assert (target is not source) == (action == "new")
@@ -78,8 +87,7 @@ def exercise_late_echo(window, editor, controller):
     previous = controller._view
     QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
     QCoreApplication.sendEvent(editor, QFocusEvent(QEvent.FocusOut))
-    controller.newSession()
-    QTest.qWait(30)
+    switch_while_composing(controller)
     assert controller._view is not previous
     refocus(editor)
     commit_text(editor, "你好")
@@ -204,6 +212,15 @@ def exercise_navigation(editor, controller):
     controller.newSession()
 
 
+def clear_test_drafts(controller, source, target):
+    controller.newSession()
+    cache = controller._draft_cache
+    cache.delete_scope(source.draft_scope)
+    cache.delete_scope(target.draft_scope)
+    # Finish the asynchronous deletes before the next case reads a new draft.
+    cache.flush(wait=True)
+
+
 def exercise_rebound_composition(window, editor, controller):
     raw = "ni'hao"
     cache = controller._draft_cache
@@ -219,8 +236,7 @@ def exercise_rebound_composition(window, editor, controller):
         source = controller._view
         QCoreApplication.sendEvent(editor, QInputMethodEvent(raw, []))
         assert editor.property("preeditText") == raw
-        controller.newSession()
-        QTest.qWait(30)
+        switch_while_composing(controller)
         target = controller._view
         assert target is not source and editor.hasActiveFocus()
         if typed:
@@ -242,9 +258,7 @@ def exercise_rebound_composition(window, editor, controller):
             row = db.execute("SELECT json_extract(payload_json, '$.text') FROM drafts WHERE scope_key=?",
                              (target.draft_scope.encode(),)).fetchone()
             assert (row[0] if row else "") == expected, row
-        controller.newSession()
-        cache.delete_scope(source.draft_scope)
-        cache.delete_scope(target.draft_scope)
+        clear_test_drafts(controller, source, target)
 
 
 def exercise(window, controller):
@@ -278,9 +292,7 @@ def exercise(window, controller):
         QCoreApplication.sendEvent(editor, QInputMethodEvent("ni'hao", []))
         commit_text(editor, "你好")
         assert editor.property("text") == target.draft == "b你好"
-        controller.newSession()
-        cache.delete_scope(source.draft_scope)
-        cache.delete_scope(target.draft_scope)
+        clear_test_drafts(controller, source, target)
     exercise_late_echo(window, editor, controller)
     exercise_navigation(editor, controller)
     editor.forceActiveFocus()
