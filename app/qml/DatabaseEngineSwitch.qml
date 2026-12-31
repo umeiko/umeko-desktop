@@ -25,8 +25,9 @@ RowLayout {
     }
     HoverHandler { id: hover }
     HoverTip {
-        active: hover.hovered && root.active && !!root.manager?.installed
+        active: hover.hovered && (!!root.manager?.unavailableReason || (root.active && !!root.manager?.installed))
         text: {
+            if (root.manager?.unavailableReason) return I18n.t(root.manager.unavailableReason)
             if (root.manager?.status === "error" && root.manager.lastError)
                 return I18n.t("启动失败") + "\n" + I18n.t(root.manager.lastError)
             return Status.engineText(root.manager?.status, I18n, true)

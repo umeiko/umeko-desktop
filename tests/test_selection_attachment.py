@@ -1,7 +1,9 @@
 import tempfile
 import unittest
 from pathlib import Path
-from app.selection_attachment import write_selection
+from types import SimpleNamespace
+
+from app.selection_attachment import session_markdown, write_selection
 
 
 class SelectionAttachmentTests(unittest.TestCase):
@@ -21,6 +23,27 @@ class SelectionAttachmentTests(unittest.TestCase):
                 self.assertEqual(Path(item['path']).parent, Path(first['path']).parent)
                 self.assertNotRegex(item['name'], r'[<>:"/\\|?*]')
                 self.assertEqual(Path(item['path']).read_text(encoding='utf-8'), text)
+
+    def test_snapshot_only_includes_visible_dialogue_and_bounds_the_tail(self):
+        rows = [
+            {"role": "user", "text": "请汇总", "attachments": [{"path": "private file"}]},
+            {"role": "assistant", "activity": [{"kind": "thinking", "text": "private reasoning"},
+                {"kind": "tools", "tools": [{"output": "private log"}]},
+                {"kind": "text", "text": "汇总完成"}], "text": "private fallback"},
+            {"role": "assistant", "customType": "background", "text": "private status"},
+            {"role": "toolResult", "text": "private result"},
+        ]
+        snapshot = SimpleNamespace(count=len(rows), row=rows.__getitem__)
+        text = session_markdown(snapshot, "项目报告")
+        self.assertIn("项目报告", text)
+        self.assertLess(text.index("请汇总"), text.index("汇总完成"))
+        self.assertNotIn("private", text)
+        tail = session_markdown(snapshot, "项目报告", limit=4)
+        self.assertIn("仅保留最近", tail)
+        self.assertIn("汇总完成", tail)
+        self.assertNotIn("请汇总", tail)
+        with self.assertRaises(ValueError):
+            session_markdown(SimpleNamespace(count=0), "空会话")
 
     def test_empty_selection_and_unusable_project(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -138,14 +138,15 @@ def extract_messages_last_run_ms(messages) -> int:
     return 0
 
 
-def extract_jsonl_last_run_ms(path_str: str) -> int:
+def extract_jsonl_last_run_ms(path_str: str, *, fallback_to_mtime: bool = True) -> int | None:
     """Read the tail of a Pi JSONL transcript to determine its last activity timestamp.
 
     Expands the tail read window geometrically (16 KiB -> 64 KiB -> 256 KiB -> 1 MiB)
     so oversized final lines are parsed accurately rather than falling back to older
     lines at the start of the file. Ignores session headers, rename metadata, and
     corrupt/non-activity data; falls back to file mtime only when a real activity
-    entry exists without a parsable timestamp.
+    entry exists without a parsable timestamp. With fallback disabled, return
+    None for such an entry and 0 for a transcript with no activity.
     """
     if not isinstance(path_str, str) or not path_str or "\0" in path_str:
         return 0
@@ -162,6 +163,7 @@ def extract_jsonl_last_run_ms(path_str: str) -> int:
         if getattr(info, "st_mtime_ns", 0) > 0
         else normalize_epoch_ms(info.st_mtime)
     )
+    undated = mtime_ms if fallback_to_mtime else None
     try:
         with path.open("rb") as handle:
             for window in _TAIL_WINDOWS:
@@ -183,7 +185,7 @@ def extract_jsonl_last_run_ms(path_str: str) -> int:
                         continue
                     is_activity, ts = _entry_activity_ms(entry)
                     if is_activity:
-                        return ts if ts > 0 else mtime_ms
+                        return ts if ts > 0 else undated
                 if not truncated:
                     return 0
 
@@ -198,7 +200,7 @@ def extract_jsonl_last_run_ms(path_str: str) -> int:
                 prefix = handle.read(min(_LINE_PREFIX_BYTES, cursor - line_start))
                 is_activity, ts = _prefix_activity_ms(prefix)
                 if is_activity:
-                    return ts if ts > 0 else mtime_ms
+                    return ts if ts > 0 else undated
                 if line_start == 0:
                     return 0
                 cursor = line_start - 1

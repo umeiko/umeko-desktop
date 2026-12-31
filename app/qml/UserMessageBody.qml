@@ -23,20 +23,14 @@ Item {
     property var selectionController: null
     property int messageIndex: -1
     implicitWidth: Math.max(foldable ? Theme.control(112) : 0,
-        Math.ceil(textMeasure.advanceWidth) + attachmentMeasure.implicitWidth + Math.max(0, attachments.length - (text.length ? 0 : 1)) * 6 + 1)
+        Math.ceil(textMeasure.advanceWidth) + attachmentWidths.reduce((sum, width) => sum + width, 0) + Math.max(0, attachments.length - (text.length ? 0 : 1)) * 6 + 1)
     implicitHeight: content.y + content.implicitHeight + (foldable ? toggle.height + 4 : 0)
     TextMetrics { id: textMeasure; font: prose.font; text: root.text.slice(0,512).split("\n").reduce((a,b) => a.length > b.length ? a : b, "") }
-    Row {
-        id: attachmentMeasure; visible: false
-        Repeater {
-            model: root.attachments
-            Item {
-                required property var modelData
-                width: Math.ceil(measure.advanceWidth) + Theme.control(34); height: 1
-                TextMetrics { id: measure; font.pixelSize: Theme.font(12, root.visible, root.selectionController); text: root.attachmentLabel(modelData) }
-            }
-        }
-    }
+    // A hidden Row reports zero width until polish, making chips wrap for one frame.
+    // Use the same label measurements for both the bubble and the actual chips.
+    FontMetrics { id: labelMetrics; font.pixelSize: Theme.font(12, root.visible, root.selectionController) }
+    readonly property var attachmentWidths: attachments.map(item =>
+        Math.ceil(labelMetrics.advanceWidth(root.attachmentLabel(item))) + Theme.control(34))
     Flow {
         id: content; width: root.width; spacing: 6
         SelectableText {
@@ -54,13 +48,13 @@ Item {
                 required property var modelData
                 required property int index
                 readonly property bool terminal: modelData.kind === "terminal"
+                readonly property bool session: modelData.kind === "session"
                 objectName: "userAttachment_" + root.messageIndex + "_" + index
-                width: Math.min(root.width, Math.ceil(nameMeasure.advanceWidth) + Theme.control(34))
+                width: Math.min(root.width, root.attachmentWidths[index] || 0)
                 height: Math.max(26, filename.contentHeight + 8)
                 radius: terminal ? 8 : 5
                 color: terminal ? Theme.surface : attachmentHit.interactionHovered ? Theme.hover : Theme.accentBg
                 border.color: Theme.line
-                TextMetrics { id: nameMeasure; font: filename.font; text: root.attachmentLabel(modelData) }
                 FileArtwork {
                     x: 5; anchors.verticalCenter: parent.verticalCenter
                     width: Theme.icon(16); height: width
@@ -73,24 +67,33 @@ Item {
                     text: root.attachmentLabel(modelData); textFormat: TextEdit.PlainText; font.pixelSize: Theme.font(12, visible, root.selectionController)
                     color: Theme.ink; wrapMode: TextEdit.WrapAnywhere
                     selectionController: root.selectionController; messageIndex: root.messageIndex; blockIndex: 10000 + index
-                    Accessible.description: attachment.terminal ? I18n.t("终端") : modelData.path
+                    Accessible.description: attachment.session ? I18n.t("打开原会话") : attachment.terminal ? I18n.t("终端") : modelData.path
                 }
                 ChatHitArea {
                     enabled: !attachment.terminal
                     id: attachmentHit; objectName: "openUserAttachment_" + root.messageIndex + "_" + attachment.index
                     anchors.fill: parent; selectionController: root.selectionController; acceptedButtons: Qt.LeftButton | Qt.RightButton
                     activeFocusOnTab: enabled
+                    HoverTip {
+                        active: attachment.session && attachmentHit.interactionHovered
+                        text: I18n.t("打开原会话")
+                    }
                     function openMenu(x, y) {
+                        if (attachment.session) return
                         fileMenu.active = true
                         fileMenu.item.popup(x, y)
                     }
                     onClicked: mouse => {
                         if (mouse.button === Qt.RightButton) openMenu(mouse.x, mouse.y)
+                        else if (attachment.session) root.Window.window?.openAttachedSession(attachment.modelData)
                         else if (root.Window.window) root.Window.window.previewChatImage(attachment.modelData)
                     }
                     Keys.onMenuPressed: openMenu(12, height)
                     Keys.onPressed: event => {
-                        if (event.key === Qt.Key_F10 && event.modifiers & Qt.ShiftModifier) {
+                        if (attachment.session && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)) {
+                            event.accepted = true
+                            root.Window.window?.openAttachedSession(attachment.modelData)
+                        } else if (event.key === Qt.Key_F10 && event.modifiers & Qt.ShiftModifier) {
                             openMenu(12, height)
                             event.accepted = true
                         }

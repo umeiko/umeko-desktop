@@ -10,13 +10,13 @@ The automatic sidebar, first-task setup and Rubik switch in Data analysis landed
 
 ## Decide how to handle tables {#switch}
 
-Create an instance under **Cowork → Data analysis**. The role uses the main chat’s tools, Skills and approval settings. The switch at the top right affects this conversation only.
+Create an instance under **Cowork → Data analysis**. New conversations use regular attachments by default and require no database installation. The Rubik switch at the top right affects this conversation only.
 
 - **On**. Sending the first task can install the missing data engine and embedding model via [local capabilities](/en/guide/local-capabilities), then continue the task. If the download pauses or fails, check the restored message and attachments before sending again.
 - **Off**. Tables go to ordinary file or Office tools, including tables you attached before turning the switch off. This skips automatic installation and indexing. Existing sources remain available when you turn it back on.
 - **Exclude one file**. Choose a regular attachment from its purpose menu. The database marker disappears. Turning Rubik back on preserves this choice.
 
-Change defaults for new sessions under **Settings → Database**. Safe mode, a remote workspace or a disabled Database Widget can prevent setup.
+The default under **Settings → Database** applies to regular chats. Safe mode, a remote workspace or a disabled Database Widget can prevent setup.
 
 ## Reconcile five orders {#example}
 

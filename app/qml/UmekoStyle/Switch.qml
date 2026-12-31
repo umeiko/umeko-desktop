@@ -2,58 +2,104 @@ import QtQuick
 import QtQuick.Templates as T
 
 T.Switch {
-    id:control
-    readonly property real uiScale: typeof backend!=="undefined" ? Math.max(1,backend.fontScale) : 1
-    readonly property bool darkSurface: SurfaceStyle.appContext ? SurfaceStyle.dark : palette.window.hslLightness<0.45
-    implicitWidth:Math.max(implicitBackgroundWidth+leftInset+rightInset,implicitContentWidth+leftPadding+rightPadding,implicitIndicatorWidth+leftPadding+rightPadding)
-    implicitHeight:Math.max(implicitBackgroundHeight+topInset+bottomInset,implicitContentHeight+topPadding+bottomPadding,implicitIndicatorHeight+topPadding+bottomPadding)
-    padding:4*uiScale;spacing:10*uiScale
-    palette.windowText:SurfaceStyle.colors.ink
-    hoverEnabled:true
-    opacity:enabled?1:0.42
-    HoverHandler {cursorShape:control.enabled?Qt.PointingHandCursor:Qt.ArrowCursor}
-    indicator:Item {
-        objectName:"umekoSoftSwitchIndicator"
-        implicitWidth:44*control.uiScale;implicitHeight:24*control.uiScale
-        x:control.text ? (control.mirrored?control.width-width-control.rightPadding:control.leftPadding) : control.leftPadding+(control.availableWidth-width)/2
-        y:control.topPadding+(control.availableHeight-height)/2
+    id: control
+    property bool compactIndicator: false
+    readonly property real uiScale: SurfaceStyle.uiScale
+    // Keep the original pointer target even though the visible track is slimmer.
+    implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
+                            implicitContentWidth + leftPadding + rightPadding,
+                            (compactIndicator ? implicitIndicatorWidth : 44 * uiScale + spacing) + leftPadding + rightPadding)
+    implicitHeight: Math.max(32 * uiScale, implicitBackgroundHeight + topInset + bottomInset,
+                             implicitContentHeight + topPadding + bottomPadding,
+                             implicitIndicatorHeight + topPadding + bottomPadding)
+    padding: 4 * uiScale
+    spacing: 10 * uiScale
+    palette.windowText: SurfaceStyle.colors.ink
+    hoverEnabled: true
+    opacity: enabled ? 1 : 0.46
+    HoverHandler { cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor }
+
+    indicator: Rectangle {
+        id: track
+        objectName: "umekoSoftSwitchIndicator"
+        implicitWidth: Math.round((control.compactIndicator ? 32 : 40) * control.uiScale)
+        implicitHeight: Math.round((control.compactIndicator ? 18 : 22) * control.uiScale)
+        x: control.text ? (control.mirrored ? control.width - width - control.rightPadding : control.leftPadding)
+                        : control.leftPadding + (control.availableWidth - width) / 2
+        y: control.topPadding + (control.availableHeight - height) / 2
+        radius: height / 2
+        antialiasing: true
+        readonly property real inset: Math.round(2 * control.uiScale)
+        readonly property color fill: control.checked ? SurfaceStyle.accent : SurfaceStyle.track
+        color: control.down ? Qt.tint(fill, SurfaceStyle.pressTint)
+             : control.hovered ? Qt.tint(fill, SurfaceStyle.hoverTint) : fill
+        Behavior on color { ColorAnimation { duration: 110 } }
+        border.color: Qt.alpha(SurfaceStyle.colors.ink, control.checked ? 0.09 : 0.18)
+
+        // Keep the shading static while the solid, antialiased track changes color.
         Rectangle {
-            anchors.centerIn:parent;width:parent.width;height:18*control.uiScale;radius:height/2
-            border.width:1;border.color:control.darkSurface?"#52555d":"#cfd3d8"
-            gradient:Gradient {
-                GradientStop {position:0;color:control.darkSurface?"#292c32":"#e6e8eb"}
-                GradientStop {position:1;color:control.darkSurface?"#35383e":"#ffffff"}
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: height / 2
+            gradient: Gradient {
+                GradientStop { position: 0; color: "#1c000000" }
+                GradientStop { position: 0.38; color: "transparent" }
+                GradientStop { position: 1; color: "#1affffff" }
             }
         }
-        Rectangle {x:2*control.uiScale;y:(parent.height-18*control.uiScale)/2+1;width:parent.width-4*control.uiScale;height:2*control.uiScale;radius:height/2;color:control.darkSurface?"#18000000":"#09000000"}
+
         Rectangle {
-            width:6*control.uiScale;height:width;radius:width/2
-            x:control.mirrored?parent.width-width-6*control.uiScale:6*control.uiScale
-            anchors.verticalCenter:parent.verticalCenter
-            color:control.darkSurface?"#94b7ff":"#85aaff";visible:control.checked
+            anchors.fill: parent
+            anchors.margins: -3
+            visible: control.visualFocus
+            radius: height / 2
+            color: "transparent"
+            border.width: 2
+            border.color: Qt.alpha(SurfaceStyle.accent, 0.75)
         }
-        Item {
-            id:thumb;objectName:"umekoSoftSwitchThumb"
-            width:20*control.uiScale;height:width
-            x:2*control.uiScale+control.visualPosition*(parent.width-width-4*control.uiScale)
-            y:(parent.height-height)/2
-            // Small, static layers give a soft shadow without an offscreen blur texture.
-            Rectangle {x:-3;y:0;width:parent.width+6;height:parent.height+6;radius:width/2;color:control.darkSurface?"#0c000000":"#03000000"}
-            Rectangle {x:-2;y:1;width:parent.width+4;height:parent.height+4;radius:width/2;color:control.darkSurface?"#16000000":"#07000000"}
-            Rectangle {x:-1;y:2;width:parent.width+2;height:parent.height+2;radius:width/2;color:control.darkSurface?"#24000000":"#11000000"}
+
+        Rectangle {
+            id: thumb
+            objectName: "umekoSoftSwitchThumb"
+            height: track.height - 2 * track.inset
+            width: height + (control.down ? 2 * control.uiScale : 0)
+            y: track.inset
+            // Native Switch owns pointer tracking, keyboard input and RTL direction.
+            x: track.inset + control.visualPosition * (track.width - width - 2 * track.inset)
+            radius: height / 2
+            antialiasing: true
+            color: control.checked ? SurfaceStyle.accentMark : "#ffffff"
+            Behavior on x {
+                enabled: !control.down
+                NumberAnimation { duration: 135; easing.type: Easing.OutCubic }
+            }
             Rectangle {
-                anchors.fill:parent;radius:width/2;border.width:1;border.color:control.visualFocus?"#85aaff":control.darkSurface?"#72757b":"#dedfe3"
-                gradient:Gradient {
-                    GradientStop {position:0;color:control.down?"#f4f5f7":"#ffffff"}
-                    GradientStop {position:1;color:control.down?"#e8e9ed":"#eceef1"}
+                z: -1
+                visible: control.enabled
+                x: -1; y: 0
+                width: parent.width + 2
+                height: parent.height + 2
+                radius: height / 2
+                color: control.down ? "#16000000" : "#24000000"
+            }
+            Rectangle {
+                anchors.fill: parent
+                radius: height / 2
+                gradient: Gradient {
+                    GradientStop { position: 0; color: "#26ffffff" }
+                    GradientStop { position: 0.35; color: "transparent" }
+                    GradientStop { position: 1; color: control.down ? "#22000000" : "#13000000" }
                 }
             }
-            Behavior on x {enabled:!control.down;NumberAnimation {duration:150;easing.type:Easing.OutCubic}}
         }
     }
-    contentItem:Text {
-        text:control.text;font:control.font;color:control.palette.windowText;verticalAlignment:Text.AlignVCenter
-        leftPadding:control.indicator&&!control.mirrored?control.indicator.width+control.spacing:0
-        rightPadding:control.indicator&&control.mirrored?control.indicator.width+control.spacing:0
+
+    contentItem: Text {
+        text: control.text
+        font: control.font
+        color: control.palette.windowText
+        verticalAlignment: Text.AlignVCenter
+        leftPadding: control.text && !control.mirrored ? control.indicator.width + control.spacing : 0
+        rightPadding: control.text && control.mirrored ? control.indicator.width + control.spacing : 0
     }
 }

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import "UmekoStyle" as Soft
 
 Item {
     id: root
@@ -35,10 +36,12 @@ Item {
         // FloatingMenu fit it to the window again when its final size is known.
         menu.openAt(point)
     }
-    function confirmTransfer(row, projectId, title) {
+    function confirmTransfer(row, projectId, title, anchor, after) {
         transferDialog.session = row
         transferDialog.projectId = projectId
         transferDialog.destination = title
+        transferDialog.targetRow = anchor
+        transferDialog.insertAfter = after
         transferDialog.open()
     }
     function recoverProject(row, newSession) {
@@ -234,6 +237,20 @@ Item {
         }
         ContextAction { objectName: "contextPinProject"; text: root.target.pinned ? I18n.t("取消置顶") : I18n.t("置顶"); glyph: "pin"; onTriggered: backend.togglePinned("project", root.target.id) }
         ContextAction { objectName: "contextRenameProject"; text: I18n.t("重命名"); glyph: "edit"; onTriggered: root.rename() }
+        ContextAction {
+            objectName: "contextExpandProjectSessions"
+            visible: root.target.hasMoreSessions === true && !root.target.collapsed
+            glyph: root.target.expandedSessions ? "chevron-up" : "chevron-down"
+            text: root.target.expandedSessions ? I18n.t("恢复精简列表") : I18n.t("在侧栏展开全部会话")
+            onTriggered: root.target.expandedSessions ? backend.limitProjectSessions(root.target.id) : backend.showMoreProjectSessions(root.target.id)
+        }
+        ContextAction {
+            objectName: "contextSortProjectByRecent"
+            visible: !backend.showArchived && root.target.manualSessionOrder === true
+            text: I18n.t("按最近对话排序")
+            glyph: "clock"
+            onTriggered: backend.sortProjectByRecent(root.target.id)
+        }
         MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.line } }
         // Remote projects never open Windows Explorer: the folder lives on the server.
         ContextAction { objectName: "contextRevealProject"; text: root.target.isRemote === true ? I18n.t("在文件树中打开") : I18n.t("在资源管理器中打开"); glyph: "folder"; onTriggered: backend.revealProject(root.target.id) }
@@ -294,19 +311,14 @@ Item {
                 padding: 0
                 spacing: 8
                 onToggled: deletePopup.alsoDeleteInstance = checked
-                indicator: Rectangle {
-                    implicitWidth: 16; implicitHeight: 16
-                    x: 0; y: (parent.height - height) / 2
-                    radius: 4
-                    color: deleteInstanceCheck.checked ? Theme.danger : Theme.bg
-                    border.color: deleteInstanceCheck.checked ? Theme.danger : Theme.line
-                    Glyph {
-                        anchors.centerIn: parent
-                        visible: deleteInstanceCheck.checked
-                        name: "check"
-                        width: 11; height: 11
-                        color: "#ffffff"
-                    }
+                indicator: Soft.SelectionIndicator {
+                    checkState: deleteInstanceCheck.checkState
+                    pressed: deleteInstanceCheck.down
+                    hovered: deleteInstanceCheck.hovered
+                    focused: deleteInstanceCheck.visualFocus
+                    tone: Theme.danger
+                    markColor: Theme.dark ? Theme.surface : "#ffffff"
+                    anchors.verticalCenter: parent.verticalCenter
                 }
                 contentItem: Text {
                     leftPadding: deleteInstanceCheck.indicator.width + deleteInstanceCheck.spacing
@@ -476,10 +488,12 @@ Item {
         property var session: null
         property string projectId: ""
         property string destination: ""
+        property var targetRow: null
+        property bool insertAfter: false
         function acceptOperation(operation) {
             const id = session?.id || ""
             close()
-            if (id) backend.sessionFiles.transfer(id, projectId, operation)
+            if (id) backend.sessionFiles.transfer(id, projectId, operation, targetRow?.id || "", insertAfter)
         }
         background: Rectangle { color: Theme.surface; border.color: Theme.line; radius: 12 }
         contentItem: ColumnLayout {
@@ -498,6 +512,17 @@ Item {
                 textFormat: Text.PlainText
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); color: Theme.ink
                 wrapMode: Text.WrapAnywhere
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: !!transferDialog.targetRow
+                text: (transferDialog.insertAfter ? root.tr("放在「%1」之后", "Place after “%1”")
+                                                  : root.tr("放在「%1」之前", "Place before “%1”"))
+                      .arg(transferDialog.targetRow?.title || "")
+                      + (transferDialog.targetRow?.pinned ? root.tr(" · 置顶", " · Pinned")
+                         : transferDialog.session?.pinned ? root.tr(" · 不置顶", " · Unpinned") : "")
+                textFormat: Text.PlainText; elide: Text.ElideMiddle
+                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); color: Theme.muted
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight

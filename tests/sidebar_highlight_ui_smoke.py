@@ -51,6 +51,7 @@ try:
     backend._sessions = [{'id': str(i), 'title': f'Fixture {i}', 'workspace': workspace} for i in range(32)]
     backend._view.id = '24'
     backend.chatChanged.emit()
+    backend.showMoreProjectSessions('project')
     QTest.qWait(1300)
     view, highlight = find('projectList'), find('sidebarHighlight')
     animator = window.findChild(QObject, 'sidebarSelectionAnimator')

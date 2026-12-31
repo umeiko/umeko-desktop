@@ -672,6 +672,13 @@ class Cowork(QObject):
                        'id': identifier, 'kind': 'coworkDraft', 'draft': True, 'selected': record is active}
                 recent_drafts.append(row)
                 drafts.setdefault(role['typeId'], []).append(self._group_row(row, labels))
+
+        def activity(row):
+            if row['pinned']:
+                return 0
+            # Match the sidebar clock, including a turn still in progress.
+            return row.get('startedAt') or (0 if row.get('estimatedLastRunAt') else row.get('lastRunAt', 0))
+
         filled, empty = [], []
         for type_id, category in self.categories.items():
             if type_id not in instance_counts:
@@ -696,6 +703,7 @@ class Cowork(QObject):
             if collapsed:
                 continue
             rows.extend(pending)
+            sessions.sort(key=activity, reverse=True)
             limited = type_id not in self._expanded_types
             shown = sessions[:self.GROUP_LIMIT] + [
                 row for row in sessions[self.GROUP_LIMIT:] if row['pinned'] or row['selected']]
@@ -707,7 +715,7 @@ class Cowork(QObject):
                              'count': len(sessions), 'expanded': not limited,
                              'title': (self._local(('查看全部（%d）', 'View all (%d)')) % len(sessions)) if limited
                              else self._local(('收起', 'Collapse'))})
-        recent.sort(key=lambda row: not row.get('pinned', False))
+        recent.sort(key=lambda row: (not row['pinned'], -activity(row)))
         recent.extend(recent_drafts)
         rows_changed, recent_changed = rows != self._rows, recent != self._recent
         if rows_changed:

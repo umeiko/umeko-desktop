@@ -22,6 +22,33 @@ async function fixture(t) {
   return { root, profile, sessionDir, cwd, source };
 }
 
+test('Windows transfer retries a sharing violation but preserves an intervening write',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { sessionDir, profile, cwd } = await fixture(t);
+    const file = join(sessionDir, 'source.jsonl');
+    await fs.writeFile(file, encode([header, entry()]));
+    const input = { operation: 'move', profile, cwd, session: { id: header.id, file } };
+    const rename = fs.rename;
+    let attempts = 0, changed = false;
+    t.mock.method(fs, 'rename', async (from, to) => {
+      if (to !== file) return rename(from, to);
+      if (attempts++ === 0) {
+        if (changed) await fs.appendFile(file, encode([entry('b', 'a')]));
+        throw Object.assign(new Error('sharing violation'), { code: 'EPERM' });
+      }
+      return rename(from, to);
+    });
+    await execute(input);
+    assert.equal(attempts, 2);
+    assert.equal(JSON.parse((await fs.readFile(file, 'utf8')).split('\n')[0]).cwd, cwd);
+    attempts = 0;
+    changed = true;
+    await assert.rejects(execute(input), /会话文件在操作期间发生变化/);
+    assert.equal(attempts, 1);
+    assert.ok((await fs.readFile(file, 'utf8')).endsWith(encode([entry('b', 'a')])));
+    assert.deepEqual(await fs.readdir(sessionDir), ['source.jsonl']);
+  });
+
 test('session metadata reuses unchanged files and preserves activity when a title changes', async t => {
   const { sessionDir } = await fixture(t);
   const first = join(sessionDir, 'first.jsonl'), empty = join(sessionDir, 'empty.jsonl');

@@ -668,6 +668,11 @@ FocusScope {
                 font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
             }
             Item { Layout.fillWidth: true; visible: root.route === "home" }
+            DatabaseEngineSwitch {
+                visible: root.route === "home" && root.workspaceType === "data" && !!backend.database?.analysisAvailable
+                manager: backend.database
+                active: !!manager?.analysisPanel
+            }
             RowLayout {
                 visible: root.route === "home" && root.customMode
                 spacing: 2

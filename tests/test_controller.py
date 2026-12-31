@@ -333,6 +333,7 @@ class KernelUpdateTests(unittest.TestCase):
                     self.assertEqual(controller.gateway.provider(provider["id"])["models"][1]["contextWindow"], 200000)
                     kind, snapshot, upstream, alias, token = tasks.get_nowait()
                     self.assertEqual(kind, 'catalog')
+                    self.assertEqual(snapshot['id'], provider['id'])
                     self.app.processEvents()  # Deliver the deferred provider-save refreshes.
                     self.assertTrue(manager.refresh(provider['id']))
                     self.assertTrue(tasks.empty())

@@ -54,19 +54,23 @@ class DatabaseManagerTests(unittest.TestCase):
             manager._capture(backend._view, {'id': 'call', 'phase': 'end', 'result': ['bad']})
             self.assertFalse(manager.firstQuerySucceeded)
 
-    def test_analysis_default_is_session_scoped_and_respects_disabled_states(self):
+    def test_analysis_requires_explicit_session_opt_in_even_when_installed(self):
         with tempfile.TemporaryDirectory() as td:
             b = self.make_backend(td)
-            b.store.data['desktop']['databaseDefaultEnabled'] = False
             b._cowork = NS(is_data_analysis=lambda r: r.cowork == 'analysis')
             record = b._view
             record.id = 'first'
             record.cowork = 'analysis'
             db = DatabaseManager(b)
             self.addCleanup(db.close)
+            self.assertTrue(db.analysisAvailable)
+            self.assertFalse(db.analysisPanel)
+            self.assertFalse(db.enabled_for(record))
+            self.assertTrue(db.enabled_for(SessionState()))
+            db.setSessionEnabled(True)
             self.assertTrue(db.analysisPanel)
+            record.database_enabled = None  # A reopened chat reads the saved choice.
             self.assertTrue(db.enabled_for(record))
-            self.assertFalse(db.enabled_for(SessionState()))
             self.assertFalse(db.needs_analysis_setup(record))
             db.setSessionEnabled(False)
             record.database_enabled = None
@@ -74,6 +78,9 @@ class DatabaseManagerTests(unittest.TestCase):
             b.localCapabilities.paths.side_effect = lambda key: None
             self.assertFalse(db.needs_analysis_setup(record))
             record.id, record.database_enabled = 'second', None
+            self.assertFalse(db.analysisAutoSetup)
+            self.assertFalse(db.analysisPanel)
+            db.setSessionEnabled(True)
             self.assertTrue(db.analysisAutoSetup)
             record.process = Mock()  # A worker may already be warming up without Database.
             db.setSessionEnabled(False)
@@ -91,6 +98,8 @@ class DatabaseManagerTests(unittest.TestCase):
             self.assertEqual(b.localCapabilities._request.call_args.kwargs['paths'], ['first.csv'])
             b.store.data['agent']['safeMode'] = True
             self.assertFalse(db.needs_analysis_setup(record))
+            self.assertFalse(db.analysisPanel)
+            self.assertFalse(db.enabled_for(record))
             b.store.data['agent']['safeMode'] = False
             b._desktop_plugins = NS(settings={'enabled': {'database': False}})
             self.assertFalse(db.needs_analysis_setup(record))
@@ -98,7 +107,7 @@ class DatabaseManagerTests(unittest.TestCase):
             b._desktop_plugins = None
             record.external_pi = True
             self.assertFalse(db.needs_analysis_setup(record))
-            self.assertFalse(b.store.data['desktop']['databaseDefaultEnabled'])
+            self.assertTrue(b.store.data['desktop']['databaseDefaultEnabled'])
 
     def test_analysis_install_holds_the_turn_only_once_and_obeys_stop(self):
         from app.controller_runtime import PiControllerMixin
@@ -119,6 +128,9 @@ class DatabaseManagerTests(unittest.TestCase):
             first, other = b._view, SessionState()
             first.cowork = other.cowork = 'analysis'
             payload = {'type': 'prompt', 'text': '汇总', 'images': ['sample']}
+            self.assertFalse(host._await_analysis_database(first, payload, None))
+            manager.perform.assert_not_called()
+            first.database_enabled = other.database_enabled = True
             self.assertFalse(host._await_analysis_database(first, {'type': 'inspect'}, None))
             self.assertFalse(host._await_analysis_database(first, payload, {'plugin': True}))
             def start(record):

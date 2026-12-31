@@ -479,6 +479,40 @@ class SessionFilesTests(unittest.TestCase):
         self.b._activate(record)
         self.assertTrue(events)
 
+    def test_transfer_orders_clone_and_move_at_dropped_sibling_including_hidden_tail(self):
+        destination = self.root / "destination"
+        destination.mkdir()
+        project = self.b._ensure_project(str(destination), reopen=True)
+        first = self.session("first")
+        second = self.session("second")
+        siblings = [self.session("dest-" + str(i), destination)["id"] for i in range(8)]
+        meta = self.b.store.data["sessionMeta"]
+        meta["first"] = {"sidebarOrder": 15, "pinned": True}
+        meta["second"] = {"sidebarOrder": 30}
+        for i, sid in enumerate(siblings):
+            meta[sid] = {"sidebarOrder": i}
+        self.b.chatChanged.emit()
+        pid = project["id"]
+        self.files.transfer(first["id"], pid, "clone", "dest-1", False)
+        self.finished()
+        self.assertFalse(self.files.failure)
+        clone, = set(self.b._project_session_ids[pid]) - set(siblings)
+        siblings.insert(1, clone)
+        self.assertEqual(self.b._project_session_ids[pid], siblings)
+        self.assertEqual(meta["first"], {"sidebarOrder": 15, "pinned": True})
+        self.assertFalse(meta[clone].get("pinned"))
+        self.assertEqual(first["workspace"], str(self.workspace))
+        self.files.transfer(second["id"], pid, "move", "dest-1", True)
+        self.finished()
+        self.assertFalse(self.files.failure)
+        siblings.insert(3, "second")
+        self.assertEqual(self.b._project_session_ids[pid], siblings)
+        self.assertEqual(second["workspace"], str(destination))
+        self.assertEqual([meta[sid]["sidebarOrder"] for sid in siblings], list(range(len(siblings))))
+        self.files.transfer(first["id"], pid, "move", "missing", False)
+        self.assertFalse(self.files.busy)
+        self.assertEqual(first["workspace"], str(self.workspace))
+
     def test_database_workspace_move_rebinds_loaded_record_scope(self):
         source = self.session('database-move')
         destination = self.root / 'destination-project'

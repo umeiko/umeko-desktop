@@ -15,6 +15,31 @@ from app.draft_attachments import (
 
 
 class DraftAttachmentTests(unittest.TestCase):
+    def test_session_reference_survives_draft_restore_and_message_replay(self):
+        from app.message_attachments import attachment_prompt, split_attachments
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "会话 - 计划.md"
+            path.write_text("问答正文", encoding="utf-8")
+            item = {"id": "chip", "kind": "session", "name": '计划 "2027"', "path": str(path),
+                    "sessionId": "source", "data": "not for the draft"}
+            saved = persistable_attachment(item, strict_local=True)
+            self.assertNotIn("data", saved)
+            restored, missing = restore_attachments([saved])
+            self.assertFalse(missing)
+            self.assertEqual(restored[0]["sessionId"], "source")
+            prompt = attachment_prompt("", restored)
+            self.assertNotIn("问答正文", prompt)
+            self.assertEqual(split_attachments(prompt), ("", [
+                {"kind": "session", "name": item["name"], "path": str(path), "sessionId": "source"}]))
+            legacy = prompt.replace(', "sessionId": "source"', '')
+            self.assertNotIn("sessionId", split_attachments(legacy)[1][0])
+            invalid = prompt.replace('"sessionId": "source"', '"sessionId": []')
+            self.assertEqual(split_attachments(invalid), (invalid, []))
+            broken = prompt.replace(".md", ".jsonl")
+            self.assertEqual(split_attachments(broken), (broken, []))
+            path.unlink()
+            self.assertFalse(restore_attachments([saved])[0])
+
     def test_persistable_reference_drops_ephemeral_payload(self):
         item = {
             "id": "one", "kind": "image", "path": "picture.png", "name": "picture.png",

@@ -15,7 +15,7 @@ os.environ["UMEKO_LANGUAGE"] = "zh"
 os.environ["PI_OFFLINE"] = "1"
 
 from PySide6.QtCore import QObject, QUrl, Qt
-from PySide6.QtGui import QWindow
+from PySide6.QtGui import QFont, QWindow
 from PySide6.QtQml import QQmlComponent
 from PySide6.QtTest import QTest
 from app.storage import Store
@@ -126,12 +126,12 @@ def run(screenshot_dir=None):
             backend._sessions = sessions
 
             meta = backend.store.data["sessionMeta"]
-            meta["s-unread-done"] = {"lastTurn": {"state": "finished", "elapsed": 18.0}, "lastRunAt": now_ms - 5 * 60_000, "unread": True}
+            meta["s-unread-done"] = {"lastTurn": {"state": "finished", "elapsed": 18.0}, "lastRunAt": now_ms - 9 * 60_000, "unread": True}
             meta["s-read-done"] = {"lastTurn": {"state": "finished", "elapsed": 45.0}, "unread": False}
-            meta["s-sched-active"] = {"lastTurn": {"state": "finished", "elapsed": 12.0}, "lastRunAt": now_ms - 45 * 60_000, "unread": False}
+            meta["s-sched-active"] = {"lastTurn": {"state": "finished", "elapsed": 12.0}, "lastRunAt": now_ms - 10 * 60_000, "unread": False}
             meta["s-sched-paused"] = {"lastTurn": {"state": "finished", "elapsed": 9.0}, "lastRunAt": now_ms - 3 * 86400_000, "unread": False}
             meta["s-failed"] = {"lastTurn": {"state": "failed", "elapsed": 6.0}, "lastRunAt": now_ms - 14 * 86400_000, "unread": False}
-            meta["s-stopped"] = {"lastTurn": {"state": "stopped", "elapsed": 21.0}, "lastRunAt": now_ms - 95 * 86400_000, "unread": False}
+            meta["s-stopped"] = {"lastTurn": {"state": "stopped", "elapsed": 21.0}, "lastRunAt": now_ms - 335 * 86400_000, "unread": False}
             meta["s-legacy-unread"] = {"unread": True, "lastRunAt": now_ms - 25_000}
             meta["s-long-pin-ext"] = {"lastTurn": {"state": "failed", "elapsed": 8.0}, "lastRunAt": now_ms - 18 * 60_000, "pinned": True, "runtime": "external-pi", "unread": False}
             meta["s-future-skew"] = {"lastTurn": {"state": "finished", "elapsed": 4.0}, "lastRunAt": now_ms + 120_000, "unread": False}
@@ -179,6 +179,7 @@ def run(screenshot_dir=None):
             backend.store.data["activeProject"] = project["id"]
             backend.changed.emit()
             backend.chatChanged.emit()
+            backend.showMoreProjectSessions(project["id"])
 
             # Wait for async off-thread JSONL backfill of s-read-done to update sidebar!
             wait_for(
@@ -192,12 +193,12 @@ def run(screenshot_dir=None):
             expected_elapsed = {
                 "s-running": "1m",
                 "s-approval": "<1m",
-                "s-unread-done": "5m",
+                "s-unread-done": "9m",
                 "s-read-done": "2h",
-                "s-sched-active": "45m",
+                "s-sched-active": "10m",
                 "s-sched-paused": "3d",
                 "s-failed": "2w",
-                "s-stopped": "3mo",
+                "s-stopped": "11mo",
                 "s-legacy-unread": "<1m",
                 "s-long-pin-ext": "18m",
                 "s-future-skew": "<1m",
@@ -207,6 +208,10 @@ def run(screenshot_dir=None):
                 assert el.isVisible(), (sid, "elapsed should be visible")
                 assert el.property("text") == expected_text, (sid, el.property("text"), expected_text)
                 title = must_find("sidebarTitle_" + sid)
+                font = el.property("font")
+                assert font.family() == title.property("font").family(), sid
+                assert font.weight() == QFont.Weight.Normal and font.pixelSize() < title.property("font").pixelSize(), sid
+                assert el.opacity() == 1 and el.property("contentWidth") <= el.width(), sid
                 assert_left_of(el, title, f"elapsed vs title ({sid})")
 
             blank_el = must_find("sidebarElapsed_s-blank")
@@ -349,9 +354,11 @@ def run(screenshot_dir=None):
 
             rebuilds = []
             backend.sidebarChanged.connect(lambda: rebuilds.append(True))
-            window.setProperty("sidebarNowMs", now_ms + 10 * 60_000)
+            title_x = rect_x(must_find("sidebarTitle_s-unread-done"))[0]
+            window.setProperty("sidebarNowMs", now_ms + 60_000)
             settle(50)
-            assert must_find("sidebarElapsed_s-unread-done").property("text") == "15m"
+            assert must_find("sidebarElapsed_s-unread-done").property("text") == "10m"
+            assert rect_x(must_find("sidebarTitle_s-unread-done"))[0] == title_x
             assert rebuilds == [], f"Clock tick triggered backend sidebar rebuilds: {rebuilds}"
             window.setProperty("sidebarNowMs", now_ms)
             settle(50)
@@ -411,9 +418,19 @@ def run(screenshot_dir=None):
                 assert_left_of(title, st, f"210px title vs status ({sid})")
             capture("05-narrow-210-zh")
 
+            # The widest time label still fits when the user changes the UI font.
+            assert backend.saveSidebarLayout(200, False)
+            backend.setFontFamily("serif")
+            backend.setFontScale(1.25)
+            settle(220)
+            elapsed = must_find("sidebarElapsed_s-stopped")
+            assert elapsed.property("font").family() == "serif"
+            assert elapsed.property("contentWidth") <= elapsed.width()
+            assert_left_of(elapsed, must_find("sidebarTitle_s-stopped"), "11mo vs title")
+            backend.setFontFamily("系统默认")
+
             # Extreme narrow + extreme large fontScale (width=200, fontScale=2.0) (I6):
             # title width stays strictly positive, icons capped <= 20px, zero overlap!
-            assert backend.saveSidebarLayout(200, False)
             backend.setFontScale(2.0)
             settle(220)
             for sid in ("s-running", "s-sched-active", "s-read-done", "s-long-pin-ext"):
