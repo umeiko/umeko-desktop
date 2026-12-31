@@ -130,6 +130,14 @@ class DesktopPreferencesTests(unittest.TestCase):
         self.assertTrue(normalize({'coworkEnabled': None})['coworkEnabled'])
         self.assertFalse(normalize(validate_patch({'coworkEnabled': False}))['coworkEnabled'])
 
+    def test_auto_collapse_projects_defaults_on_and_only_accepts_booleans(self):
+        key = 'autoCollapseProjectSessions'
+        self.assertTrue(normalize({})[key])
+        self.assertFalse(normalize(validate_patch({key: False}))[key])
+        for invalid in (0, 'false', None):
+            with self.assertRaises(ValueError):
+                validate_patch({key: invalid})
+
     def test_remote_workspace_defaults_on_and_preserves_explicit_off(self):
         self.assertTrue(normalize(None)['remoteWorkspaceEnabled'])
         self.assertTrue(normalize({'remoteWorkspaceEnabled': None})['remoteWorkspaceEnabled'])

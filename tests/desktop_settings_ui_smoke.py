@@ -263,6 +263,12 @@ try:
     assert not suggestions.property('checked') and not Store(store.directory).data['desktop']['composerSuggestions']
     click('desktopComposerSuggestions')
     assert suggestions.property('checked') and backend.desktopSettings['composerSuggestions']
+    collapse = find('desktopAutoCollapseProjectSessions')
+    assert collapse.property('checked') and backend.desktopSettings['autoCollapseProjectSessions']
+    click('desktopAutoCollapseProjectSessions')
+    assert not collapse.property('checked') and not Store(store.directory).data['desktop']['autoCollapseProjectSessions']
+    click('desktopAutoCollapseProjectSessions')
+    assert collapse.property('checked') and backend.desktopSettings['autoCollapseProjectSessions']
     voice_button = find('desktopShowVoiceInputButton')
     assert voice_button.property('checked') and backend.desktopSettings['showVoiceInputButton']
     click('desktopShowVoiceInputButton')

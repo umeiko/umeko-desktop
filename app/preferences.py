@@ -389,6 +389,10 @@ class PreferencesMixin:
             titles = getattr(self, '_titles', None)
             if titles is not None:
                 titles.cancel_all()
+        if old.get('autoCollapseProjectSessions', True) != value['autoCollapseProjectSessions']:
+            # Reset temporary "show all" choices, leaving manually folded folders alone.
+            self._expanded_projects.clear()
+            self._refresh_sidebar()
         if (pool := getattr(self, '_pool', None)):
             limit = self.desktopSettings['subagentConcurrency']
             if pool.subagent_admission.limit != limit:

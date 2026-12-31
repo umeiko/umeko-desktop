@@ -123,6 +123,32 @@ Column {
         width: parent.width
         RowLayout {
             width: parent.width; spacing: 8
+            Text {
+                id: collapseLabel
+                text: I18n.t("自动折叠项目会话")
+                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
+                wrapMode: Text.Wrap; Layout.fillWidth: true
+            }
+            HelpButton {
+                help: I18n.t("开启后，侧栏每个项目默认显示 5 条会话，点「查看全部」可浏览其余会话。关闭后，展开项目即可看到全部会话。")
+                Layout.alignment: Qt.AlignVCenter
+            }
+            Toggle {
+                objectName: "desktopAutoCollapseProjectSessions"
+                checked: backend.desktopSettings.autoCollapseProjectSessions !== false
+                Accessible.name: collapseLabel.text
+                onClicked: {
+                    const value = checked
+                    checked = Qt.binding(function() { return backend.desktopSettings.autoCollapseProjectSessions !== false })
+                    backend.saveDesktopSettings(JSON.stringify({autoCollapseProjectSessions: value}))
+                }
+            }
+        }
+    }
+    SectionCard {
+        width: parent.width
+        RowLayout {
+            width: parent.width; spacing: 8
             Text { text: I18n.t("显示语音输入按钮"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap; Layout.fillWidth: true }
             ActionButton {
                 text: I18n.t("配置语音转写")

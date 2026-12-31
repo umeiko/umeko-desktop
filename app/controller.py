@@ -1448,6 +1448,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                  self._session_files.pending, self._session_run_times)
         return (
             self._view.key, self._view.id, self._show_archived, data["activeProject"],
+            data["desktop"]["autoCollapseProjectSessions"],
             projects, sessions, metadata, flags,
             tuple(value.copy() for value in state) if snapshot else state,
         )
@@ -2829,6 +2830,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 **self._session_row_flags(sid, session, records.get(sid), activity=known_times.get(sid)),
             }
 
+        auto_collapse = self.store.data["desktop"]["autoCollapseProjectSessions"]
+
         def _append_project_group(group_projects):
             for project in sorted(group_projects, key=lambda p: not p.get("pinned", False)):
                 if project.get('archived') and not self._show_archived:
@@ -2855,7 +2858,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 if is_remote:
                     row["displayTitle"] = _remote_display_title(project)
                 row["hasSessions"] = bool(children)
-                row["hasMoreSessions"] = len(children) > PROJECT_SESSION_LIMIT
+                row["hasMoreSessions"] = auto_collapse and len(children) > PROJECT_SESSION_LIMIT
                 row["expandedSessions"] = (project["id"], self._show_archived) in self._expanded_projects
                 rows.append(row)
                 # Keep the full sorted membership for reordering and search, but

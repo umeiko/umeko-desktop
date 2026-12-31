@@ -203,6 +203,40 @@ class ProjectOrderTests(unittest.TestCase):
             self.assertNotIn("new", visible())
             save.assert_not_called()
 
+    def test_auto_collapse_setting_updates_visible_projects_and_keeps_folder_state(self):
+        c = self.controller()
+        local, folded, remote = c.store.data["projects"]
+        remote.update(environment="dev", remotePath="/work/remote")
+        c._sessions = [dict(id=project["id"] + str(i), title=str(i), workspace=project["path"])
+                       for project in (local, folded, remote) for i in range(7)]
+        c._sessions.extend(dict(id=f"old{i}", title=str(i), workspace=local["path"]) for i in range(7))
+        c.store.data["sessionMeta"].update({f"old{i}": {"archived": True} for i in range(7)})
+        c._view.id = "alpha6"
+        c.chatChanged.emit()
+        c.toggleProject("beta")
+        c.showMoreProjectSessions("alpha")
+
+        def ids(kind):
+            return [r["id"] for r in c.projectRows if r["kind"] == kind]
+
+        self.assertEqual(ids("projectMore"), ["project-more:gamma"])
+        self.assertTrue(c.saveDesktopSettings('{"autoCollapseProjectSessions":false}'))
+        self.assertFalse(ids("projectMore"))
+        self.assertFalse(any(r.get("hasMoreSessions") for r in c.projectRows))
+        self.assertEqual(len(ids("session")), 14)
+        self.assertNotIn("beta0", ids("session"))
+        c.toggleArchived()
+        self.assertEqual(len(ids("session")), 7)
+        c.toggleArchived()
+        c.toggleProject("gamma")
+        c.toggleProject("gamma")
+        self.assertEqual(len(ids("session")), 14)
+        self.assertTrue(c.saveDesktopSettings('{"autoCollapseProjectSessions":true}'))
+        self.assertEqual(ids("projectMore"), ["project-more:alpha", "project-more:gamma"])
+        self.assertEqual(len(ids("session")), 10)
+        self.assertIn("alpha6", ids("session"))
+        self.assertNotIn("beta0", ids("session"))
+
     def test_picker_keeps_tree_compact_and_does_not_promote_viewed_history(self):
         c = self.controller()
         p = c.store.data["projects"][0]

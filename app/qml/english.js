@@ -4228,6 +4228,8 @@ var strings = {
   "上次任务在等待工具确认时中断，已为你打开原会话，可确认后继续。": "The previous task was interrupted while waiting for tool approval. Your conversation has been opened so you can review and continue.",
   "上次任务在等待工具确认时中断，请在侧栏打开原会话确认后继续。": "The previous task was interrupted while waiting for tool approval. Open that conversation from the sidebar to review and continue.",
   "自动生成会话标题": "Auto-generate conversation titles",
+  "自动折叠项目会话": "Auto-collapse project chats",
+  "开启后，侧栏每个项目默认显示 5 条会话，点「查看全部」可浏览其余会话。关闭后，展开项目即可看到全部会话。": "Show five chats per project in the sidebar by default. Select Show all to browse the rest. Turn this off to see every chat when you expand a project.",
   "新会话发送有效消息后，使用当前模型自动总结简洁标题。独立于推荐后续提问，可在侧栏右键或双击顶部标题随时重命名。": "Automatically summarize a concise title after sending a valid message in a new conversation. Independent of follow-up suggestions; rename anytime via sidebar right-click or double-clicking the header title.",
   "会话名称需为 1–120 个字符，且不能包含控制字符": "Conversation title must be 1–120 characters and cannot contain control characters",
   "项目名称需为 1–120 个字符": "Project name must be 1–120 characters",
