@@ -501,6 +501,12 @@ sys.stdin.read()
             runtime = Path(__file__).resolve().parents[1] / 'runtime'
             for name in ('update-engine.mjs', 'update-cleanup.mjs'):
                 shutil.copyfile(runtime / name, script.with_name(name))
+            if os.name != 'nt':
+                # Pre-staging is Windows-only. Mirror the Python platform mock in
+                # the fixture's Node process so both sides use the Windows layout
+                # and file filter, even on hosts that normally stage a .app.
+                script.write_text("Object.defineProperty(process, 'platform', {value: 'win32'});\n"
+                                  + script.read_text(encoding='utf-8'), encoding='utf-8')
             release = dict(version='v2')
             download = dict(path=str(base / 'update.zip'), sha256='a' * 64)
             Path(download['path']).write_bytes(b'package')
