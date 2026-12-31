@@ -5,6 +5,7 @@ and startup prefetch reads instead of queueing behind them. If a speculative
 read is already loading the exact clicked session, it is promoted in-place.
 """
 from collections import OrderedDict
+from dataclasses import dataclass
 import copy
 from pathlib import Path
 import threading
@@ -28,6 +29,93 @@ PREFETCH_GRACE_SECONDS = 0.8
 RECENT_MESSAGES = INDEX_RECENT_MESSAGES
 PREFETCH_SECONDS = 15
 PREFETCH_SESSIONS = 10
+
+
+@dataclass(frozen=True)
+class SyncPreview:
+    """File identity for a synchronous preview or a completed non-paged Pi state."""
+    source: str
+    size: int
+    mtime_ns: int
+    live_revision: int
+    rows: tuple
+    plain_rows: tuple
+    from_bridge: bool = False
+
+    @classmethod
+    def capture(cls, record, stat=None, *, bridge_stat=None):
+        # The non-paged Pi state republishes plain rows as new dictionaries.
+        # Only those scalar fields have identical Python and bridge projections.
+        plain = {'entryId', 'role', 'text', 'timestamp', 'error', 'stopReason'}
+        comparable = all(row.keys() <= plain and row.get('entryId') and not row.get('error')
+                         and row.get('role') in ('user', 'assistant') for row in record.messages)
+        return cls(record.file, stat.st_size if stat else bridge_stat['size'],
+                   stat.st_mtime_ns if stat else bridge_stat['modifiedMs'] * 1_000_000, record.live_revision,
+                   tuple(map(id, record.messages)),
+                   tuple(row.copy() for row in record.messages) if comparable else (),
+                   from_bridge=bridge_stat is not None)
+
+    @classmethod
+    def from_pi_state(cls, record, event):
+        """Only a complete, file-backed branch can supersede a live overlay."""
+        if (not record.file or not record.messages or not event.get('leafId')
+                or event['session'].get('file') != record.file):
+            return None
+        info = event.get('transcriptStat')
+        if (not isinstance(info, dict) or type(info.get('size')) is not int or info['size'] <= 0
+                or type(info.get('modifiedMs')) is not int or info['modifiedMs'] <= 0):
+            return None
+        # Bridge state can contain hidden system entries. Every visible row
+        # must have a persisted identity, in branch order, with no extras.
+        branch = [(row.get('id'), row.get('role')) for row in record.tree
+                  if row.get('role') in ('user', 'assistant')]
+        if branch != [(row.get('entryId'), row.get('role')) for row in record.messages]:
+            return None
+        source = cls.capture(record, bridge_stat=info)
+        return source if source.plain_rows else None
+
+    def matches_source(self):
+        try:
+            stat = Path(self.source).stat()
+            if self.from_bridge:
+                # runtime/bridge.mjs state() publishes Math.round(mtimeMs).
+                return (stat.st_size == self.size and
+                        (stat.st_mtime_ns + 500_000) // 1_000_000 == self.mtime_ns // 1_000_000)
+            return (stat.st_size, stat.st_mtime_ns) == (self.size, self.mtime_ns)
+        except OSError:
+            return False
+
+
+def display_source(record):
+    if record.transcript is not None:
+        return record.transcript
+    preview = getattr(record, 'sync_preview', None)
+    if preview and preview.from_bridge and (record.busy or preview.live_revision != record.live_revision):
+        return None
+    # A Pi handoff or an optimistic/live row takes ownership of the body.
+    # Never discard that body to refresh an old synchronous preview.
+    if preview and preview.source == record.file and len(preview.rows) == len(record.messages):
+        if preview.plain_rows:
+            if preview.plain_rows == tuple(record.messages):
+                return preview
+        elif preview.live_revision == record.live_revision and preview.rows == tuple(map(id, record.messages)):
+            return preview
+    return None
+
+
+def current_body(record):
+    source = display_source(record)
+    return record.busy or source is None or source.matches_source()
+
+
+def adopt_external_leaf(record, snapshot):
+    """A resident kernel must not answer from an older branch on its next prompt."""
+    old = display_source(record)
+    if record.process and (old is None or old.size != snapshot.size or old.mtime_ns != snapshot.mtime_ns
+                           or getattr(old, 'leaf', None) != snapshot.leaf):
+        record.stale = True
+    record.search_leaf = snapshot.leaf
+    record.sync_preview = None
 
 
 class _JobControl:
@@ -148,9 +236,7 @@ class SessionPreview(QObject):
 
     def _is_loaded_current(self, session_id):
         record = self.controller._pool.find(session_id)
-        return bool(
-            record and record.loaded and (record.busy or not record.transcript or record.transcript.matches_source())
-        )
+        return bool(record and record.loaded and current_body(record))
 
     @Slot()
     def cancel(self):
@@ -259,7 +345,7 @@ class SessionPreview(QObject):
             trace.size_bytes = size_bytes
         cached = self.controller._pool.find(session_id)
         partial = bool(cached and cached.transcript and cached.transcript.partial and not recent)
-        if cached and cached.loaded and not partial and (cached.busy or not cached.transcript or cached.transcript.matches_source()):
+        if cached and cached.loaded and not partial and current_body(cached):
             self._interrupt_background()
             if trace is not None:
                 trace.mode = 'hot_cache'
@@ -602,7 +688,10 @@ class SessionPreview(QObject):
                         or (record and record.cowork_builder != builder[1])):
             self.cancel()
             return False
-        if record and record.busy:
+        # Another Pi state or an optimistic send may have taken ownership
+        # while the foreground reader was preparing the external snapshot.
+        if record and (record.busy or (record.loaded and record.messages
+                       and 'snapshot' in result and display_source(record) is None)):
             snapshot = result.get('snapshot')
             if not record.loaded and snapshot is not None:
                 covered = snapshot.covered_ids([row.get('entryId') for row in record.messages])
@@ -618,6 +707,8 @@ class SessionPreview(QObject):
             if record.history_only:
                 record.file = ''
             record.located_entry = result.get('located')
+            if result.get('snapshot') is not None:
+                adopt_external_leaf(record, result['snapshot'])
             record.live_revision += 1
             record.messages = [] if 'snapshot' in result else result['messages']
             record.tree = result.get('tree', [])

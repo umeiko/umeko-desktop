@@ -8,9 +8,10 @@ import unittest
 from unittest.mock import patch
 
 from app import transcript_index as index
+from app.pi_sessions import SessionState
 from app.session_preview import SessionPreview
 from app.transcript_history import RecentHistory
-from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QTimer, Signal
 from test_subagent_history import launch, message, snapshot
 
 
@@ -138,6 +139,244 @@ class ProjectionTests(unittest.TestCase):
                 with self.subTest(phase=phase, attempt=attempt):
                     self.assertEqual(visible.page(0)[0]['text'], 'row 1')
 
+    def test_selected_index_observes_external_turn_without_reopening_or_reset(self):
+        self.check_external_turn()
+
+    def test_external_turn_before_cold_history_completion_follows_tail_without_scrolling(self):
+        self.check_external_turn(cold=True)
+
+    def test_external_turn_during_background_job_is_published_after_release(self):
+        self.check_external_turn(protected=True)
+
+    def test_first_durable_index_binds_watcher_without_switching_views(self):
+        self.check_external_turn(new_chat=True)
+
+    def test_small_sync_preview_refreshes_without_consuming_later_pi_rows(self):
+        self.check_external_turn(tiny=True)
+
+    def test_append_during_prepend_keeps_existing_reader_anchor(self):
+        self.check_external_turn(cold=True, reading=True)
+
+    def test_small_preview_republished_as_equivalent_rows_still_follows_file(self):
+        self.check_external_turn(tiny=True, republished=True)
+
+    def test_indexed_chat_followed_by_nonpaged_pi_turn_revalidates_external_append(self):
+        self.check_external_turn(tiny=True, pi_turn=True)
+
+    def check_external_turn(self, cold=False, protected=False, new_chat=False, tiny=False,
+                            reading=False, republished=False, pi_turn=False):
+        from app.chat_model import ChatModel
+        from app.controller import Controller
+
+        class View(QObject):
+            viewChanged = Signal()
+            chatChanged = Signal()
+            messageCountChanged = Signal()
+            backgroundJobsChanged = Signal()
+            _closing = _stream_projection = False
+            _view_open_generation = 1
+            update = Controller._update_chat_model
+
+        app = QCoreApplication.instance() or QCoreApplication([])
+        view = View()
+        # Dispose Qt's native watcher and queued callbacks on the GUI thread
+        # before the next test creates another event loop.
+        self.addCleanup(app.sendPostedEvents, None, QEvent.DeferredDelete)
+        self.addCleanup(view.deleteLater)
+        view.transcripts = self.repo
+        view._session_preview = SessionPreview(view)
+        view._chat_model = model = ChatModel(view)
+        self.addCleanup(model.close)
+        view.chatChanged.connect(view.update)
+        history = RecentHistory(view)
+        view.backgroundJobsChanged.connect(history.resumeRefresh)
+        view.chatChanged.connect(history.resumeRefresh)
+        self.addCleanup(history.pool.shutdown, wait=True)
+        self.addCleanup(history.close)
+        parent = None
+
+        def line(kind, identifier, **values):
+            nonlocal parent
+            row = dict(type=kind, id=identifier, parentId=parent,
+                       timestamp='2026-12-30T01:00:00.000Z', **values)
+            parent = identifier
+            return (json.dumps(row, ensure_ascii=False, separators=(',', ':')) + '\n').encode()
+
+        def turn(number, question, answer):
+            return (line('message', f'{number:08x}', message=dict(
+                role='user', content=[dict(type='text', text=question)], timestamp=1798592401000))
+                + line('message', f'{number+1:08x}', message=dict(
+                    role='assistant', content=[dict(type='text', text=answer)], api='openai-completions',
+                    provider='umeko', model='text-only-main', stopReason='stop', timestamp=1798592402000)))
+
+        turns = 2 if tiny else 1500
+        with self.path.open('ab') as stream:
+            for n in range(1, turns + 1):
+                city = '杭州 上海 深圳 成都 北京 武汉'.split()[(n-1) % 6]
+                step = '缺失记录 重复提交 跨日更新 状态变化 分组汇总 异常归档'.split()[((n-1)//6) % 6]
+                marker = f'A 订单对账 · 第{n:04}轮'
+                question = f'{marker}，请帮我核对{city}分部的{step}。请按业务日期统计，列出需要跟进的明细。'
+                body = (f'### {marker} ｜ {city} · {step}\n\n本批共有 **{300+n*7} 条**订单对账数据，'
+                        f'其中 {n} 条需要跟进。先按业务日期筛选，再按来源单号归组，'
+                        '避免把补录时间误当成发生时间。保留原始流水，单独导出待核对的记录。\n\n')
+                if n % 6 == 0 and n != 1500:
+                    body += '|日期|地区|待核对|\n|---|---|---:|\n' + ''.join(
+                        f'|12-{d:02}|{city}|{n+d}|\n' for d in range(1, 31))
+                elif n % 2:
+                    body += f'```sql\nSELECT source_id, COUNT(*) AS n FROM report_0\nWHERE batch_id = {n} GROUP BY source_id;\n```'
+                else:
+                    body += f'```rust\nlet pending = rows.iter().filter(|r| r.batch == {n} && !r.done).count();\n```'
+                stream.write(turn(n*2, question, body))
+                if n == (1 if tiny else 1469):
+                    old = question
+
+        initial = None if tiny and not pi_turn else (self.repo.open_recent(self.path) if cold else self.repo.open(self.path))
+        record = view._view = SessionState(id='fixture', loaded=True, follow_tail=cold,
+                                          scroll_index=-1 if cold else (0 if tiny else 2936), scroll_y=37.5)
+        if reading:
+            record.follow_tail, record.scroll_index = False, 7
+            anchor = initial.copy_text(7)
+        if new_chat:
+            view.viewChanged.emit()
+            history.frameReady(1)
+        # The first durable Pi index is published with chatChanged only.
+        record.file, record.transcript = str(self.path), initial
+        if tiny:
+            from app.session_preview import SyncPreview, current_body, display_source
+            from app.transcripts import preview
+            self.assertFalse(self.repo.needs_async_open(record.file))
+            if pi_turn:
+                # Sidebar selection initially presents an index, even for a
+                # small file. A later Pi state replaces it with ordinary rows.
+                view.chatChanged.emit()
+                self.assertEqual(model.rowCount(), 4)
+                with self.path.open('ab') as stream:
+                    stream.write(turn(0x80000000, '请确认库存已经核对', '库存核对已完成。'))
+                turns += 1
+                record.live_revision += 1
+                record.transcript = None
+            stat = self.path.stat()
+            record.messages, record.tree = preview(record.file)
+            if pi_turn:
+                event = {'session': {'id': record.id, 'file': record.file}, 'leafId': parent,
+                         'transcriptStat': {'size': stat.st_size,
+                                            'modifiedMs': (stat.st_mtime_ns + 500_000) // 1_000_000},
+                         'sessions': [{'id': record.id, 'file': record.file,
+                                       'fileModifiedAt': (stat.st_mtime_ns + 500_000) // 1_000_000}]}
+                record.sync_preview = SyncPreview.from_pi_state(record, event)
+                self.assertIsNotNone(record.sync_preview)
+                warm_source = record.sync_preview
+                record.busy = True
+                self.assertIsNone(display_source(record))
+                record.busy = False
+                last = record.tree.pop()
+                self.assertIsNone(SyncPreview.from_pi_state(record, event))
+                record.tree.append(last)
+            else:
+                record.sync_preview = SyncPreview.capture(record, stat)
+            self.assertTrue(current_body(record))
+        view.chatChanged.emit()
+        self.assertEqual(bool(initial and initial.partial), cold)
+        if not cold:
+            self.assertEqual(model.rowCount(), turns * 2)
+        resets, inserts = [], []
+        model.modelReset.connect(lambda: resets.append(True))
+        model.rowsInserted.connect(lambda _, first, last: inserts.append((first, last)))
+        loop = QEventLoop(view)
+        timer = QTimer(view)
+        timer.setSingleShot(True)
+        timer.timeout.connect(loop.quit)
+        # Start writing only after the initial bind check. This requires an
+        # actual file notification, not just a delayed read on open.
+        if not new_chat:
+            view.viewChanged.emit()
+        if cold:
+            history.complete(record)
+        else:
+            history.frameReady(1)
+            history.refreshed.connect(loop.quit)
+            timer.start(5000)
+            loop.exec()
+            self.assertTrue(timer.isActive())
+            history.refreshed.disconnect(loop.quit)
+        metadata = line('thinking_level_change', 'ab001001', thinkingLevel='off')
+        delta = metadata[:-1].ljust(131) + b'\n'
+        user = '追加核对：杭州仓的三笔退款是否已全部到账？'
+        answer = '三笔退款已全部到账，合计 1,280 元。对账单已标记为已核销。'
+        response = turn(0xab001002, user, answer)
+        self.assertEqual((len(delta), len(response)), (132, 613))
+        def append_bytes(data):
+            with self.path.open('ab', buffering=0) as stream:
+                stream.write(data)
+
+        if protected:
+            record.background_job_reporting = True
+            view.backgroundJobsChanged.emit()
+        def finish_turn():
+            append_bytes(response)
+            if cold:
+                if reading:
+                    history.loadEarlier()
+                history.frameReady(1)
+
+        append_bytes(delta)
+        if tiny:
+            if pi_turn:
+                # Two writes can share the timestamp reported by the bridge.
+                import os
+                os.utime(self.path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            self.assertFalse(current_body(record))
+            if republished:
+                # Read a second real projection of the same durable messages.
+                record.messages, record.tree = preview(record.file)
+                record.search_leaf = record.tree[-1]['id']
+                record.live_revision += 1
+                view.chatChanged.emit()
+                self.assertIsNotNone(display_source(record))
+                text = record.messages[-1]['text']
+                record.messages[-1]['text'] += '（正在生成）'
+                self.assertIsNone(display_source(record))
+                record.messages[-1]['text'] = text
+            # A real Pi prompt inserts an optimistic pair before persistence.
+            record.messages.extend([{'role': 'user', 'text': user, 'error': False},
+                                    {'role': 'assistant', 'text': '', 'error': False}])
+            self.assertIsNone(display_source(record))
+            del record.messages[-2:]
+        QTimer.singleShot(250, loop, finish_turn)
+        view.messageCountChanged.connect(loop.quit)
+        if protected:
+            timer.start(1000)
+            loop.exec()
+            self.assertIs(record.transcript, initial)
+            record.background_job_reporting = False
+            view.backgroundJobsChanged.emit()
+        timer.start(5000)
+        loop.exec()
+        if pi_turn:
+            self.assertFalse(warm_source.matches_source())
+            self.assertEqual(model.snapshot.copy_text(5), '库存核对已完成。')
+        self.assertIs(view._view, record)
+        self.assertIs(model.snapshot, record.transcript)
+        self.assertEqual(model.rowCount(), turns * 2 + 2)
+        self.assertFalse(record.transcript.partial)
+        self.assertFalse(record.history_wanted)
+        if reading:
+            self.assertEqual(record.scroll_index, 3000 - initial.count + 7)
+            self.assertEqual(record.transcript.copy_text(record.scroll_index), anchor)
+            self.assertEqual(record.scroll_y, 37.5)
+            self.assertEqual((resets, inserts), ([], [(0, 3000-initial.count-1), (3000, 3001)]))
+        elif cold:
+            self.assertTrue(record.follow_tail)
+        elif tiny:
+            self.assertFalse(record.messages)
+            self.assertFalse(record.follow_tail)
+            self.assertIsNone(record.sync_preview)
+        else:
+            self.assertEqual((resets, inserts), ([], [(3000, 3001)]))
+            self.assertEqual((record.scroll_index, record.scroll_y, record.follow_tail), (2936, 37.5, False))
+        self.assertEqual([model.snapshot.copy_text(i) for i in (0 if tiny else 2936, turns*2, turns*2+1)],
+                         [old, user, answer])
+
     def test_append_during_projection_and_branch_replacement(self):
         self.append([message(str(i), 'user', f'row {i}', str(i - 1) if i else None)
                      for i in range(5000)])
@@ -261,10 +500,23 @@ class SchedulingTests(unittest.TestCase):
         ctrl.messageModel = SimpleNamespace(firstFrameRows=0, openGeneration=1)
         self.preview = ctrl._session_preview = SessionPreview(ctrl)
         self.history = RecentHistory(ctrl)
-        self.addCleanup(self.history.pool.shutdown, wait=True)
         recent = SimpleNamespace(origin='source', partial=True, matches_source=lambda: True)
-        self.record = ctrl._view = SimpleNamespace(id='session', transcript=recent, history_pending=None,
-                                                   history_wanted=True, follow_tail=True)
+        self.record = ctrl._view = SessionState(id='session', transcript=recent,
+                                               history_wanted=True, follow_tail=True)
+
+    def dispose_history(self, controller, history):
+        # Disconnect the watched fixture before its directory disappears.
+        # Waiting for the worker alone leaves the Qt timer, watcher and signal
+        # cycles alive in the next test's event loop (or a worker's GC).
+        controller._closing = True
+        controller._session_preview.prefetch_timer.stop()
+        history.close()
+        history.pool.shutdown(wait=True)
+        controller.deleteLater()
+        self.app.sendPostedEvents(controller, QEvent.DeferredDelete)
+
+    def tearDown(self):
+        self.dispose_history(self.ctrl, self.history)
 
     def test_deleted_or_superseded_selection(self):
         preview = self.preview
@@ -286,7 +538,7 @@ class SchedulingTests(unittest.TestCase):
         with patch.object(self.history.pool, 'submit') as submit:
             self.history.complete(self.record)
             self.history.frameReady(0)
-            loop = QEventLoop()
+            loop = QEventLoop(self.ctrl)
             QTimer.singleShot(60, loop, loop.quit)
             loop.exec()
             submit.assert_not_called()
@@ -310,7 +562,7 @@ class SchedulingTests(unittest.TestCase):
             submit.assert_called_once()
 
     def test_scroll_during_finalization(self):
-        loop = QEventLoop()
+        loop = QEventLoop(self.ctrl)
         entered, release = Event(), Event()
         opened, changed = [], []
         snapshot = SimpleNamespace(matches_source=lambda: True)
@@ -330,7 +582,7 @@ class SchedulingTests(unittest.TestCase):
                 self.preview.setWheelScrolling(True)
                 release.set()
                 timer.stop()
-        timer = QTimer()
+        timer = QTimer(loop)
         timer.timeout.connect(scroll)
         timer.start(5)
         QTimer.singleShot(3000, loop, loop.quit)
@@ -362,12 +614,19 @@ class SchedulingTests(unittest.TestCase):
         return chat
 
     def wait_for_index(self, start):
-        loop = QEventLoop()
+        loop = QEventLoop(self.ctrl)
+        deadline = QTimer(loop)
+        deadline.setSingleShot(True)
+        deadline.timeout.connect(loop.quit)
         connection = self.history.finished.connect(loop.quit)
-        QTimer.singleShot(3000, loop, loop.quit)
-        start()
-        loop.exec()
-        self.history.finished.disconnect(connection)
+        try:
+            deadline.start(3000)
+            start()
+            loop.exec()
+            self.assertTrue(deadline.isActive(), 'History worker did not finish before the deadline')
+        finally:
+            deadline.stop()
+            self.history.finished.disconnect(connection)
 
     def test_append_during_scroll_keeps_new_snapshot_and_reindexes(self):
         chat = self.pending_history()
@@ -464,7 +723,7 @@ class SchedulingTests(unittest.TestCase):
     def test_blocked_timeout_does_not_poll(self):
         self.ctrl.transcripts = SimpleNamespace()
         self.preview.setWheelScrolling(True)
-        loop = QEventLoop()
+        loop = QEventLoop(self.ctrl)
         with patch('app.transcript_history.FRAME_TIMEOUT_MS', 25), patch.object(
                 QTimer, 'singleShot', wraps=QTimer.singleShot) as shots:
             self.history.complete(self.record)
@@ -487,11 +746,11 @@ class SchedulingTests(unittest.TestCase):
         controller._startup_scheduler = SimpleNamespace(schedule=lambda *args: None)
         preview = controller._session_preview = SessionPreview(controller)
         history = RecentHistory(controller)
-        self.addCleanup(history.pool.shutdown, wait=True)
+        self.addCleanup(self.dispose_history, controller, history)
         recent = SimpleNamespace(origin='source', partial=True, matches_source=lambda: True)
         record = controller._view = SimpleNamespace(id='session', transcript=recent)
-        model = controller.messageModel = Model()
-        loop = QEventLoop()
+        model = controller.messageModel = Model(controller)
+        loop = QEventLoop(controller)
         starts, results = [], []
         interrupted = Event()
 
@@ -519,14 +778,14 @@ class SchedulingTests(unittest.TestCase):
             model.sourceChanged.emit()
             history.frameReady(1)
 
-        QTimer.singleShot(50, finish_frame)
+        QTimer.singleShot(50, controller, finish_frame)
 
         def scroll():
             if starts and not interrupted.is_set():
                 preview.setWheelScrolling(True)
                 interrupted.set()
 
-        timer = QTimer()
+        timer = QTimer(loop)
         timer.timeout.connect(scroll)
         timer.start(5)
         QTimer.singleShot(3000, loop, loop.quit)

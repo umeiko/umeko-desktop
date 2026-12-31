@@ -152,6 +152,7 @@ jobs:
             tests/running-input-delivery-queue.test.mjs \
             tests/running-input-delivery-bridge.test.mjs \
             tests/external-pi-bridge.test.mjs \
+            tests/desktop-output.test.mjs \
             tests/completion-and-always-send-bridge.test.mjs \
             tests/pre-first-token-stop.test.mjs \
             tests/empty-stop-continuation.test.mjs \
@@ -164,6 +165,7 @@ jobs:
             tests/system-prompt.test.mjs \
             tests/session-scratch.test.mjs \
             tests/session-files.test.mjs \
+            tests/idle-session.test.mjs \
             tests/context-tokens.test.mjs \
             tests/session-archive-foundation.test.mjs \
             tests/session-fork.test.mjs \
@@ -171,6 +173,7 @@ jobs:
             tests/session-archive-integration.test.mjs \
             tests/pi-upgrade.test.mjs \
             runtime/test-remote-*.mjs \
+            tests/remote-transport-lease.test.mjs \
             tests/windows-sandbox.test.mjs \
             tests/database-settings.test.mjs \
             tests/database-bridge.test.mjs \
@@ -192,6 +195,7 @@ jobs:
             tests/skills.test.mjs \
             tests/tool-visibility.test.mjs \
             tests/conversation-search.test.mjs \
+            tests/conversation-search-incremental.test.mjs \
             tests/background-jobs.test.mjs \
             tests/shell-snapshot.test.mjs \
             tests/command-sessions.test.mjs \

@@ -50,7 +50,7 @@ def seed(name):
 
 
 def select(name):
-    window.selectSidebar(dict(kind="session", id=name, title="Dense " + name, selected=False))
+    window.selectSidebar(dict(kind="session", id=name, title="Dense " + name, selected=False), None, False)
     wait(lambda: c.activeSession == name and not host.property("revealPending"), name)
     pane = host.property("currentPane")
     view = pane.findChild(QObject, "conversation")

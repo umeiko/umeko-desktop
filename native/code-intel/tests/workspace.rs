@@ -58,6 +58,36 @@ impl Drop for Repo {
 }
 
 #[test]
+fn gbk_references_and_unreadable_sources() {
+    let repo = Repo::new("中文 项目");
+    repo.write(
+        "py/billing.py",
+        "class Invoice:\n    def compute_tax(self, amount):\n        return amount * 0.2\n",
+    );
+    let source = "from billing import Invoice\r\n\r\n# compute_tax 旧版仓库库存\r\n税额 = Invoice().compute_tax(100)\r\n";
+    let (gbk, _, errors) = encoding_rs::GBK.encode(source);
+    assert!(!errors && std::str::from_utf8(&gbk).is_err());
+    let file = repo.0.join("py/app.py");
+    fs::write(&file, gbk).unwrap();
+    let query = json!({"symbol":"compute_tax","useLsp":true});
+    let page = repo.run(query.clone());
+    assert_eq!(page["truncated"], false);
+    assert_eq!(page["sources"][0], json!(["py/app.py", source]));
+    assert_eq!(page["results"][0]["kind"], "call");
+    assert_eq!(page["results"][0]["line"], 4);
+    assert_eq!(page["results"][1]["kind"], "definition");
+    assert_eq!(repo.refs("税额")[0]["line"], 4);
+
+    for bad in [b"# \xff".as_slice(), b"\xef\xbb\xbf# \xd6\xd0", b"# \0"] {
+        fs::write(&file, bad).unwrap();
+        let partial = repo.run(query.clone());
+        assert_eq!(partial["truncated"], true);
+        assert!(partial.get("sources").is_none());
+        assert_eq!(partial["results"], json!([page["results"][1]]));
+    }
+}
+
+#[test]
 fn c_declarators_resume_at_first_overflow() {
     let repo = Repo::new("declarators");
     let long = "x".repeat(380);

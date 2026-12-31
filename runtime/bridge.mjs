@@ -2613,7 +2613,14 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
     return row;
   }).filter(row => row.text || row.thinking || row.tools?.length || row.backgroundJobs?.length || row.customType === "umeko-compaction"));
   const file = manager.getSessionFile();
-  const hasFile = Boolean(file && existsSync(file));
+  let transcriptStat;
+  if (file) {
+    try {
+      const { size, mtimeMs } = statSync(file);
+      transcriptStat = { size, modifiedMs: Math.round(mtimeMs) };
+    } catch { /* A draft may not have a file yet. */ }
+  }
+  const hasFile = Boolean(transcriptStat);
   const firstUserCandidate = candidates.find(e => e.type === "message" && e.message?.role === "user");
   const fallbackTitle = clipText(firstUserCandidate ? textOf(firstUserCandidate.message.content) : messages.find(m => m.role === "user")?.text || "", 28);
   const sessionSummary = {
@@ -2627,8 +2634,7 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
     if (listSessions) {
       sessionsPayload = (await sessionMetadata(config.sessionDir)).map(entry => entry.session);
     } else if (hasFile) {
-      let modifiedMs = 0;
-      try { modifiedMs = statSync(file).mtimeMs; } catch {}
+      const { modifiedMs } = transcriptStat;
       const hasActivity = messages.length > 0;
       sessionsPayload = [{
         id: sessionSummary.id,
@@ -2640,6 +2646,7 @@ async function state({ listSessions = true, refreshMcp = true } = {}) {
     }
   }
   emit(boundedState({ type: "state", session: sessionSummary,
+    ...(!paged && transcriptStat ? { transcriptStat } : {}),
     sessions: sessionsPayload,
     messages: config.globalCoordinator ? messages.map(row=>({...row,text:row.text && clipText(row.text, row.scheduledWake ? 8000 : 6000),thinking:row.thinking && clipText(row.thinking, 6000),tools:row.tools?.slice(0,8)})) : messages,
     resources: await capabilities({ refreshMcp }),

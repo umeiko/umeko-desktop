@@ -353,6 +353,43 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                 apply.assert_not_called()
                 scan.assert_not_called()
 
+    def test_worker_delivery_stops_before_qt_destroys_download_owner(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from PySide6.QtTest import QSignalSpy
+        from shiboken6 import delete, isValid
+        from app.storage import Store
+
+        self.app = QCoreApplication.instance() or QCoreApplication([])
+
+        class Host(QObject):
+            jobDone = Signal(str, object)
+            _closing = False
+
+        with TemporaryDirectory() as directory, ThreadPoolExecutor(1) as worker:
+            host = Host()
+            host.store = Store(Path(directory))
+            host._local_capabilities = manager = LocalCapabilities(host)
+            progress = QSignalSpy(manager.downloadEvents)
+            completed = QSignalSpy(host.jobDone)
+            token = 'local-capabilities:closing'
+            manager._pending = (token, 'speech-input', 'installProvider')
+            manager._cancel_transfer = Event()
+            change = {'asr-engine': {'state': 'downloading', 'bytes': 4096}}
+            worker.submit(manager._report_download, token, change).result(timeout=3)
+            self.assertEqual(progress.count(), 1)
+
+            host._closing = True
+            manager.close()
+            self.assertTrue(manager._cancel_transfer.is_set())
+            delete(host)
+            self.assertFalse(isValid(manager))
+            self.assertFalse(isValid(host))
+            # Future.result propagates errors from the reader and completion threads.
+            worker.submit(manager._report_download, token, change).result(timeout=3)
+            worker.submit(manager.deliver_job_result, token, {'ok': False, 'value': 'cancelled'}).result(timeout=3)
+            self.assertEqual(progress.count(), 1)
+            self.assertEqual(completed.count(), 0)
+
     def test_blocked_legacy_scan_does_not_block_catalog_or_later_refresh(self):
         app = QCoreApplication.instance() or QCoreApplication([])
         from app.controller import Controller
@@ -392,7 +429,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             host.store = SimpleNamespace(directory=Path(directory),
                                          data={'providers': [], 'multimodal': {}})
             host.providerPlugins = object()
-            manager = LocalCapabilities(host)
+            host._local_capabilities = manager = LocalCapabilities(host)
             request = Mock(side_effect=lambda root, operation: {
                 'root': str(root), 'platform': 'windows-x64', 'assets': [
                     {'id': 'tts-engine', 'kind': 'engines', 'capability': 'speech-output', 'state': 'missing'}
@@ -461,7 +498,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             self.assertEqual((operation, kw['id']), ('download', 'irodori-ja'))
             return dict(rows[-1], state='installed')
 
-        manager = SimpleNamespace(b=None, _lock=Lock(), _request=Mock(side_effect=request))
+        manager = SimpleNamespace(b=SimpleNamespace(_closing=False), _lock=Lock(), _request=Mock(side_effect=request))
         manager.prepare = LocalCapabilities.prepare.__get__(manager)
         deployment = manager._deployment = LocalProviderDeployment(manager)
         result = deployment.prepare('speech-irodori', root)
@@ -485,7 +522,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
                 return {'assets': rows}
             return {'id': arguments['id'], 'state': 'installed', 'downloadRoute': 'direct'}
 
-        manager = SimpleNamespace(_lock=Lock(), _request=Mock(side_effect=request))
+        manager = SimpleNamespace(b=SimpleNamespace(_closing=False), _lock=Lock(), _request=Mock(side_effect=request))
         with patch('app.local_capabilities.system_proxy', return_value=automatic_proxy) as resolve:
             LocalCapabilities.prepare(manager, 'image-q8', root, publish=False)
             self.assertEqual([call.args[0] for call in resolve.call_args_list], [row['source']['url'] for row in rows])

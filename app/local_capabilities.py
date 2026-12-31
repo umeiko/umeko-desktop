@@ -297,6 +297,7 @@ class LocalCapabilities(QObject):
         self._queued_removals = {}
         self._import_files = {}
         self._cancel_transfer = None
+        self._delivery_lock = RLock()
         self._download_progress = {}
         self._download_failed = {}
         self._download_paused = set()
@@ -378,9 +379,26 @@ class LocalCapabilities(QObject):
 
     @Slot(str, object)
     def _on_download_events(self, token, changes):
-        if self._pending and self._pending[0] == token:
+        if not self.b._closing and self._pending and self._pending[0] == token:
             self._download_progress.update(changes)
             self.downloadsChanged.emit()
+
+    def close(self):
+        self._startup_timer.stop()
+        # Synchronize with the reader only for signal delivery, never network I/O.
+        with self._delivery_lock:
+            if self._cancel_transfer is not None:
+                self._cancel_transfer.set()
+
+    def deliver_job_result(self, token, result):
+        with self._delivery_lock:
+            if not self.b._closing:
+                self.b.jobDone.emit(token, result)
+
+    def _report_download(self, token, changes):
+        with self._delivery_lock:
+            if not self.b._closing and self._pending and self._pending[0] == token:
+                self.downloadEvents.emit(token, changes)
 
     @Property(str, notify=changed)
     def platform(self):
@@ -932,7 +950,13 @@ class LocalCapabilities(QObject):
 
     def prepare(self, selector, root=None, route=None, *, publish=True, report=None, pins=None, cancel=None):
         """Prepare one capability for the existing synchronous Study tool or the job worker."""
+        if report and cancel is None and self._pending:
+            # Include automatic speech and remote-engine downloads in the
+            # same native --control protocol as user-paused data downloads.
+            cancel = self._cancel_transfer
         with self._lock:
+            if self.b._closing or (cancel is not None and cancel.is_set()):
+                raise InterruptedError('Local capability preparation cancelled')
             if root is None and self._migration.get('state') in ('scanning', 'copying', 'verifying', 'activating'):
                 raise ValueError('正在迁移本地能力，请稍后重试')
             root = root or self._root
@@ -975,10 +999,6 @@ class LocalCapabilities(QObject):
                 options = dict(connection)
                 if cancel is not None:
                     options['cancel'] = cancel
-                if report and row['capability'] == 'data-qa':
-                    if self._cancel_transfer and self._cancel_transfer.is_set():
-                        raise ValueError('已暂停，下次会从中断的位置继续下载。')
-                    options['cancel'] = self._cancel_transfer
                 proxy = options.get('systemProxy', '')
                 if 'systemProxy' in options:
                     options['preferDirect'] = preferred_routes.get(proxy) == 'direct'
@@ -1040,7 +1060,7 @@ class LocalCapabilities(QObject):
                 if pause:
                     self.b.providerPlugins.close_paused_clients(pause)
                 if download:
-                    value = action(root, lambda update: self.downloadEvents.emit(token, update))
+                    value = action(root, lambda update: self._report_download(token, update))
                 else:
                     value = action(root)
                 if value and 'snapshot' in value:
@@ -1052,6 +1072,8 @@ class LocalCapabilities(QObject):
                     value = {'state': 'error', 'message': str(exc)}
                     if isinstance(exc, NativeCapabilityError):
                         value['code'] = exc.code
+            if self.b._closing:
+                return value
             try:
                 snapshot = self._catalog_snapshot(root)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):

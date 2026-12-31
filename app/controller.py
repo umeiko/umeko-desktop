@@ -67,7 +67,7 @@ from .app_about import AppAbout
 from .themes import BASES, BASE_PALETTES, LIMIT as THEME_LIMIT, theme_library, read_theme
 from .theme_packages import export_theme_package, unpack_theme_package
 from .session_diagnostics import SessionOpenTrace, sanitize_token
-from .session_preview import SessionPreview
+from .session_preview import SessionPreview, SyncPreview, current_body
 from .chat_state import ScopeKey, capture, resolve_viewport
 from .chat_state_store import ChatStateRepository, RECOVERY_PREFIX
 from .session_files import SessionFiles
@@ -803,6 +803,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._pool.has_pending_input = self._subagents.has_pending_input
         from .side_chat import SideChat
         self._side_chat = SideChat(self)
+        self._side_chat.changed.connect(self._recent_history.resumeRefresh)
+        self.backgroundJobsChanged.connect(self._recent_history.resumeRefresh)
+        self.chatChanged.connect(self._recent_history.resumeRefresh)
+        self.changed.connect(self._recent_history.resumeRefresh)
         self._view.id = ""
         self._view.messages = []
         self._view.history = []
@@ -1197,6 +1201,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             database_enabled=None)
 
     def _on_body_discarded(self, key, epoch):
+        record = self._pool.records.get(key)
+        if record is not None and record.body_epoch == epoch:
+            record.sync_preview = None
         self._session_preview.invalidate_record(key, epoch)
         if key != self._view.key:
             self._conversation_views.discard(key)
@@ -5791,7 +5798,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if is_history_only(session) and (record is None or not record.loaded):
             self._session_preview.open_direct(session_id, _trace=trace)
             return
-        stale = record and record.transcript and not record.busy and not record.transcript.matches_source()
+        stale = record and not current_body(record)
         if (record and (not record.loaded or stale)) or (record is None and session.get('file') and
                 (session.get('cowork') or self.transcripts.needs_async_open(session['file']))):
             self._session_preview.open_direct(session_id, _trace=trace)
@@ -5845,11 +5852,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         record.messages = copy.deepcopy(session.get("messages", []))
         if record.file and read_transcript:
             try:
+                stat = Path(record.file).stat()
                 raw, record.tree = preview(record.file, live_subagents=None)
             except OSError:
                 self.toast.emit("原生会话文件暂时无法读取")
             else:
                 record.messages = self._resolve_children(record, raw, lambda row, counts: subagent_status(row, (), counts))
+                record.sync_preview = SyncPreview.capture(record, stat)
         elif record.file and not read_transcript:
             record.loaded = False
         return record
@@ -6136,9 +6145,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.jobStarted.emit(name)
         def run():
             try:
-                self.jobDone.emit(name, {"ok": True, "value": fn()})
+                result = {"ok": True, "value": fn()}
             except Exception as exc:
-                self.jobDone.emit(name, {"ok": False, "value": str(exc)[:1200 if name.startswith('model-windows:') else 250]})
+                result = {"ok": False, "value": str(exc)[:1200 if name.startswith('model-windows:') else 250]}
+            if name.startswith('local-capabilities:'):
+                self._local_capabilities.deliver_job_result(name, result)
+            else:
+                self.jobDone.emit(name, result)
         threading.Thread(target=run, daemon=True).start()
 
     def _on_job_done(self, name, result):
@@ -6745,6 +6758,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._auto_resume_drain_timer.stop()
         self._auto_resume_queue.clear()
         self._closing = True
+        self._local_capabilities.close()
         self._sidebar_inputs = None
         if self._briefing_playback is not None:
             self._briefing_playback.close()

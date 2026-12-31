@@ -58,7 +58,7 @@ def seed():
 
 
 def select(name):
-    window.selectSidebar(dict(kind="session", id=name, title=name, selected=False))
+    window.selectSidebar(dict(kind="session", id=name, title=name, selected=False), None, False)
     deadline = time.monotonic() + 15
     while c.activeSession != name or host.property("revealPending"):
         assert time.monotonic() < deadline, name

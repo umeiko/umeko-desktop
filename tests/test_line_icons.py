@@ -26,7 +26,7 @@ BRAND_PRESERVED = {"logo", "mark", "pi", "providers-stack", "YanamiCursor"}
 SOLID_ALLOWLIST = {"audio-play", "audio-pause", "stop", "stop-bold", "pin-solid", "more"}
 OPTICAL_BOLD = {"check-bold", "x-bold"}
 MICRO_16 = {
-    "link-bold",
+    "link-bold", "control-check",
     "tool-badge-chat", "tool-badge-create", "tool-badge-delete",
     "tool-badge-list", "tool-badge-reply", "tool-badge-requests", "tool-badge-set-model",
 }

@@ -23,6 +23,9 @@ from PySide6.QtQuick import QQuickWindow  # noqa: F401  (types the root window)
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from app.controller_context import ContextDiscovery
+from app.gateway import Gateway
+from app.storage import Store
 from app.thinking_formats import FORMAT_OPTIONS
 
 PROVIDER = "test-provider-id"
@@ -70,7 +73,6 @@ class Backend(QObject):
     changed = Signal()
     reasoningChanged = Signal()
     reasoningDetectionChanged = Signal()
-    contextDiscovery = Property(QObject, lambda self: None, constant=True)
 
     def __init__(self):
         super().__init__()
@@ -80,6 +82,12 @@ class Backend(QObject):
         self.off_supported = True
         self.rows = {}
         self.redetected = []
+        store = Store()
+        store.data.update(self._config())
+        self.gateway = Gateway(store, None)
+        self._context_discovery = ContextDiscovery(self)
+
+    contextDiscovery = Property(QObject, lambda self: self._context_discovery, constant=True)
 
     def _config(self):
         return {"theme": self.theme, "fontFamily": "", "selectedProvider": PROVIDER, "selectedModel": "test-model",
@@ -362,6 +370,8 @@ ApplicationWindow {
             window.hide()
         import shiboken6
         shiboken6.delete(engine)
+        backend.contextDiscovery.close()
+        backend.gateway.close()
 
 
 if __name__ == "__main__":

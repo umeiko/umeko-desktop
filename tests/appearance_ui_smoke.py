@@ -304,12 +304,15 @@ with ExitStack() as mocks:
         terminal.setVisible(False)
         terminal_metrics = (terminal._ch, terminal._cw, terminal.fontFamily)
 
-        # Open the lazy Widgets page once so we can observe its hidden text.
+        # Load each lazy page once before observing its hidden text.
         show_message(1)
         window.setProperty("page", "settings")
         assert find("desktopPluginReadme", required=False) is None
         window.setProperty("settingsTab", 7)
         wait(lambda: find("desktopPluginReadme", required=False) is not None, "Widgets page not loaded")
+        assert find("aboutVersion", required=False) is None
+        window.setProperty("settingsTab", 6)
+        wait(lambda: find("aboutVersion", required=False) is not None, "About page not loaded")
         window.setProperty("settingsTab", 5)
         settle()
         # The virtualized conversation may recycle delegates when it is hidden;

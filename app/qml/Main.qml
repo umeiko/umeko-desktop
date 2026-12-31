@@ -509,17 +509,19 @@ ApplicationWindow {
     function openLocalCapabilities(packageId) {
         backend.localCapabilities.ensureRefreshed()
         capabilitiesDialog.packageId = packageId
-        if (capabilitiesDialog.item) {
-            capabilitiesDialog.item.packageId = packageId
-            capabilitiesDialog.item.open()
-        } else capabilitiesDialog.active = true
+        if (capabilitiesDialog.item) capabilitiesDialog.showPackage()
+        else capabilitiesDialog.active = true
     }
     Loader {
         id: capabilitiesDialog
         property string packageId: ""
         active: false
         source: active ? Qt.resolvedUrl("LocalCapabilitiesDialog.qml") : ""
-        onLoaded: window.openLocalCapabilities(packageId)
+        function showPackage() {
+            item.packageId = packageId
+            item.open()
+        }
+        onLoaded: showPackage()
     }
     function finishProviderWelcome(focusChat) {
         if (!backend.dismissProviderWelcome()) return
