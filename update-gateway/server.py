@@ -445,6 +445,17 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": f"上传内容为空或超出 {size} 大小限制。"})
             return
 
+        # Finish staging cleanup before the client can observe the response.
+        try:
+            result = self._publish_upload(prefix, content_length, widget=widget)
+        except ValueError as err:
+            self._send_json(400, {"ok": False, "error": str(err)})
+        except OSError as err:
+            self._send_json(500, {"ok": False, "error": f"保存安装包失败：{err}"})
+        else:
+            self._send_json(200, result)
+
+    def _publish_upload(self, prefix: str, content_length: int, *, widget: bool) -> dict:
         content_type = self.headers.get("Content-Type", "")
         staged = self.server.store.tmp_dir / f"upload-{secrets.token_hex(12)}.part"
         try:
@@ -475,8 +486,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 raise ValueError("SHA-256 与预期值不一致，未替换当前安装包。")
             if widget:
                 published = self.server.store.publish_widget(staged, filename, sha256, notes)
-                self._send_json(200, {"ok": True, "widget": published})
-                return
+                return {"ok": True, "widget": published}
             published = self.server.store.publish_package(
                 staged,
                 filename,
@@ -485,18 +495,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 platform_override=platform_override,
                 version_override=version_override,
             )
-            self._send_json(
-                200,
-                {
-                    "ok": True,
-                    "package": published,
-                    "effective_public_url": self._effective_public_url(prefix),
-                },
-            )
-        except ValueError as err:
-            self._send_json(400, {"ok": False, "error": str(err)})
-        except OSError as err:
-            self._send_json(500, {"ok": False, "error": f"保存安装包失败：{err}"})
+            return {
+                "ok": True,
+                "package": published,
+                "effective_public_url": self._effective_public_url(prefix),
+            }
         finally:
             staged.unlink(missing_ok=True)
 

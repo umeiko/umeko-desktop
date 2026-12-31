@@ -303,6 +303,24 @@ class UpdateGatewayEndToEndTests(unittest.TestCase):
         self.assertEqual(self.srv.store.list_widgets(), [provider])
         self.assertEqual(list(self.srv.store.tmp_dir.iterdir()), [])
 
+    def test_upload_removes_staging_file_before_responding(self):
+        handler = self.srv.RequestHandlerClass
+        send_json = handler._send_json
+        responses = []
+
+        def observe_response(request, status, payload, **kwargs):
+            responses.append((status, list(self.srv.store.tmp_dir.iterdir())))
+            return send_json(request, status, payload, **kwargs)
+
+        with patch.object(handler, "_send_json", observe_response):
+            archive = make_widget_zip()
+            self._widget(archive)
+            self._widget(archive)  # An identical upload can reuse the published file.
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self._widget(b"corrupt")
+            err.exception.close()
+        self.assertEqual(responses, [(200, []), (200, []), (400, [])])
+
     def test_bad_widget_cannot_replace_existing_recommendation(self):
         widget = self._widget(make_widget_zip())
         for data in (b"corrupt", make_umeko_zip("1.2.3", "abcdef1"), make_widget_zip(extra="../bad"),
