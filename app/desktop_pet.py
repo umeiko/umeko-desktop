@@ -123,6 +123,7 @@ class DesktopPet(QObject):
         self.manager = manager
         self.assistant = None
         self.b = manager.b
+        self._waiting_for_desktop = getattr(self.b, 'cli_host', False)
         self.motion = PetMotion()
         self.running = False
         self._assistant_caption_active = False
@@ -693,7 +694,7 @@ class DesktopPet(QObject):
 
     @Property(bool, notify=changed)
     def visible(self):
-        return self.running and self._config['visible'] and not self.closed
+        return self.running and self._config['visible'] and not self.closed and not self._waiting_for_desktop
 
     @Property(QObject, constant=True)
     def inputMask(self):
@@ -1144,10 +1145,19 @@ class DesktopPet(QObject):
         if self.running or self.closed:
             return
         self.running = True
-        if self.visible:
-            self.external_bridge.start()
         self.timer.start(self._config['sampleIntervalMs'])
         self.sample()
+        self._start_presentation()
+
+    def desktop_opened(self):
+        if self._waiting_for_desktop:
+            self._waiting_for_desktop = False
+            if self.visible:
+                self._start_presentation()
+
+    def _start_presentation(self):
+        if self.visible:
+            self.external_bridge.start()
         self._reminders_changed()
         self.changed.emit()
         if self.assistant: self.assistant.reconcile()
@@ -1273,7 +1283,7 @@ class DesktopPet(QObject):
         self._config = value
         if not value['visible']:
             self._external_tracking = False
-        elif became_visible and self.running:
+        elif became_visible and self.visible:
             self.external_bridge.start()
         if (self.assistant and 'soulPersona' in patch
                 and value['soulPersona'] != previous_soul_persona):

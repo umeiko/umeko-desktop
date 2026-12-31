@@ -146,7 +146,7 @@ configure_qml_gc()
 configure_input_method()
 
 from PySide6.QtCore import QTimer, QUrl
-from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtGui import QGuiApplication, QIcon, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtWidgets import QApplication
@@ -265,7 +265,7 @@ def create_application(data_location=None, *, owns_profile_lock=False):
 
     controller.desktopSettingsChanged.connect(sync_quick_wake)
     sync_quick_wake()
-    if controller.loginStartup.background or '--cli-host' in sys.argv:
+    if controller.loginStartup.background:
         controller._system_tray.minimize_to_tray(notify=False)
     from app.notifications import TaskNotifications
     controller._task_notifications = TaskNotifications(engine.rootObjects()[0], controller._system_tray.tray, root, controller)
@@ -278,6 +278,16 @@ def create_application(data_location=None, *, owns_profile_lock=False):
         controller._system_tray.restore()
     controller._task_notifications.activated.connect(open_finished_session)
     desktop = controller.desktopPlugins
+    if controller.cli_host:
+        window = engine.rootObjects()[0]
+
+        def on_desktop_opened():
+            # Without a tray the background host starts minimized on the taskbar.
+            if window.visibility() not in (QWindow.Hidden, QWindow.Minimized):
+                window.visibilityChanged.disconnect(on_desktop_opened)
+                desktop.pet.desktop_opened()
+
+        window.visibilityChanged.connect(on_desktop_opened)
     desktop.reminders.systemDue.connect(controller._task_notifications.reminders_due)
     controller._task_notifications.reminderActivated.connect(lambda identifier: desktop.pet.openReminders(identifier, False))
     controller._system_tray.remindersRequested.connect(lambda: desktop.pet.openReminders('', False))
