@@ -59,6 +59,19 @@ T.Switch {
         }
 
         Rectangle {
+            objectName: "umekoSwitchOnMark"
+            visible: control.checked
+            width: Math.round((control.compactIndicator ? 5 : 6) * control.uiScale)
+            height: width
+            radius: width / 2
+            antialiasing: true
+            anchors.verticalCenter: parent.verticalCenter
+            x: track.width * (control.mirrored ? 0.75 : 0.25) - width / 2
+            color: Qt.tint(SurfaceStyle.accent, Qt.alpha(SurfaceStyle.accentMark, 0.42))
+            border.color: Qt.alpha(SurfaceStyle.accentMark, 0.92)
+        }
+
+        Rectangle {
             id: thumb
             objectName: "umekoSoftSwitchThumb"
             height: track.height - 2 * track.inset
