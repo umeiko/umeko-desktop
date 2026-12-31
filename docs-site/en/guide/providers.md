@@ -52,7 +52,7 @@ Select the provider under **Model mappings & options** and check the following a
 - **Vision, Audio input and Video input** should match actual capabilities. Check the selected alias and its switches if attachments fail. For a missing saved model, check **Hide model**.
 - **Reasoning levels** and the parameter format have separate automatic detection settings. Probing can send several requests. You can chat with reasoning off while detection runs. Manual levels survive refreshes.
 
-### Check context limits
+### Check context limits {#check-context-limits}
 
 After saving a model, choose **Check limits → Check again** next to its context window to query provider metadata. The total window includes input and output. An input limit is listed separately. Custom gateways that only list model names may show an estimate.
 
