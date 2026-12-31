@@ -346,7 +346,7 @@ def exercise():
     c.viewChanged.connect(sample)
     window.afterAnimating.connect(sample)
     try:
-        window.selectSidebar(dict(kind="session", id="x", title="x"))
+        window.selectSidebar(dict(kind="session", id="x", title="x"), None, False)
         assert cover.property("loading")
         wait(lambda: c.activeSession == "x" and not host.property("revealPending"), "cold reattach")
         assert panes["x"].property("firstPaintReady")
@@ -368,7 +368,7 @@ def exercise():
     # turn. Drop its resident body in that gap and require a fresh first paint.
     target = c._pool.find("x")
     host.releaseBodies(panes["x"])
-    window.selectSidebar(dict(kind="session", id="x", title="x"))
+    window.selectSidebar(dict(kind="session", id="x", title="x"), None, False)
     assert c.sessionPreview.prepared["source"] == "resident"
     c._pool._clear_body(target)
     assert not target.loaded and target.key not in c._conversation_views.models
