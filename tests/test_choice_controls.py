@@ -63,7 +63,15 @@ Window {
         control = find(name)
         track = find("umekoSoftSwitchIndicator", control)
         thumb = find("umekoSoftSwitchThumb", control)
+        dot = find("umekoSwitchOnMark", control)
         assert control.property("checked") == checked
+        assert dot.isVisible() == checked
+        if checked:
+            assert 0 < dot.x() < track.width() - dot.width()
+            if control.property("mirrored"):
+                assert dot.x() > thumb.x() + thumb.width()
+            else:
+                assert dot.x() + dot.width() < thumb.x()
         assert track.property("color").name() == fill
         assert thumb.property("color").name() == mark
         assert 0 < thumb.y() and thumb.y() * 2 + thumb.height() == track.height()
@@ -73,6 +81,7 @@ Window {
     switch = find("plain")
     track = find("umekoSoftSwitchIndicator", switch)
     initial = track.property("color").name()
+    assert not find("umekoSwitchOnMark", switch).isVisible()
     # Drag across the real indicator, then toggle the compact and mirrored variants by keyboard.
     pos = center(track)
     QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, pos - QPoint(10, 0))
@@ -111,6 +120,7 @@ Window {
     assert not find("disabled").property("checked")
     for _ in range(4):
         QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, center(switch))
+        assert find("umekoSwitchOnMark", switch).isVisible() == switch.property("checked")
     QTest.mouseMove(window, QPoint(380, 220))
     for base, scale, fill, mark in (("dark", 1.25, "#9dc5ac", "#101820"),
                                     ("white", 1.5, "#5638bb", "#ffffff")):
