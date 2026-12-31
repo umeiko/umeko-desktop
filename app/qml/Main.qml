@@ -165,6 +165,8 @@ ApplicationWindow {
         function onJumpReady(row, entryId) {
             window.page = "chat"; window.searchVisible = false
             chatCover.cancel()
+            if (row >= 0 && !backend.cowork.active)
+                Qt.callLater(sessionList.revealSearchResult, backend.activeSession)
             pendingJump = row >= 0 ? {row: row, key: backend.conversationToken,
                                       generation: backend.messageModel.openGeneration} : null
         }
@@ -321,6 +323,10 @@ ApplicationWindow {
         page = "sessionGroup"
     }
     function selectSidebar(row) {
+        if (row.kind === "projectMore") {
+            backend.showMoreProjectSessions(row.ownerId)
+            return
+        }
         if (row.kind === "coworkType") {
             backend.cowork.toggleType(row.typeId)
             return
@@ -1572,11 +1578,15 @@ ApplicationWindow {
                     currentIndex = selectedRow
                     sidebarHighlight.updateTarget()
                 }
+                function revealSearchResult(sessionId) {
+                    if (!currentMode || window.sidebarSwitching || selectedRow < 0 || selectedRowId !== sessionId) return
+                    forceLayout()
+                    positionViewAtIndex(selectedRow, ListView.Contain)
+                }
                 onModelChanged: Qt.callLater(syncSelection)
                 onSidebarRowsChanged: Qt.callLater(syncSelection)
                 onSelectedRowChanged: Qt.callLater(syncSelection)
                 highlightFollowsCurrentItem: false
-                // Compute the highlight even if its row is outside the viewport.
                 Rectangle {
                     id: sidebarHighlight
                     parent: sessionList.contentItem
@@ -1585,8 +1595,13 @@ ApplicationWindow {
                     function updateTarget() {
                         const index = sessionList.selectedRow, rows = sessionList.sidebarRows
                         if (index < 0 || index >= rows.length) return
-                        let top = sessionList.originY
-                        for (let i = 0; i < index; ++i) top += sessionList.rowHeight(rows[i]) + sessionList.spacing
+                        // Variable-height lists estimate originY after a deep jump.
+                        // Prefer the laid-out delegate and fall back for offscreen rows.
+                        const item = sessionList.itemAtIndex(index)
+                        let top = item ? item.y : sessionList.originY
+                        if (!item) {
+                            for (let i = 0; i < index; ++i) top += sessionList.rowHeight(rows[i]) + sessionList.spacing
+                        }
                         const rowHeight = sessionList.rowHeight(rows[index])
                         sidebarHeightMotion.targetRect = Qt.rect(0, 0, 1, rowHeight)
                         sidebarMotion.snapTo(top)
@@ -1599,6 +1614,11 @@ ApplicationWindow {
                         target: sessionList
                         function onSpacingChanged() { sidebarHighlight.scheduleTarget() }
                         function onOriginYChanged() { sidebarHighlight.scheduleTarget() }
+                        function onCurrentItemChanged() { sidebarHighlight.scheduleTarget() }
+                    }
+                    Connections {
+                        target: sessionList.currentItem
+                        function onYChanged() { sidebarHighlight.scheduleTarget() }
                     }
                     Connections {
                         target: sidebarContent
@@ -1619,6 +1639,7 @@ ApplicationWindow {
                     readonly property var modelData: row
                     readonly property bool coworkType: modelData.kind === "coworkType"
                     readonly property bool project: modelData.kind === "project"
+                    readonly property bool projectMore: modelData.kind === "projectMore"
                     readonly property bool coworkMore: modelData.kind === "coworkMore"
                     readonly property bool coworkDraft: modelData.kind === "coworkDraft"
                     // Feature-view conversation rows sit under their feature title
@@ -1675,7 +1696,7 @@ ApplicationWindow {
                     readonly property real extraWidth: extraFeatures.active ? extraFeatures.implicitWidth + 6 : 0
                     readonly property bool sessionRow: modelData.kind === "session"
                     readonly property bool showElapsedSlot: sessionRow && !sidebarRowGlyph.visible && !featureLetter.visible
-                    readonly property bool alignWithElapsedSlot: (sessionRow || coworkDraft) && !sidebarRowGlyph.visible && !featureLetter.visible
+                    readonly property bool alignWithElapsedSlot: (sessionRow || coworkDraft || projectMore) && !sidebarRowGlyph.visible && !featureLetter.visible
                     readonly property int elapsedFontSize: Math.min(Theme.font(9.5, true), 12)
                     readonly property real elapsedSlotWidth: alignWithElapsedSlot ? Math.min(Math.max(30, Math.round(elapsedFontSize * 3.0)), 38) : 0
                     readonly property double runTimestampMs: sessionRow
@@ -1695,6 +1716,13 @@ ApplicationWindow {
                         - (sidebarStatus.visible ? sidebarStatus.implicitWidth + 18 : 16) - (externalPiBadgeText.implicitWidth + 16)
                     objectName: "sidebarRow_" + modelData.id
                     width: sessionList.width; height: sessionList.rowHeight(modelData)
+                    activeFocusOnTab: projectMore
+                    Keys.onPressed: event => {
+                        if (projectMore && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)) {
+                            event.accepted = true
+                            window.selectSidebar(modelData)
+                        }
+                    }
                     Item {
                         id: rowVisual
                         objectName: "sidebarRowVisual_" + modelData.id
@@ -1711,6 +1739,7 @@ ApplicationWindow {
                                  : rowVisual.lifted ? window.sessionDragColor
                                  : backend.cowork.active && modelData.selected ? Theme.accentBg
                                  : projectDrop.containsDrag && projectDrop.sessionDrop && projectDrop.targetProjectId === modelData.id ? Theme.accentBg
+                                 : sidebarItem.projectMore && sidebarItem.activeFocus ? Theme.hover
                                  : (rowMouse.containsMouse || rowHover.hovered) && !(window.sidebarSwitching ? window.pendingSidebarId === modelData.id : modelData.selected) ? Theme.hover : "transparent"
                         }
                         Rectangle {
@@ -1791,7 +1820,7 @@ ApplicationWindow {
                             elide: Text.ElideRight
                             font.pixelSize: Theme.font(modelData.kind === "label" ? 10 : 11, visible)
                             font.weight: sidebarItem.coworkType ? Font.DemiBold : Font.Normal
-                            color: modelData.kind === "label" || sidebarItem.coworkType && modelData.empty ? Theme.muted
+                            color: modelData.kind === "label" || sidebarItem.projectMore || sidebarItem.coworkType && modelData.empty ? Theme.muted
                                  : sidebarItem.coworkMore ? Theme.accent : Theme.ink
                         }
                         Text {
@@ -1966,7 +1995,7 @@ ApplicationWindow {
                         hoverEnabled: true
                         cursorShape: pressed && (draggingSession || draggingProject) ? Qt.ClosedHandCursor : Qt.PointingHandCursor
                         // Drafts and the view-all row have no context actions of their own.
-                        acceptedButtons: sidebarItem.coworkDraft || sidebarItem.coworkMore ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton
+                        acceptedButtons: sidebarItem.coworkDraft || sidebarItem.coworkMore || sidebarItem.projectMore ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton
                         enabled: modelData.kind !== "label"
                         Connections {
                             target: window

@@ -179,6 +179,7 @@ def run(screenshot_dir=None):
             backend.store.data["activeProject"] = project["id"]
             backend.changed.emit()
             backend.chatChanged.emit()
+            backend.showMoreProjectSessions(project["id"])
 
             # Wait for async off-thread JSONL backfill of s-read-done to update sidebar!
             wait_for(

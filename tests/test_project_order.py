@@ -89,6 +89,104 @@ class ProjectOrderTests(unittest.TestCase):
         self.assertEqual([p["name"] for p in Store(controller.store.directory).data["projects"]],
                          ["Gamma", "Alpha", "Beta"])
 
+    def test_show_more_is_per_project_and_counts_only_its_visible_sessions(self):
+        c = self.controller()
+        a, b, remote = c.store.data["projects"]
+        remote.update(environment="dev", remotePath="/work/remote")
+
+        def sessions(project, count):
+            return [dict(id=project["id"] + str(i), title=str(i), workspace=project["path"]) for i in range(count)]
+
+        def visible():
+            return [r["id"] for r in c.projectRows if r["kind"] == "session"]
+
+        def more():
+            return [r["ownerId"] for r in c.projectRows if r["kind"] == "projectMore"]
+
+        loose = [dict(id=f"loose{i}", title=str(i)) for i in range(7)]
+        c._sessions = loose + [dict(id="cowork", title="private", workspace=a["path"], cowork="office")]
+        c.chatChanged.emit()
+        self.assertEqual(more(), [])
+        self.assertEqual(visible(), [s["id"] for s in loose])
+        alpha, beta, gamma = sessions(a, 12), sessions(b, 5), sessions(remote, 6)
+        c._sessions.extend(alpha + beta + gamma)
+        c.chatChanged.emit()
+        self.assertEqual(visible(), [s["id"] for s in alpha[:5] + beta + gamma[:5] + loose])
+        self.assertEqual(more(), ["alpha", "gamma"])
+        view = c._view
+        with patch.object(c.store, "save") as save:
+            c.showMoreProjectSessions("alpha")
+            self.assertEqual(visible(), [s["id"] for s in alpha + beta + gamma[:5] + loose])
+            self.assertEqual(more(), ["gamma"])
+            c._sessions.append(dict(id="new", title="New", workspace=b["path"]))
+            c.chatChanged.emit()
+            self.assertEqual(more(), ["beta", "gamma"])
+            c.showMoreProjectSessions("beta")
+            c.toggleProject("alpha")
+            self.assertEqual(visible(), [s["id"] for s in beta] + ["new"] + [s["id"] for s in gamma[:5] + loose])
+            self.assertEqual(more(), ["gamma"])
+            c.toggleProject("alpha")
+            self.assertEqual(more(), ["alpha", "gamma"])
+            self.assertIn("new", visible())
+            self.assertIs(c._view, view)
+            # Keep an explicit expansion across a catalog refresh, until
+            # the user folds the project or removes it from the sidebar.
+            new = c._sessions.pop()
+            c.chatChanged.emit()
+            self.assertNotIn("beta", more())
+            c._sessions.append(new)
+            c.chatChanged.emit()
+            self.assertIn("new", visible())
+            c.store.data["projects"].remove(b)
+            c.chatChanged.emit()
+            c.store.data["projects"].append(b)
+            c.chatChanged.emit()
+            self.assertIn("beta", more())
+            self.assertNotIn("new", visible())
+            save.assert_not_called()
+
+    def test_reordering_the_preview_keeps_unranked_tail_and_respects_pin_groups(self):
+        c = self.controller()
+        project = c.store.data["projects"][0]
+        c._sessions = [dict(id=s, title=s, workspace=project["path"]) for s in "abcdefgh"]
+        meta = c.store.data["sessionMeta"]
+        meta.update(h={"pinned": True}, b={"sidebarOrder": 2}, f={"sidebarOrder": 1})
+        c.chatChanged.emit()
+
+        def order():
+            return "".join(r["id"] for r in c.projectRows if r["kind"] == "session")
+
+        self.assertEqual(order(), "hacde")
+        self.assertFalse(c.reorderProjectSession("alpha", "a", "h", False))
+        self.assertFalse(c.reorderProjectSession("alpha", "g", "a", False))
+        self.assertTrue(c.reorderProjectSession("alpha", "e", "a", False))
+        self.assertEqual(order(), "heacd")
+        self.assertNotIn("sidebarOrder", meta["h"])
+        c.showMoreProjectSessions("alpha")
+        self.assertEqual(order(), "heacdgfb")
+        self.assertTrue(c.moveProject("beta", "alpha"))
+        self.assertEqual(self.rows(c), ["Beta", "Alpha", "Gamma"])
+        self.assertEqual(order(), "heacdgfb")
+
+    def test_search_expands_only_the_matching_list_after_archive_filtering(self):
+        c = self.controller()
+        project = c.store.data["projects"][0]
+        c._sessions = [dict(id=str(i), title=str(i), workspace=project["path"]) for i in range(12)]
+        c.store.data["sessionMeta"].update({str(i): {"archived": True} for i in range(6, 12)})
+        c.store.data["activeProject"] = project["id"]
+        c._view.id = "11"
+        c.chatChanged.emit()
+        c.toggleProject("alpha")
+        c.chatSearch.jumpReady.emit(-1, "")
+        self.assertFalse(c.showArchived)
+        self.assertTrue(c.projectRows[0]["collapsed"])
+        c.chatSearch.jumpReady.emit(0, "entry")
+        self.assertTrue(c.showArchived)
+        self.assertEqual([r["id"] for r in c.projectRows if r["kind"] == "session" and r["selected"]], ["11"])
+        c.toggleArchived()
+        self.assertEqual([r["id"] for r in c.projectRows if r["kind"] == "session"], list("01234"))
+        self.assertEqual(c.projectRows[6]["kind"], "projectMore")
+
     def test_empty_before_id_appends_to_the_end(self):
         controller = self.controller()
         self.assertTrue(controller.moveProject(self.identifier(controller, "Alpha"), ""))
