@@ -654,7 +654,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.changed.connect(self.modelSelectionChanged)
         self.viewChanged.connect(self.compactionModelChanged)
         from .login_session import LoginStartupSettings
-        self._login_startup = LoginStartupSettings(self, background='--login-startup' in sys.argv)
+        # Main.qml reads the launch policy while constructing the window.
+        self.cli_host = '--cli-host' in sys.argv
+        self._login_startup = LoginStartupSettings(
+            self, background=self.cli_host or '--login-startup' in sys.argv)
         self._init_characters()
         self.transcripts = TranscriptRepository(self.store.directory / 'cache/chat-index')
         self.store.data["themes"] = theme_library(self.store.data.get("themes"))

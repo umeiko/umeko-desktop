@@ -49,6 +49,26 @@ def make_umeko_zip(version: str, commit: str, *, system: str = "Windows", arch: 
     return buf.getvalue()
 
 
+def make_widget_zip(*, prefix="", extra="", **overrides):
+    manifest = {
+        "kind": "umeko-plugin", "apiVersion": 1, "id": "my-notes", "name": "便签",
+        "version": "1.0.0", "summary": "快速记录想法", "entrypoint": "scripts/plugin.py:create_plugin",
+        "agent": {"document": "AGENT.md", "methods": {}}, **overrides,
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(prefix + "manifest.json", json.dumps(manifest))
+        zf.writestr(prefix + "scripts/plugin.py", "from umeko_plugin_sdk import Plugin\n"
+                                                  "def create_plugin(context): return Plugin(context)\n")
+        zf.writestr(prefix + "config.json", "{}")
+        zf.writestr(prefix + "config.schema.json", '{"type":"object"}')
+        zf.writestr(prefix + "README.md", "My notes")
+        zf.writestr(prefix + "AGENT.md", "No agent methods.")
+        if extra:
+            zf.writestr(extra, "unexpected file")
+    return buf.getvalue()
+
+
 def msi_fixture(payload=b"test"):
     """The compound header and root directory that the gateway inspects, not an installer."""
     blob = bytearray(1536)
@@ -132,6 +152,90 @@ class UpdateGatewayEndToEndTests(unittest.TestCase):
             self._req(path)
         self.assertEqual(err.exception.code, 404)
         err.exception.close()
+
+    def _widget(self, body, **headers):
+        with self._req("/api/admin/widgets", method="POST", body=body, headers={
+            **self._basic_header(), "Content-Type": "application/octet-stream",
+            "X-Filename": "notes.zip", **headers,
+        }) as res:
+            return json.load(res)["widget"]
+
+    def test_widget_admin_upload_copy_download_replace_and_remove(self):
+        data = make_widget_zip(prefix="package/", name='便签 <test>"')
+        for method, path in (("POST", "/api/admin/widgets"), ("DELETE", "/api/admin/widgets/my-notes")):
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self._req(path, method=method, body=b"")
+            self.assertEqual(err.exception.code, 401)
+            err.exception.close()
+        form = (b'--demo\r\nContent-Disposition: form-data; name="file"; filename="notes.zip"\r\n'
+                b'Content-Type: application/zip\r\n\r\n' + data +
+                b'\r\n--demo\r\nContent-Disposition: form-data; name="notes"\r\n\r\n'
+                b'<script>alert(1)</script>\r\n--demo--\r\n')
+        with self._req("/api/admin/widgets", method="POST", body=form, headers={
+            **self._basic_header(), "Content-Type": "multipart/form-data; boundary=demo",
+        }) as res:
+            first = json.load(res)["widget"]
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(first["sha256"], digest)
+        path = "/downloads/widgets/" + first["filename"]
+        with self._req("/downloads/") as res:
+            page = res.read().decode()
+        self.assertIn("必装 Widget 推荐", page)
+        self.assertIn("复制提示词", page)
+        self.assertIn("widgets.import", page)
+        self.assertIn("jobs.get", page)
+        self.assertIn("widgets.status", page)
+        self.assertIn('data-file="widgets/' + first["filename"] + '"', page)
+        self.assertIn('data-sha256="' + digest + '"', page)
+        self.assertIn("便签 &lt;test&gt;&quot;", page)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
+        self.assertNotIn("<script>alert(1)", page)
+        archive = Path(self.tmp.name) / "download.zip"
+        with self._req(path) as res:
+            archive.write_bytes(res.read())
+        self.assertEqual(archive.read_bytes(), data)
+        with patch.object(sys, "path", [str(ROOT / "plugin-runtime"), *sys.path]):
+            from umeko_plugin_sdk.packages import install
+            installed = install(archive, Path(self.tmp.name) / "installed")
+        self.assertEqual(installed["manifest"]["id"], first["id"])
+        with self._req(path, headers={"Range": "bytes=0-3"}) as res:
+            self.assertEqual((res.status, res.read()), (206, data[:4]))
+        with self._req(path + ".sha256") as res:
+            self.assertEqual(res.read().decode().split()[0], digest)
+        with self._req("/api/admin/overview", headers=self._basic_header()) as res:
+            overview = json.load(res)
+        self.assertEqual(overview["widgets"], [first])
+        self.assertEqual(overview["packages"], [])
+        self.assertEqual(overview["stats"]["summary"]["total_downloads"], 0)
+        self._missing("/api/v1/latest.json")
+        updated = self._widget(data, **{"X-Notes": urllib.parse.quote("新推荐语")})
+        self.assertEqual(updated["summary"], "新推荐语")
+        self.assertEqual(updated["filename"], first["filename"])
+        second = self._widget(make_widget_zip())
+        self.assertEqual(second["summary"], "快速记录想法")
+        self.assertNotEqual(second["filename"], first["filename"])
+        self._missing(path)
+        self._missing(path + ".sha256")
+        self._widget(make_widget_zip(id="another"))
+        with self._req("/api/admin/widgets/my-notes", method="DELETE", headers=self._basic_header()) as res:
+            self.assertTrue(json.load(res)["ok"])
+        self._missing("/downloads/widgets/" + second["filename"])
+        self.assertEqual([w["id"] for w in self.srv.store.list_widgets()], ["another"])
+        self.assertEqual(len(list(self.srv.store.widgets_dir.iterdir())), 1)
+
+    def test_bad_widget_cannot_replace_existing_recommendation(self):
+        widget = self._widget(make_widget_zip())
+        for data in (b"corrupt", make_umeko_zip("1.2.3", "abcdef1"), make_widget_zip(extra="../bad"),
+                     make_widget_zip(id='invalid"'), make_widget_zip(extra="Readme.md"),
+                     make_widget_zip(page="missing.qml"), make_widget_zip(version="1.0.0-01"),
+                     make_widget_zip(config="missing.json"),
+                     make_widget_zip(name="\ud800"), make_widget_zip(prefix="one/", extra="two/file")):
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                self._widget(data)
+            self.assertEqual(err.exception.code, 400)
+            err.exception.close()
+        self.assertEqual(self.srv.store.list_widgets(), [widget])
+        self.assertEqual(list(self.srv.store.tmp_dir.iterdir()), [])
 
     def test_stable_msi_and_zip_replace_independently(self):
         base = "/downloads/windows-x64/"

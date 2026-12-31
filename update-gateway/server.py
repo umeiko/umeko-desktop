@@ -38,6 +38,7 @@ from gateway_core import (
     AuthManager,
     GatewayStore,
     MAX_ARCHIVE_BYTES,
+    MAX_WIDGET_BYTES,
     PROTOCOL_VERSION,
     SUPPORTED_PLATFORMS,
     normalize_base_path,
@@ -296,6 +297,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     "detected_prefix": prefix,
                     "effective_public_url": effective_url,
                     "packages": self.server.store.list_packages(),
+                    "widgets": self.server.store.list_widgets(),
                     "history": self.server.store.list_history(20),
                     "manifest": manifest,
                     "stats": self.server.store.get_stats(days=days),
@@ -371,10 +373,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if sub == "/api/admin/upload":
+        if sub in ("/api/admin/upload", "/api/admin/widgets"):
             if not self._require_auth():
                 return
-            self._handle_upload(prefix)
+            self._handle_upload(prefix, widget=sub == "/api/admin/widgets")
             return
 
         self._send_json(404, {"ok": False, "error": "Not found"})
@@ -409,6 +411,15 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         sub, _, _ = self._route_path()
+        if sub.startswith("/api/admin/widgets/"):
+            if not self._require_auth():
+                return
+            identifier = sub.removeprefix("/api/admin/widgets/")
+            if not self.server.store.delete_widget(identifier):
+                self._send_json(404, {"ok": False, "error": "未找到该 Widget。"})
+                return
+            self._send_json(200, {"ok": True, "id": identifier})
+            return
         if sub.startswith("/api/admin/packages/"):
             if not self._require_auth():
                 return
@@ -423,10 +434,15 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     # ---- Streaming Upload & Range Download ----
 
-    def _handle_upload(self, prefix: str):
-        content_length = int(self.headers.get("Content-Length") or 0)
-        if content_length <= 0 or content_length > MAX_ARCHIVE_BYTES + 4 * 1024 * 1024:
-            self._send_json(400, {"ok": False, "error": "上传内容为空或超出 2 GiB 大小限制。"})
+    def _handle_upload(self, prefix: str, *, widget: bool = False):
+        try:
+            content_length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            content_length = 0
+        limit = MAX_WIDGET_BYTES if widget else MAX_ARCHIVE_BYTES
+        if content_length <= 0 or content_length > limit + 4 * 1024 * 1024:
+            size = "128 MiB" if widget else "2 GiB"
+            self._send_json(400, {"ok": False, "error": f"上传内容为空或超出 {size} 大小限制。"})
             return
 
         content_type = self.headers.get("Content-Type", "")
@@ -457,6 +473,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             expected = self.headers.get("X-Checksum-SHA256", "").strip().lower()
             if expected and expected != sha256:
                 raise ValueError("SHA-256 与预期值不一致，未替换当前安装包。")
+            if widget:
+                published = self.server.store.publish_widget(staged, filename, sha256, notes)
+                self._send_json(200, {"ok": True, "widget": published})
+                return
             published = self.server.store.publish_package(
                 staged,
                 filename,
@@ -605,7 +625,22 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 f'<div class="actions"><a class="download" href="{url}">下载 {pkg["format"].upper()}</a>'
                 f'<a href="{url}.sha256">SHA-256</a></div></article>'
             )
+        widgets = []
+        for widget in self.server.store.list_widgets():
+            name = escape(widget["name"])
+            widgets.append(
+                f'<article class="widget" data-id="{escape(widget["id"])}" '
+                f'data-file="widgets/{escape(widget["filename"])}" data-sha256="{widget["sha256"]}">'
+                '<div class="widget-info"><svg aria-hidden="true"><use href="#puzzle"/></svg>'
+                f'<div><h3>{name} <small>v{escape(widget["version"])}</small></h3>'
+                f'<p>{escape(widget["summary"])}</p></div></div>'
+                '<div class="prompt"><input readonly aria-label="安装提示词" spellcheck="false">'
+                f'<button type="button" aria-label="复制提示词 · {name}">'
+                '<svg aria-hidden="true"><use href="#copy"/></svg><span>复制提示词</span></button></div>'
+                '<p class="feedback" role="status"></p></article>'
+            )
         body = (STATIC_DIR / "downloads.html").read_text(encoding="utf-8")
+        body = body.replace("<!-- widgets -->", "".join(widgets) or "<p>暂无推荐，稍后再来看看。</p>")
         self._send_text(200, body.replace("<!-- packages -->", "".join(cards) or "<p>暂未发布安装包。</p>"),
                         "text/html; charset=utf-8")
 
@@ -659,7 +694,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             partial = True
 
         # Deduplicate multi-connection Range downloads: count full GET or first byte chunk (start == 0)
-        if self.command == "GET" and (not partial or start == 0):
+        if pkg["platform"] != "widgets" and self.command == "GET" and (not partial or start == 0):
             self.server.store.record_event(
                 kind="download",
                 platform=pkg["platform"],

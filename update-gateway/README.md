@@ -71,6 +71,14 @@ UMEKO_GATEWAY_ADMIN_USER=admin UMEKO_GATEWAY_ADMIN_PASS='YourStrongPassword!' do
 
 在 Umeko 的「关于与更新 → 第三方更新通道」填写 `<base>`。客户端通过清单获取带版本的下载地址，校验时不会因固定链接切换而取到其他版本。清单的 `assets` 只包含便携包，`installers` 单独列出 MSI，两者都有 `latest_url`。安装版通过提示打开公开下载页，退出应用后手动运行 MSI。
 
+## 必装 Widget 推荐
+
+1. 登录管理台，在「必装 Widget 推荐」选择已经验证过的 Widget ZIP。推荐语可留空，默认使用清单中的简介。
+2. 点击「上传并推荐」。网关读取包内名称、版本和 ID，检查 ZIP 结构与必要文件，不运行包内代码。压缩包及解压后的内容均不得超过 128 MiB，最多 2048 个条目。
+3. 分享 `<base>/downloads/#widgets`。用户点击「复制提示词」，粘贴到 Umeko 普通会话并发送。提示词包含下载地址、SHA-256 和安装步骤。桌面端仍会执行完整的包校验和权限审批。如浏览器禁止自动复制，可手动复制已选中的提示词。
+
+每个 Widget ID 只保留一个推荐包。重新上传相同文件可修改推荐语。替换文件或下架后，原下载地址失效。ZIP 存放在数据目录的 `widgets/` 下，推荐记录保存在网关数据库中。Widget 不进入客户端更新清单，也不计入客户端安装包下载量。
+
 ## 协议规范（`umeko-update-v1`）
 
 ### 公开端点（Umeko 客户端访问）
@@ -78,11 +86,14 @@ UMEKO_GATEWAY_ADMIN_USER=admin UMEKO_GATEWAY_ADMIN_PASS='YourStrongPassword!' do
 - `GET <base>/api/v1/latest.json` — 最新版本清单（客户端可传 `X-Umeko-Version`、`X-Umeko-Platform`）
 - `GET <base>/downloads/<platform>/<filename>` — 安装包下载（支持 `Range` 206 分段续传）
 - `GET <base>/downloads/<platform>/<filename>.sha256` — SHA-256 校验文本
+- `GET <base>/downloads/widgets/<filename>` — 下载推荐的 Widget ZIP，也可在文件名后加 `.sha256` 获取校验值
 
 ### 管理端点（需 Cookie 或 Basic Auth）
 - `POST <base>/api/admin/login` / `POST <base>/api/admin/logout` / `GET <base>/api/admin/me`
 - `GET <base>/api/admin/overview?days=14` — 配置、在线包、发布历史、统计看板聚合数据
 - `PUT <base>/api/admin/settings` — 修改 ALB 根路径模式（`auto`/`manual`）、对外 URL 或发布说明
 - `POST <base>/api/admin/upload` — 流式上传新安装包（支持 `application/octet-stream` + `X-Filename` 或 `multipart/form-data`，均可加 `X-Checksum-SHA256` 传入 64 位十六进制摘要）
+- `POST <base>/api/admin/widgets` — 上传或替换 Widget，表单字段为 `file` 和可选的 `notes`（最多 120 字）。也支持二进制请求体和 `X-Filename`、`X-Notes` 请求头
+- `DELETE <base>/api/admin/widgets/<id>` — 下架指定 Widget
 - `DELETE <base>/api/admin/packages/<slot>` — 使用管理接口返回的 `slot` 删除一个包。Windows ZIP 对应 `windows-x64`，MSI 对应 `windows-x64-msi`
 - `GET <base>/api/admin/stats?days=14` — 下载统计数据
