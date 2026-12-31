@@ -1502,9 +1502,53 @@ ApplicationWindow {
                 ScrollBar.vertical: SidebarScrollBar {
                     objectName: sessionList.currentMode ? "sidebarScrollBar" : ""
                     reveal: sidebarHover.hovered
+                    onPressedChanged: if (pressed) wheelMotion.stop()
                 }
                 acceptedButtons: Qt.NoButton
                 spacing: 2; clip: true
+                // A wheel "line" here is a session row. Leave pixel scrolling and touch
+                // gestures to ListView so they keep their native movement and momentum.
+                readonly property int sessionRowHeight: 34
+                WheelHandler {
+                    parent: sessionList
+                    target: null
+                    acceptedDevices: PointerDevice.Mouse
+                    onWheel: event => {
+                        const angle = event.angleDelta.y
+                        if (!angle || event.pixelDelta.y || Math.abs(event.angleDelta.x) > Math.abs(angle)) {
+                            wheelMotion.stop()
+                            event.accepted = false
+                            return
+                        }
+                        const lines = Qt.styleHints.wheelScrollLines
+                        const row = sessionList.sessionRowHeight + sessionList.spacing
+                        const page = Math.max(row, sessionList.height - row)
+                        const step = lines < 0 ? page : Math.min(lines * row, page)
+                        const delta = -angle * step / 120
+                        const top = sessionList.originY
+                        const bottom = top + Math.max(0, sessionList.contentHeight - sessionList.height)
+                        const current = sessionList.contentY
+                        // Accumulate fast notches, dropping pending travel on reversal.
+                        const base = wheelMotion.running && (wheelMotion.to - current) * delta > 0
+                            ? wheelMotion.to : current
+                        wheelMotion.stop()
+                        sessionList.cancelFlick()
+                        wheelMotion.to = Math.max(top, Math.min(bottom, base + delta))
+                        if (wheelMotion.to !== current) wheelMotion.start()
+                        event.accepted = true
+                    }
+                }
+                NumberAnimation {
+                    id: wheelMotion
+                    target: sessionList
+                    property: "contentY"
+                    duration: 90
+                    easing.type: Easing.OutCubic
+                }
+                onDraggingChanged: if (dragging) wheelMotion.stop()
+                onCountChanged: wheelMotion.stop()
+                onHeightChanged: wheelMotion.stop()
+                onVisibleChanged: if (!visible) wheelMotion.stop()
                 // The archive switch is shared by both modes. While this list is hidden, keep its
                 // model: assigning another model resets the ListView to the top, which would lose
                 // the scroll position that mode switching keeps.
@@ -1522,7 +1566,7 @@ ApplicationWindow {
                     if (row.kind === "coworkType") return Math.max(32, sidebarContent.rowActionSize + 4)
                     if (row.kind === "label") return 30
                     if (row.studyLabel || row.instanceLabel) return Theme.control(45)
-                    return 34
+                    return sessionRowHeight
                 }
                 function syncSelection() {
                     currentIndex = selectedRow
@@ -1565,7 +1609,7 @@ ApplicationWindow {
                     visible: positioned && sessionList.selectedRow >= 0 && sessionList.selectedRowId !== window.draggedSession?.id && window.page === "chat"
                     z: -1
                     PidYAnimator { id: sidebarMotion; objectName: "sidebarPidMotion"; target: sidebarHighlight }
-                    PidMotion { id: sidebarHeightMotion; targetRect: Qt.rect(0, 0, 1, 34) }
+                    PidMotion { id: sidebarHeightMotion; targetRect: Qt.rect(0, 0, 1, sessionList.sessionRowHeight) }
                 }
 
                 Text { font.family: Theme.fontFamily; visible: sessionList.count === 0 && (!backend.cowork.active || backend.showArchived); x: 17; y: 8; text: backend.showArchived ? I18n.t("暂无归档会话") : I18n.t("暂无项目"); font.pixelSize: Theme.font(11, visible); color: Theme.muted }
