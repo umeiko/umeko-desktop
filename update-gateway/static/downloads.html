@@ -23,6 +23,35 @@
     a.download { min-width: 76px; text-align: center; background: #245ce0; color: white; padding: 9px 16px; border-radius: 9px; font-weight: 600; text-decoration: none; }
     a.download:hover { background: #1746bc; }
     footer { padding-top: 8px; font-size: 14px; }
+    .recommendations { margin-top: 32px; padding-top: 24px; border-top: 1px solid var(--border); }
+    .recommendations h2 { font-size: 22px; }
+    .recommendations header { display: block; font-weight: 400; margin-bottom: 6px; }
+    .widget { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; }
+    .widget-info, .prompt, .prompt button { display: flex; align-items: center; }
+    .widget-info { gap: 12px; overflow-wrap: anywhere; }
+    .widget-info > svg { flex: none; width: 22px; height: 22px; padding: 10px; border-radius: 12px;
+      background: var(--bg); color: var(--link); }
+    .widget h3 { font-size: 16px; margin: 0; }
+    .widget small { margin-left: 6px; font-size: 12px; color: var(--muted); font-weight: 500; }
+    .widget p { margin: 0; }
+    .prompt { background: var(--bg); border-radius: 10px; padding: 4px; gap: 8px; }
+    .prompt input { min-width: 0; flex: 1; font: inherit; font-size: 13px; color: var(--ink);
+      background: transparent; border: none; padding: 6px 8px; text-overflow: ellipsis; }
+    .prompt input:focus { text-overflow: clip; }
+    .prompt button { justify-content: center; gap: 7px; font: inherit; font-size: 14px; font-weight: 600;
+      cursor: pointer; color: var(--link); padding: 7px 12px; border: 1px solid var(--border);
+      border-radius: 8px; background: var(--paper); min-width: 120px; }
+    .prompt button svg { width: 16px; height: 16px; }
+    .prompt button:hover { border-color: var(--link); }
+    .prompt button.copied { color: #fff; background: #19724f; border-color: transparent; }
+    .prompt :focus-visible { outline: 2px solid var(--link); border-radius: 6px; }
+    .feedback:empty { display: none; }
+    @media (max-width: 520px) {
+      main { margin-top: 28px; padding: 0 16px 24px; }
+      article { padding: 16px; gap: 10px; }
+      .prompt { display: grid; gap: 4px; }
+      .prompt button { min-height: 40px; }
+    }
   </style>
 </head>
 <body>
@@ -42,6 +71,66 @@
       <p><strong>MSI 安装版</strong>　首次安装或升级已有的 MSI 版，请先退出 Umeko，再运行安装包。修复时请使用与已安装版本相同的原始 MSI。</p>
       <p><strong>ZIP 便携版</strong>　解压后即可运行，支持应用内更新。MSI 不会接管已有的便携目录。</p>
     </footer>
+    <section class="recommendations" id="widgets" aria-labelledby="widgets-title">
+      <header>
+        <h2 id="widgets-title">必装 Widget 推荐</h2>
+        <p>复制提示词，粘贴到 Umeko 的普通对话中发送，让它帮你下载并安装。</p>
+      </header>
+      <!-- widgets -->
+    </section>
   </main>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="puzzle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
+      <path d="M4 5h5a2.5 2.5 0 1 1 5 0h4a1 1 0 0 1 1 1v4a2.5 2.5 0 1 1 0 5v5a1 1 0 0 1-1 1h-5a2.5 2.5 0 1 0-5 0H4a1 1 0 0 1-1-1v-5a2.5 2.5 0 1 0 0-5V6a1 1 0 0 1 1-1Z"/>
+    </symbol>
+    <symbol id="copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+      <rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H6a3 3 0 0 0-3 3v7a2 2 0 0 0 2 2"/>
+    </symbol>
+    <symbol id="check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+      <path d="M5 12l5 5L20 7"/>
+    </symbol>
+  </svg>
+  <script>
+    for (const card of document.querySelectorAll('.widget')) {
+      const input = card.querySelector('input');
+      const button = card.querySelector('button');
+      const feedback = card.querySelector('.feedback');
+      // Resolve against the browser's public URL even when an ALB strips the prefix.
+      const url = new URL(card.dataset.file, window.location.href);
+      url.username = url.password = '';
+      // Never interpolate an uploaded name, summary or free-form admin text into instructions.
+      input.value = '请帮我安装 Umeko Widget「' + card.dataset.id + '」。从 ' + url.href +
+        ' 下载 ZIP 到本机，核对 SHA-256 为 ' + card.dataset.sha256 +
+        '，不一致就停止。校验通过后用 umeko_desktop 的 widgets.import 导入本地 ZIP，按返回的 jobId 用 jobs.get 等待完成，再用 widgets.status 确认安装结果。';
+      input.addEventListener('click', () => input.select());
+      function showCopied(copied) {
+        button.classList.toggle('copied', copied);
+        button.querySelector('use').setAttribute('href', copied ? '#check' : '#copy');
+        button.querySelector('span').textContent = copied ? '已复制' : '复制提示词';
+      }
+      let timer;
+      button.addEventListener('click', async () => {
+        clearTimeout(timer);
+        feedback.textContent = '';
+        showCopied(false);
+        try {
+          await navigator.clipboard.writeText(input.value);
+        } catch {
+          // Many intranet gateways use HTTP, where the Clipboard API is unavailable.
+          input.focus();
+          input.select();
+          let copied = false;
+          try { copied = document.execCommand('copy'); } catch {}
+          if (!copied) {
+            feedback.textContent = '已选中提示词，请按 Ctrl+C 或使用系统菜单复制。';
+            return;
+          }
+          button.focus();
+        }
+        showCopied(true);
+        timer = setTimeout(() => showCopied(false), 2200);
+      });
+    }
+  </script>
 </body>
 </html>

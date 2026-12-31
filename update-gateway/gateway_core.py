@@ -12,18 +12,21 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
+import lzma
 import os
 from pathlib import Path
 import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import struct
 import tarfile
 import threading
 import time
 import urllib.parse
 import zipfile
+import zlib
 
 PROTOCOL_VERSION = "umeko-update-v1"
 SUPPORTED_PLATFORMS = ("windows-x64", "macos-arm64", "macos-x64", "linux-x64")
@@ -31,6 +34,7 @@ SUPPORTED_PLATFORMS = ("windows-x64", "macos-arm64", "macos-x64", "linux-x64")
 # the Windows installer so no migration or republishing of existing ZIPs is needed.
 MSI_SLOT = "windows-x64-msi"
 MAX_ARCHIVE_BYTES = 2 * 1024 ** 3
+MAX_WIDGET_BYTES = 128 * 1024 ** 2
 SESSION_TTL_SECONDS = 24 * 3600
 FILENAME_PATTERN = re.compile(
     r"^Umeko-(?P<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-(?P<platform>windows-x64|macos-arm64|macos-x64|linux-x64)(?:-(?P<commit>[0-9a-fA-F]{7,40}))?(?P<ext>\.zip|\.tar\.gz|\.msi)$"
@@ -234,6 +238,83 @@ def inspect_archive(archive_path: Path, original_filename: str, *, platform_over
     }
 
 
+def inspect_widget(path: Path, filename: str, note: str) -> dict:
+    """Read only the public metadata. The standalone gateway never loads Widget code."""
+    if not filename.lower().endswith(".zip"):
+        raise ValueError("请上传 Widget ZIP 包。")
+    if path.stat().st_size > MAX_WIDGET_BYTES:
+        raise ValueError("Widget ZIP 超过 128 MiB。")
+    note = " ".join(note.split())
+    if len(note) > 120:
+        raise ValueError("推荐语最多 120 个字。")
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entries = archive.infolist()
+            if len(entries) > 2048 or sum(item.file_size for item in entries) > MAX_WIDGET_BYTES:
+                raise ValueError("Widget 解压后不能超过 128 MiB 或 2048 个文件。")
+            files, seen = {}, set()
+            for item in entries:
+                name = item.orig_filename.rstrip("/")
+                if (not name or any(c in name for c in "\\:\0") or
+                        any(part in ("", ".", "..") for part in name.split("/")) or
+                        name.casefold() in seen or item.flag_bits & 1 or
+                        stat.S_IFMT(item.external_attr >> 16) not in (0, stat.S_IFREG, stat.S_IFDIR)):
+                    raise ValueError("Widget ZIP 包含无效路径、重复项、链接或加密文件。")
+                seen.add(name.casefold())
+                if not item.is_dir():
+                    files[name] = item
+            prefix = ""
+            if "manifest.json" not in files:
+                roots = [name for name in files if name.count("/") == 1 and name.endswith("/manifest.json")]
+                if len(roots) != 1:
+                    raise ValueError("请在 ZIP 根目录或唯一的顶层文件夹中放置 manifest.json。")
+                prefix = roots[0].removesuffix("manifest.json")
+                if not all(name.startswith(prefix) for name in files):
+                    raise ValueError("ZIP 内含 Widget 目录以外的文件。")
+            manifest = files[prefix + "manifest.json"]
+            if manifest.file_size > 65536:
+                raise ValueError("Widget 清单超过 64 KiB。")
+            data = json.loads(archive.read(manifest).decode("utf-8-sig"))
+            if archive.testzip():
+                raise ValueError("Widget ZIP 完整性检查失败。")
+    except (zipfile.BadZipFile, UnicodeError, json.JSONDecodeError, RecursionError,
+            RuntimeError, EOFError, zlib.error, lzma.LZMAError, OSError) as exc:
+        raise ValueError("无法读取 Widget ZIP 或 manifest.json。") from exc
+    if not isinstance(data, dict) or data.get("kind") != "umeko-plugin" or data.get("apiVersion") != 1:
+        raise ValueError("请选择适用于 Umeko Desktop 的 Widget 包。")
+    identifier, version = data.get("id"), data.get("version")
+    if not isinstance(identifier, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", identifier):
+        raise ValueError("Widget ID 无效。")
+    # Match the desktop SDK's SemVer rules without bundling its runtime in the gateway.
+    numeric = r"(?:0|[1-9][0-9]*)"
+    part = rf"(?:{numeric}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+    semver = rf"{numeric}\.{numeric}\.{numeric}(?:-{part}(?:\.{part})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+    if not isinstance(version, str) or not re.fullmatch(semver, version):
+        raise ValueError("Widget 版本号无效。")
+    name, summary = data.get("name"), data.get("summary")
+    if not isinstance(name, str) or not name.strip() or len(name) > 8000:
+        raise ValueError("请检查 Widget 名称。")
+    if not isinstance(summary, str) or not summary.strip() or len(summary) > 20 or "\n" in summary or "\r" in summary:
+        raise ValueError("Widget 清单需要 20 字以内的单行 summary。")
+    agent, entry = data.get("agent"), data.get("entrypoint")
+    if not isinstance(agent, dict) or not isinstance(entry, str):
+        raise ValueError("Widget 清单缺少 agent 或 entrypoint。")
+    script, _, factory = entry.partition(":")
+    if not script.endswith(".py") or not factory.isidentifier():
+        raise ValueError("请检查 Widget 的 entrypoint。")
+    configs = [data.get("config", "config.json"), data.get("configSchema", "config.schema.json")]
+    required = [script, data.get("readme", "README.md"), agent.get("document"), *configs]
+    required.extend(data[key] for key in ("page", "settingsPage") if data.get(key))
+    if any(not isinstance(key, str) or prefix + key not in files for key in required):
+        raise ValueError("ZIP 缺少 Widget 入口、配置、页面或说明文件。")
+    if any(not 0 < files[prefix + key].file_size <= 65536 for key in configs):
+        raise ValueError("Widget 配置和 schema 不能为空或超过 64 KiB。")
+    if not agent["document"].lower().endswith(".md") or not 0 < files[prefix + agent["document"]].file_size <= 65536:
+        raise ValueError("Widget 的 Agent 文档须为非空 Markdown 文件，最多 64 KiB。")
+    (name + summary).encode("utf-8")  # Reject unpaired JSON surrogates before writing to disk.
+    return {"id": identifier, "version": version, "name": " ".join(name.split()), "summary": note or summary.strip()}
+
+
 def verify_password(password: str, expected_plain: str = "", expected_hash: str = "") -> bool:
     if expected_hash:
         parts = expected_hash.split("$")
@@ -347,9 +428,11 @@ class GatewayStore:
     def __init__(self, data_dir: Path, *, default_public_url: str = "", default_base_path: str = ""):
         self.data_dir = Path(data_dir).resolve()
         self.packages_dir = self.data_dir / "packages"
+        self.widgets_dir = self.data_dir / "widgets"
         self.tmp_dir = self.data_dir / "tmp"
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.packages_dir.mkdir(parents=True, exist_ok=True)
+        self.widgets_dir.mkdir(parents=True, exist_ok=True)
         self.tmp_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "gateway.sqlite"
         self.default_base_path = normalize_base_path(default_base_path)
@@ -372,6 +455,16 @@ class GatewayStore:
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS widgets (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    summary TEXT NOT NULL,
+                    filename TEXT NOT NULL UNIQUE,
+                    size INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    uploaded_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS packages (
                     platform TEXT PRIMARY KEY,
@@ -449,6 +542,47 @@ class GatewayStore:
             conn.commit()
         return self.get_settings()
 
+    def list_widgets(self) -> list[dict]:
+        with self._lock, self._connect() as conn:
+            return [dict(row) for row in conn.execute("SELECT * FROM widgets ORDER BY uploaded_at DESC, rowid DESC")]
+
+    def publish_widget(self, staged: Path, filename: str, sha256: str, note: str = "") -> dict:
+        widget = inspect_widget(staged, filename, note)
+        # Pin copied prompts to their original bytes, even if the version label is reused.
+        widget.update(filename=f"{widget['id']}-{sha256[:16]}.zip", size=staged.stat().st_size,
+                      sha256=sha256, uploaded_at=utc_now_iso())
+        target = self.widgets_dir / widget["filename"]
+        with self._lock, self._connect() as conn:
+            old = conn.execute("SELECT filename, sha256 FROM widgets WHERE id=?", (widget["id"],)).fetchone()
+            same = old and old["filename"] == target.name
+            if same and old["sha256"] != sha256:
+                raise ValueError("文件摘要前缀冲突，请检查上传包。")
+            if not same or not target.is_file():
+                os.replace(staged, target)
+            self._retired.discard(target)
+            try:
+                conn.execute("""INSERT OR REPLACE INTO widgets
+                    (id, name, version, summary, filename, size, sha256, uploaded_at)
+                    VALUES (:id, :name, :version, :summary, :filename, :size, :sha256, :uploaded_at)""", widget)
+                conn.commit()
+            except sqlite3.Error:
+                if not same:
+                    self._remove_file(target)
+                raise
+            if old and not same:
+                self._remove_file(self.widgets_dir / old["filename"])
+        return widget
+
+    def delete_widget(self, identifier: str) -> bool:
+        with self._lock, self._connect() as conn:
+            old = conn.execute("SELECT filename FROM widgets WHERE id=?", (identifier,)).fetchone()
+            if not old:
+                return False
+            conn.execute("DELETE FROM widgets WHERE id=?", (identifier,))
+            conn.commit()
+            self._remove_file(self.widgets_dir / old["filename"])
+        return True
+
     def list_packages(self) -> list[dict]:
         with self._lock, self._connect() as conn:
             rows = conn.execute("SELECT * FROM packages ORDER BY platform").fetchall()
@@ -460,6 +594,14 @@ class GatewayStore:
         return [dict(r) for r in rows]
 
     def get_package(self, platform: str, filename: str | None = None) -> tuple[dict, Path] | None:
+        if platform == "widgets":
+            with self._lock, self._connect() as conn:
+                row = conn.execute("SELECT * FROM widgets WHERE filename=?", (filename,)).fetchone()
+                if row:
+                    path = (self.widgets_dir / row["filename"]).resolve()
+                    if path.is_relative_to(self.widgets_dir) and path.is_file():
+                        return dict(row, platform="widgets"), path
+            return None
         if platform not in SUPPORTED_PLATFORMS:
             return None
         slot = MSI_SLOT if platform == "windows-x64" and (filename or "").endswith(".msi") else platform

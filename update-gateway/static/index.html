@@ -193,6 +193,19 @@
     }
     details summary { cursor: pointer; font-size: 12px; color: var(--muted); user-select: none; }
 
+    .widget-publish { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
+    .widget-publish label { flex: 1 1 245px; min-width: 0; margin-bottom: 0; }
+    .widget-publish input { display: block; margin-top: 6px; }
+    .widget-publish input[type="file"] { width: 100%; font: inherit; color: var(--muted); }
+    .widget-publish input::file-selector-button {
+      background: var(--surface-2); font: inherit; color: var(--ink); padding: 9px 14px;
+      border: 1px solid var(--border); border-radius: 8px; cursor: pointer; margin-right: 8px;
+    }
+    .widget-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      padding-top: 14px; margin-top: 14px; border-top: 1px solid var(--border); }
+    .widget-row > div { flex: 1 1 200px; overflow-wrap: anywhere; }
+    .widget-row .badge { margin-left: 6px; }
+    #widgetFeedback:empty { display: none; }
     @media (max-width: 860px) {
       .copy-box { flex-wrap: wrap; }
       .copy-box code { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; }
@@ -429,6 +442,27 @@
       </details>
     </div>
 
+    <section class="card" id="widgetRecommendations">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">必装 Widget 推荐</h2>
+          <p class="card-desc">手动上传可信 ZIP，下载页会自动生成安装提示词。相同 ID 的新包会替换旧包。</p>
+        </div>
+        <a id="previewWidgets" class="btn sm" target="_blank" rel="noopener">查看下载页</a>
+      </div>
+      <form id="widgetPublish" class="widget-publish">
+        <label class="copy-label">Widget ZIP
+          <input name="file" id="widgetFile" type="file" accept=".zip" required>
+        </label>
+        <label class="copy-label">推荐语（可选）
+          <input type="text" name="notes" maxlength="120" id="widgetNote" placeholder="留空使用包内简介">
+        </label>
+        <button class="primary" type="submit" id="publishWidget">上传并推荐</button>
+      </form>
+      <div id="widgetFeedback" role="status"></div>
+      <div id="widgetList"></div>
+    </section>
+
     <!-- Analytics Dashboard -->
     <div class="card">
       <div class="card-header">
@@ -601,6 +635,14 @@
         $('channelUrlText').textContent = effectiveUrl;
         $('downloadsUrlText').textContent = effectiveUrl + '/downloads/';
         $('browseDownloads').href = $('downloadsUrlText').textContent;
+        $('previewWidgets').href = $('downloadsUrlText').textContent + '#widgets';
+        $('widgetList').innerHTML = (ov.widgets || []).map(w =>
+          '<div class="widget-row"><div><strong>' + esc(w.name) + '</strong>' +
+          '<span class="badge">v' + esc(w.version) + '</span>' +
+          '<p class="card-desc">' + esc(w.summary) + '</p>' +
+          '<p class="card-desc">' + esc(w.id) + ' · ' + formatBytes(w.size) + '</p></div>' +
+          '<button class="sm danger" type="button" data-widget="' + esc(w.id) + '">下架</button></div>'
+        ).join('') || '<div class="empty">尚未上传 Widget</div>';
         $('latestLinks').innerHTML = pkgs.map(p => {
           const url = effectiveUrl + p.latest_path;
           const name = p.format === 'msi' ? 'Windows x64 安装版' :
@@ -922,6 +964,43 @@
           $('uploadProgressWrap').classList.add('hidden');
         };
         xhr.send(file);
+      });
+
+      $('widgetPublish').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const form = e.currentTarget;
+        const info = $('widgetFeedback');
+        const button = $('publishWidget');
+        button.disabled = true;
+        button.textContent = '正在上传…';
+        info.textContent = '';
+        try {
+          const file = $('widgetFile').files[0];
+          if (!file || !/\.zip$/i.test(file.name) || file.size > 128 * 1024 * 1024)
+            throw new Error('请选择不超过 128 MiB 的 Widget ZIP。');
+          const {widget} = await api('/api/admin/widgets', {method: 'POST', body: new FormData(form)});
+          form.reset();
+          info.className = 'alert success';
+          info.textContent = widget.name + ' v' + widget.version + ' 已发布到下载页。';
+          await loadOverview();
+        } catch (err) {
+          info.className = 'alert error';
+          info.textContent = err.message;
+        } finally {
+          button.disabled = false;
+          button.textContent = '上传并推荐';
+        }
+      });
+
+      $('widgetList').addEventListener('click', async (e) => {
+        const id = e.target.dataset.widget;
+        if (!id || !confirm('确定下架 ' + id + ' 吗？已复制的安装提示词也会失效。')) return;
+        try {
+          await api('/api/admin/widgets/' + encodeURIComponent(id), {method: 'DELETE'});
+          $('widgetFeedback').textContent = '';
+          await loadOverview();
+          toast('已下架 ' + id);
+        } catch (err) { toast(err.message); }
       });
 
       $('packagesTbody').addEventListener('click', async (e) => {
