@@ -105,7 +105,9 @@
     },
     {
       "file": "remote-zh.png",
-      "sha256": "e5156b2a1b515b3df256ccba1dec2cfd155a1e2407a3d19a1601dc2cf62ad0d5"
+      "sha256": "298e0a343052a9cfad70bfacbf5afa0a134f1a084b0656f41fd9f98c53b2917e",
+      "sourceCommit": "81b563df80c7559255dfc3dcfcfd3f1c8f261444",
+      "capturedAt": "2026-12-31T08:11:52.703043+00:00"
     },
     {
       "file": "capabilities-zh.png",
