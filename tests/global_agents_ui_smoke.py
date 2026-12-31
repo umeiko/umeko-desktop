@@ -4,7 +4,8 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 work=tempfile.TemporaryDirectory(prefix='umeko-global-ui-');base=Path(work.name)
 os.environ.update(UMEKO_DATA_DIR=str(base/'profile'),PI_CODING_AGENT_DIR=str(base/'agent'),UMEKO_LANGUAGE='zh',QT_QPA_PLATFORM='offscreen',QT_QUICK_BACKEND='software')
-from PySide6.QtCore import QMetaObject,QObject,Qt
+from PySide6.QtCore import QCoreApplication,QMetaObject,QObject,Qt,QUrl
+QCoreApplication.setAttribute(Qt.AA_DontUseNativeDialogs)
 from PySide6.QtTest import QTest
 from chat_input_keys import check_newline_and_ime
 from app.storage import Store
@@ -83,8 +84,43 @@ try:
         return result
     assert g.agents[identifier]['tools']==[]
     evaluate(page,'form('+json.dumps(identifier)+')');QTest.qWait(150)
-    evaluate(find('globalAgentFormScroll'),'contentItem.contentY = Math.max(0,contentItem.contentHeight-contentItem.height)')
-    click('globalAgentToolsButton');wait(lambda:find('globalAgentToolsDialog').property('opened'),'Tool picker did not open')
+    click('globalAgentToolsButton');wait(lambda:find('globalAgentToolsList').isVisible(),'Tool picker did not open')
+    tools = find('globalAgentToolsList')
+    click('globalAgentToolGroup_native')
+    assert not evaluate(tools, 'model.some(row => row.id === "read")')[0]
+    find('globalAgentToolSearch').setProperty('text', '读取文件')
+    wait(lambda: tools.property('count') == 2 and find('globalTool_read') is not None,
+         'Tool search did not expose a match in a collapsed group')
+    click('selectAllGlobalAgentTools')
+    assert evaluate(page, 'chosenTools.join(",")')[0] == 'read'
+    click('globalAgentToolClearSearch')
+    assert not evaluate(tools, 'model.some(row => row.id === "read")')[0]
+    click('globalAgentToolSelectedOnly')
+    assert evaluate(tools, 'model.filter(row => !row.heading).map(row => row.id).join(",")')[0] == 'read'
+    click('globalAgentToolGroup_native')
+    assert tools.property('count') == 1
+    click('globalAgentToolSelectedOnly')
+    click('globalAgentToolGroup_native')
+    click('globalAgentBasicButton')
+    find('globalAgentName').setProperty('text', '未保存')
+    instructions = find('globalAgentInstructions')
+    original_height = instructions.height()
+    click('expandGlobalAgentInstructions')
+    assert not find('globalAgentName').isVisible() and instructions.height() > original_height
+    instructions.setProperty('text', '未保存的职责')
+    click('globalAgentToolsButton')
+    assert find('globalTool_read').property('checked')
+    click('globalAgentBasicButton')
+    assert instructions.property('text') == '未保存的职责'
+    click('expandGlobalAgentInstructions')
+    assert find('globalAgentName').property('text') == '未保存'
+    click('cancelGlobalCreation')
+    evaluate(page,'form('+json.dumps(identifier)+')');QTest.qWait(150)
+    assert find('globalAgentName').property('text') != '未保存'
+    assert instructions.property('text') != '未保存的职责'
+    click('globalAgentToolsButton')
+    assert not find('globalTool_read').property('checked') and not g.agents[identifier]['tools']
+
     def reveal_tool(name):
         tool_list=find('globalAgentToolsList')
         index,undefined=evaluate(tool_list,'model.findIndex(tool => tool.id === '+json.dumps(name)+')')
@@ -109,7 +145,7 @@ try:
     reveal_tool('write')
     click('globalTool_write')
     window.grabWindow().save(str(out/'native-tools.png'))
-    click('doneGlobalAgentTools');click('confirmCreateGlobalAgent')
+    click('confirmCreateGlobalAgent')
     wait(lambda:g.agents[identifier].get('tools')==['read','write'],'Tool selection not saved')
     def shown_tools():
         state=page.property('state');state=state.toVariant() if hasattr(state,'toVariant') else state
@@ -117,22 +153,20 @@ try:
     wait(lambda:shown_tools()==['read','write'],'Tool selection snapshot stale')
     assert g.skill_config(g.ensure(identifier))['coordinatorTools']==['read','write']
     evaluate(page,'form('+json.dumps(identifier)+')');QTest.qWait(150)
-    evaluate(find('globalAgentFormScroll'),'contentItem.contentY = Math.max(0,contentItem.contentHeight-contentItem.height)')
-    click('globalAgentToolsButton');wait(lambda:find('globalAgentToolsDialog').property('opened'),'Tool picker did not reopen')
+    click('globalAgentToolsButton');wait(lambda:find('globalAgentToolsList').isVisible(),'Tool picker did not reopen')
     assert reveal_tool('read').property('checked')
     assert reveal_tool('write').property('checked')
     click('selectAllGlobalAgentTools')
     all_tools=['read','bash','powershell','edit','write','grep','find','ls']
     assert not find('selectAllGlobalAgentTools').isEnabled()
-    click('doneGlobalAgentTools');click('confirmCreateGlobalAgent')
+    click('confirmCreateGlobalAgent')
     wait(lambda:g.agents[identifier].get('tools')==all_tools,'Select all was not saved')
     wait(lambda:shown_tools()==all_tools,'Select all snapshot stale')
     assert g.skill_config(g.ensure(identifier))['coordinatorTools']==all_tools
     evaluate(page,'form('+json.dumps(identifier)+')');QTest.qWait(150)
-    evaluate(find('globalAgentFormScroll'),'contentItem.contentY = Math.max(0,contentItem.contentHeight-contentItem.height)')
-    click('globalAgentToolsButton');wait(lambda:find('globalAgentToolsDialog').property('opened'),'Tool picker did not reopen after select all')
+    click('globalAgentToolsButton');wait(lambda:find('globalAgentToolsList').isVisible(),'Tool picker did not reopen after select all')
     assert not find('selectAllGlobalAgentTools').isEnabled()
-    click('resetGlobalAgentTools');click('doneGlobalAgentTools');click('confirmCreateGlobalAgent')
+    click('resetGlobalAgentTools');click('confirmCreateGlobalAgent')
     wait(lambda:g.agents[identifier].get('tools')==[],'Reset did not restore default tools')
     # The target is a genuine, separate native Pi session, initially a draft.
     target=g.identifier(b._view)
@@ -243,12 +277,62 @@ try:
     assert not page.property('skillError'),page.property('skillError')
     find('globalAgentSkillSearch').setProperty('text','humanizer')
     wait(lambda:find('globalSkill_builtin:humanizer') is not None,'Bundled Skill missing')
-    click('globalSkill_builtin:humanizer');click('doneGlobalAgentSkills');click('confirmCreateGlobalAgent')
-    wait(lambda:g.agents[kazuhiko['id']]['skills']==['builtin:humanizer'],'Skill selection did not save')
+    click('globalSkill_builtin:humanizer')
+
+    # Drive the two menu actions and the real import worker. Supply only the
+    # picker result so this test doesn't depend on a platform file browser.
+    import zipfile
+    def import_skill(name, archive):
+        markdown = f'---\nname: {name}\ndescription: Import regression test for {name}\n---\n\nSummarize the input.\n'
+        if archive:
+            source = base / '本地 技能.zip'
+            with zipfile.ZipFile(source, 'w') as package:
+                package.writestr(name + '/SKILL.md', markdown)
+        else:
+            source = base / '本地 技能' / name
+            source.mkdir(parents=True)
+            (source / 'SKILL.md').write_text(markdown, encoding='utf-8')
+        button = find('importGlobalAgentSkill')
+        click('importGlobalAgentSkill')
+        menu = find('globalAgentSkillImportMenu')
+        wait(lambda: menu.property('opened') and not menu.property('animating'), 'Skill import menu missing')
+        action = 'globalAgentImportArchive' if archive else 'globalAgentImportFolder'
+        item = find(action)
+        assert item.isVisible() and item.width() >= item.implicitWidth() - 1
+        assert item.mapToScene(item.boundingRect().center()).y() > button.mapToScene(button.boundingRect().bottomRight()).y()
+        click(action)
+        picker = find('globalAgentSkillFilePicker' if archive else 'globalAgentSkillFolderPicker')
+        wait(lambda: picker.property('visible'), 'Skill picker did not open')
+        picker.setProperty('selectedFile' if archive else 'selectedFolder', QUrl.fromLocalFile(str(source)))
+        picker.accepted.emit()
+        evaluate(picker, 'close()')
+        # Offscreen has no window manager to return keyboard focus after a picker.
+        window.requestActivate()
+        wait(lambda: app.focusWindow() == window, 'File picker retained keyboard focus')
+        wait(lambda: not page.property('skillWorking'), 'Skill import did not finish', 60000)
+        assert not page.property('skillError'), page.property('skillError')
+        assert not find('globalAgentSkillSearch').property('text')
+        assert evaluate(find('globalAgentSkillsList'), 'model[1].id')[0] == 'imported:' + name
+        row = 'globalSkill_imported:' + name
+        wait(lambda: find(row) is not None, 'Imported Skill missing')
+        assert not find(row).property('checked'), 'Import must not silently enable a Skill'
+        click(row)
+
+    click('globalAgentSkillSelectedOnly')
+    import_skill('folder-example', False)
+    click('globalAgentSkillGroup_imported')
+    assert evaluate(find('globalAgentSkillsList'), 'model.every(row => row.heading || row.source === "builtin")')[0]
+    import_skill('archive-example', True)
+    click('globalAgentSkillSelectedOnly')
+    assert evaluate(find('globalAgentSkillsList'), 'model.filter(row => !row.heading).length')[0] == 3
+    click('confirmCreateGlobalAgent')
+    expected_skills = ['builtin:humanizer', 'imported:folder-example', 'imported:archive-example']
+    wait(lambda:g.agents[kazuhiko['id']]['skills']==expected_skills,'Skill selection did not save')
     skill_record=g.ensure(kazuhiko['id']);g.handle('send',{'id':kazuhiko['id'],'text':'你好'})
     wait(lambda:not skill_record.busy,'Skill-enabled coordinator did not finish')
     assert not skill_record.failed
-    assert 'humanizer' in str(fixture.calls[-1][0])
+    for name in ('humanizer', 'folder-example', 'archive-example'):
+        assert name in str(fixture.calls[-1][0]), name
     assert 'read' in {tool.get('name',tool.get('function',{}).get('name')) for tool in fixture.calls[-1][1]}
     assert not g.agents[identifier]['skills'],'One global changed another global’s Skills'
     wait(lambda: not find('createGlobalAgentDialog').property('opened'), 'First settings dialog did not close')
@@ -318,19 +402,19 @@ try:
     wait(lambda: find('openGlobalAgentSettings').isVisible(), 'The settings action did not become available')
     click('openGlobalAgentSettings')
     wait(lambda: find('createGlobalAgentDialog').property('opened')
-         and find('clearGlobalAgentHistory').isVisible(), 'The editable clear-history settings did not open')
+         and find('globalAgentMoreActions').isVisible(), 'The editable settings did not open')
+    window.resize(960, 550)
     scroll = find('globalAgentFormScroll')
-    clear_button = find('clearGlobalAgentHistory')
     wait(lambda: evaluate(scroll, 'contentHeight > contentItem.height && contentItem.atYBeginning')[0],
          'The shortened settings viewport did not settle at the top')
-
-    def clear_in_view():
-        center = clear_button.mapToItem(scroll, clear_button.boundingRect().center())
-        return scroll.boundingRect().contains(center)
-
-    assert not clear_in_view(), 'The clear button should scroll with the form'
+    save_button = find('confirmCreateGlobalAgent')
+    save_position = save_button.mapToScene(save_button.boundingRect().center())
     evaluate(scroll, 'contentItem.contentY = contentItem.originY + contentItem.contentHeight - contentItem.height')
-    wait(clear_in_view, 'Scrolling did not reveal the clear button')
+    wait(lambda: evaluate(scroll, 'contentItem.atYEnd')[0], 'Cannot reach the instructions')
+    assert save_button.mapToScene(save_button.boundingRect().center()) == save_position
+    click('globalAgentMoreActions')
+    menu = find('globalAgentActionsMenu')
+    wait(lambda: menu.property('opened') and not menu.property('animating'), 'Actions missing')
     click('clearGlobalAgentHistory')
     wait(lambda: find('clearGlobalAgentHistoryDialog').property('opened'), 'Missing clear-history confirmation')
     click('confirmClearGlobalAgentHistory')

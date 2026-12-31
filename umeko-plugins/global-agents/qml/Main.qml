@@ -212,7 +212,7 @@ Rectangle {
         if (polling) return
         snapshotSelection = selected
         const args = {selected: selected, revision: state.selectedId === selected ? state.revision : -1, includeMessages: false}
-        if (toolsDialog.opened) args.toolsFor = editing
+        if (createDialog.showingTools) args.toolsFor = editing
         polling = !!call("snapshot", args)
     }
     property string returnSection: "agents"
@@ -279,6 +279,14 @@ Rectangle {
         chosenCharacter=state.appearances.some(value=>value.id===row.character)?row.character:(state.defaultCharacter || "")
         selectFormModel(state.models.find(value => value.id === (row.model || state.defaultModel))
                         || state.models[0], row.reasoningEffort)
+        createDialog.tab = 0
+        createDialog.skillsLoaded = false
+        createDialog.writing = false
+        activeAutomaticTools = desktopTools
+        widgetToolCatalog = []
+        skillPage.reset()
+        toolPage.reset()
+        instructions.cursorPosition = 0
         formError.text="";createDialog.open()
         Qt.callLater(() => formScroll.contentItem.contentY = formScroll.contentItem.originY)
     }
@@ -346,7 +354,16 @@ Rectangle {
                 if(result.status==="running")return
                 root.skillJob=""
                 if(result.status!=="completed" || !result.result || !result.result.ok){root.skillError=(result.result || {}).error || Umeko.I18n.t("Skills 加载失败");return}
-                root.skillCatalog=result.result.skills || []
+                const skills = result.result.skills || []
+                const imported = result.result.imported || []
+                if (imported.length) {
+                    // Show the new choices without enabling them on the user's behalf.
+                    const ids = new Set(imported.map(name => "imported:" + name))
+                    root.skillCatalog = skills.filter(row => ids.has(row.id)).concat(skills.filter(row => !ids.has(row.id)))
+                    skillPage.reset()
+                } else {
+                    root.skillCatalog = skills
+                }
                 return
             }
             const sent = root.pendingSends[id]
@@ -365,7 +382,7 @@ Rectangle {
             if(method==="snapshot") {
                 if(root.snapshotSelection!==root.selected){Qt.callLater(root.refresh);return}
                 const data=value.result
-                if (toolsDialog.opened && data.automaticTools && data.automaticTools.agent === root.editing) {
+                if (createDialog.showingTools && data.automaticTools && data.automaticTools.agent === root.editing) {
                     root.activeAutomaticTools = data.automaticTools.names
                     root.widgetToolCatalog = (data.automaticTools.catalog || []).map(tool =>
                         ({id: tool.name, automatic: true, description: tool.description}))
@@ -422,12 +439,6 @@ Rectangle {
         color:root.c.ink;font.pixelSize:14*root.sdk.scale
         placeholderTextColor:root.c.muted;implicitHeight:42;leftPadding:12;rightPadding:12
         background:Rectangle {radius:10;color:root.c.bg;border.color:parent.activeFocus?root.c.accent:root.c.line}
-    }
-    component CompactCheckBox: CheckBox {
-        id:check
-        implicitHeight:28*root.sdk.scale;spacing:8*root.sdk.scale;padding:0
-        contentItem:Text {text:check.text;color:root.c.ink;font.pixelSize:12*root.sdk.scale;leftPadding:24*root.sdk.scale;verticalAlignment:Text.AlignVCenter}
-
     }
     ColumnLayout {
         anchors.fill:parent;anchors.margins:18;spacing:14
@@ -647,215 +658,463 @@ Rectangle {
         }
     }
     Dialog {
-        id:createDialog;objectName:"createGlobalAgentDialog"
-        anchors.centerIn:parent;width:Math.min(460,root.width-28);modal:true;closePolicy:Popup.CloseOnEscape
-        height:Math.min(root.height-28,formBody.implicitHeight+formHeader.implicitHeight+formFooter.implicitHeight+2*padding+28)
-        padding:20;background:Rectangle {radius:18;color:root.c.surface;border.color:root.c.line}
+        id: createDialog
+        objectName: "createGlobalAgentDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true; focus: true
+        closePolicy: Popup.CloseOnEscape
+        readonly property real unit: root.sdk.scale
+        readonly property real inset: 26 * unit
+        property int tab: 0
+        property bool writing: false
+        property bool skillsLoaded: false
+        readonly property var appearance: root.state.appearances.find(row => row.id === root.chosenCharacter)
+        readonly property bool showingTools: opened && tab === 2
+        width: Math.min((root.switchOnly ? 480 : 756) * unit, (parent ? parent.width : root.width) - 36)
+        height: Math.min((root.switchOnly ? 246 : 638) * unit, (parent ? parent.height : root.height) - 36)
+        padding: 0
+        background: Rectangle { radius: 16; color: root.c.surface; border.color: root.c.line }
+        Overlay.modal: Rectangle { color: "#520e172b" }
         onOpened: if (root.editingPetAssistant) Qt.callLater(root.openPetModelChooser)
         onClosed: formModelPopup.close()
-        contentItem:ColumnLayout {
-            spacing:14
-            RowLayout {id:formHeader;Layout.fillWidth:true
-                LabelText {text:root.editingPetAssistant?Umeko.I18n.t("悬浮小助手设置"):root.switchOnly?Umeko.I18n.t("切换模型"):root.editing?Umeko.I18n.t("全局智能体设置"):Umeko.I18n.t("创建全局智能体");font.pixelSize:18*root.sdk.scale;font.weight:Font.DemiBold;Layout.fillWidth:true}
-                ToolButton {
-                    id:closeForm;objectName:"cancelGlobalCreation";Layout.preferredWidth:28;Layout.preferredHeight:28
-                    Accessible.name:Umeko.I18n.t("关闭")
-                    background:Rectangle {radius:6;color:closeForm.hovered?root.c.hover:"transparent"}
-                    contentItem:Item {Umeko.Glyph {anchors.centerIn:parent;name:"x";color:root.c.muted;width:15*root.sdk.scale;height:width}}
-                    onClicked:createDialog.close()
-                }
+        function showPage(index) {
+            if (index === tab) return
+            tab = index
+            if (index === 1 && !skillsLoaded) {
+                skillsLoaded = true
+                root.loadSkills()
             }
-            ScrollView {
-                id:formScroll;objectName:"globalAgentFormScroll";Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:0
-                clip:true;ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
-                contentHeight: formBody.implicitHeight
-                ColumnLayout {
-                    id:formBody;width:formScroll.availableWidth;height:implicitHeight;spacing:14
-            Field {id:nameInput;objectName:"globalAgentName";visible:!root.switchOnly;Layout.fillWidth:true;placeholderText:Umeko.I18n.t("名称（可选，留空使用人物名）");maximumLength:60}
-            LabelText {visible:!root.switchOnly;text:Umeko.I18n.t("形象");font.pixelSize:12*root.sdk.scale;color:root.c.muted}
-            ScrollView {
-                 visible:!root.switchOnly;Layout.fillWidth:true;Layout.preferredHeight:Math.min(188,appearanceFlow.implicitHeight)
-                clip:true;ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
-                Flow {
-                id:appearanceFlow;width:parent.width;spacing:8
-                Repeater {model:root.state.appearances
-                    delegate:Rectangle {
-                        required property var modelData
-                        width:80;height:90;radius:12;color:root.chosenCharacter===modelData.id?root.c.accentBg:root.c.bg;border.color:root.chosenCharacter===modelData.id?root.c.accent:root.c.line
-                        TapHandler {onTapped:root.chosenCharacter=modelData.id}
-                        Column {anchors.centerIn:parent;spacing:5
-                            Image {anchors.horizontalCenter:parent.horizontalCenter;source:modelData.portrait;width:52;height:52;fillMode:Image.PreserveAspectFit;sourceSize.width:104;sourceSize.height:104}
-                            LabelText {text:Umeko.I18n.t(modelData.name);font.pixelSize:11*root.sdk.scale;width:72;horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap;maximumLineCount:2}
-                        }
-                    }
-                }
-            }
-            }
-            LabelText {text:Umeko.I18n.t("成员模型");font.pixelSize:12*root.sdk.scale;color:root.c.muted}
-            Umeko.ModelSelectorButton {
-                id: formModelButton
-                objectName: "globalAgentModel"
+            if (index === 2) root.refresh()
+        }
+        contentItem: ColumnLayout {
+            spacing: 0
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 42
-                sideModel: root.formModel
-                chooserVisible: formModelPopup.visible
-                onClicked: formModelPopup.toggle()
-            }
-            Umeko.ModelPopup {
-                id: formModelPopup
-                objectName: "globalAgentSettingsModelPopup"
-                parent: formModelButton
-                scopedModel: root.formModel
-                openBelow: anchorPosition.y < (anchorWindow?.height || 0) / 2
-                onModelRequested: (provider, alias) => {
-                    const route = root.state.models.find(row => row.id === alias && row.providerID === provider)
-                    if (route) root.selectFormModel(route, root.formEffort)
+                Layout.leftMargin: createDialog.inset; Layout.rightMargin: 16 * createDialog.unit
+                Layout.topMargin: 15 * createDialog.unit; Layout.bottomMargin: 10 * createDialog.unit
+                LabelText {
+                    Layout.maximumWidth: createDialog.availableWidth * 0.65
+                    text: root.editingPetAssistant ? Umeko.I18n.t("悬浮小助手设置")
+                        : root.switchOnly ? Umeko.I18n.t("切换模型")
+                        : root.editing ? Umeko.I18n.t("全局智能体设置") : Umeko.I18n.t("创建全局智能体")
+                    font.pixelSize: 19 * createDialog.unit; font.weight: Font.DemiBold
                 }
-                onEffortRequested: effort => root.formEffort = effort
-                onGroupRequested: root.selectFormModel(root.state.models.find(row => row.group), "off")
-                onConfigure: { createDialog.close(); root.sdk.openAgentProviderSettings() }
-            }
-            RowLayout {visible:!root.switchOnly;Layout.fillWidth:true
-                LabelText {text:"Skills";color:root.c.muted;font.pixelSize:12*root.sdk.scale;Layout.fillWidth:true}
-                SmallButton {objectName:"globalAgentSkillsButton";text:root.chosenSkills.length?Umeko.I18n.t("已启用")+" "+root.chosenSkills.length:Umeko.I18n.t("未启用");onClicked:{skillsDialog.open();root.loadSkills()}}
-            }
-            RowLayout {visible:!root.switchOnly;Layout.fillWidth:true
-                LabelText {text:Umeko.I18n.t("可用工具");color:root.c.muted;font.pixelSize:12*root.sdk.scale;Layout.fillWidth:true}
-                SmallButton {objectName:"globalAgentToolsButton";text:root.chosenTools.length?Umeko.I18n.t("已启用")+" "+root.chosenTools.length:Umeko.I18n.t("默认");onClicked:toolsDialog.open()}
-            }
-            Rectangle {visible:!root.switchOnly;Layout.fillWidth:true;implicitHeight:100;radius:10;color:root.c.bg;border.color:root.c.line
-                ScrollView {anchors.fill:parent;anchors.margins:8;clip:true
-                    TextArea {id:instructions;objectName:"globalAgentInstructions";placeholderText:Umeko.I18n.t("职责与偏好（可选）");color:root.c.ink;placeholderTextColor:root.c.muted;wrapMode:TextArea.Wrap;font.pixelSize:13*root.sdk.scale;background:null}
-                }
-            }
-            SmallButton {
-                objectName: "clearGlobalAgentHistory"
-                visible: !!root.editing && !root.switchOnly
-                text: Umeko.I18n.t("清空聊天记录")
-                dangerous: true
-                onClicked: {
-                    root.clearHistoryId = root.editing
-                    root.clearHistoryError = ""
-                    clearHistoryDialog.open()
-                }
-            }
-            LabelText {id:formError;visible:!!text;color:root.c.danger;wrapMode:Text.Wrap;elide:Text.ElideNone;Layout.fillWidth:true}
-                }
-            }
-            RowLayout {id:formFooter;Layout.fillWidth:true;spacing:8
-                SmallButton {objectName:"deleteGlobalAgentButton";visible:!!root.editing && !root.editingBuiltin;text:Umeko.I18n.t("删除");dangerous:true;onClicked:{root.deleteId=root.editing;deleteDialog.open()}}
-                LabelText {visible:!!root.editing && root.editingBuiltin;text:Umeko.I18n.t("内置角色不可删除");color:root.c.muted;font.pixelSize:11.5*root.sdk.scale}
-                Item {Layout.fillWidth:true}
-                SmallButton {text:Umeko.I18n.t("取消");onClicked:createDialog.close()}
-                SmallButton {objectName:"confirmCreateGlobalAgent";text:root.switchOnly?Umeko.I18n.t("应用模型"):root.editing?Umeko.I18n.t("保存"):Umeko.I18n.t("创建");primary:true;enabled:!root.formSubmitting;onClicked:root.submitForm()}
-            }
-        }
-    }
-    Dialog {
-        id:skillsDialog;objectName:"globalAgentSkillsDialog";anchors.centerIn:parent
-        width:Math.min(460,root.width-28);height:Math.min(520,root.height-28);modal:true;padding:20
-        background:Rectangle {radius:18;color:root.c.surface;border.color:root.c.line}
-        contentItem:ColumnLayout {spacing:14
-            RowLayout {Layout.fillWidth:true;spacing:8
-                LabelText {text:"Skills";font.pixelSize:18*root.sdk.scale;font.weight:Font.DemiBold;Layout.fillWidth:true}
-                SmallButton {objectName:"importGlobalAgentSkill";text:Umeko.I18n.t("导入");enabled:!root.skillWorking;onClicked:skillImportMenu.popup()}
-            }
-            LabelText {text:Umeko.I18n.t("仅对这个全局智能体启用");color:root.c.muted;font.pixelSize:12*root.sdk.scale;Layout.fillWidth:true}
-            Field {id:skillSearch;objectName:"globalAgentSkillSearch";Layout.fillWidth:true;placeholderText:Umeko.I18n.t("搜索 Skills")}
-            ListView {
-                objectName:"globalAgentSkillsList";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;spacing:4
-                model:root.skillCatalog.filter(row=>(row.name+" "+root.skillDescription(row)).toLowerCase().includes(skillSearch.text.toLowerCase()))
-                delegate:Rectangle {
-                    required property var modelData
-                    width:ListView.view.width;height:78*root.sdk.scale;radius:10;color:skillHover.hovered?root.c.hover:root.c.bg
-                    HoverHandler {id:skillHover}
-                    ColumnLayout {anchors.fill:parent;anchors.margins:10;spacing:4
-                        RowLayout {Layout.fillWidth:true
-                            CompactCheckBox {objectName:"globalSkill_"+modelData.id;text:modelData.name;checked:root.chosenSkills.includes(modelData.id);enabled:modelData.valid;Layout.fillWidth:true;onToggled:root.toggleSkill(modelData.id,checked)}
-                            LabelText {text:modelData.source==="builtin"?Umeko.I18n.t("内置"):Umeko.I18n.t("已导入");color:root.c.muted;font.pixelSize:11*root.sdk.scale}
-                        }
-                        LabelText {text:root.skillDescription(modelData);color:root.c.muted;Layout.fillWidth:true;font.pixelSize:11*root.sdk.scale;maximumLineCount:2;wrapMode:Text.Wrap}
+                Item { Layout.fillWidth: true }
+                RowLayout {
+                    visible: createDialog.tab !== 0
+                    Layout.fillWidth: false
+                    Layout.maximumWidth: 0.43 * createDialog.availableWidth
+                    spacing: 8 * createDialog.unit
+                    Image {
+                        source: createDialog.appearance?.portrait || ""
+                        Layout.preferredWidth: 28 * createDialog.unit; Layout.preferredHeight: Layout.preferredWidth
+                        fillMode: Image.PreserveAspectFit; sourceSize.width: 64; sourceSize.height: 64
+                    }
+                    LabelText {
+                        text: nameInput.text.trim() || Umeko.I18n.t(createDialog.appearance?.name || "")
+                        Layout.minimumWidth: 0; font.pixelSize: 13 * createDialog.unit
                     }
                 }
-                LabelText {anchors.centerIn:parent;visible:!parent.count;text:root.skillWorking?Umeko.I18n.t("正在加载…"):Umeko.I18n.t("暂无 Skills");color:root.c.muted}
+                Umeko.ActionButton {
+                    objectName: "cancelGlobalCreation"
+                    quiet: true; glyph: "x"
+                    Accessible.name: Umeko.I18n.t("关闭")
+                    onClicked: createDialog.close()
+                }
             }
-            LabelText {objectName:"globalAgentSkillError";visible:!!root.skillError;text:root.skillError;color:root.c.danger;Layout.fillWidth:true;wrapMode:Text.Wrap;elide:Text.ElideNone;font.pixelSize:12*root.sdk.scale}
-            RowLayout {Layout.fillWidth:true
-                SmallButton {text:Umeko.I18n.t("全部关闭");enabled:root.chosenSkills.length>0;onClicked:root.chosenSkills=[]}
-                Item {Layout.fillWidth:true}
-                SmallButton {objectName:"doneGlobalAgentSkills";text:Umeko.I18n.t("完成");primary:true;onClicked:skillsDialog.close()}
+            RowLayout {
+                visible: !root.switchOnly
+                Layout.leftMargin: createDialog.inset
+                spacing: 26 * createDialog.unit
+                Repeater {
+                    id: agentTabs
+                    model: [Umeko.I18n.t("基本信息"), "Skills", Umeko.I18n.t("工具")]
+                    delegate: Button {
+                        id: tabButton
+                        required property int index
+                        required property string modelData
+                        readonly property int amount: index === 1 ? root.chosenSkills.length : root.chosenTools.length
+                        objectName: ["globalAgentBasicButton", "globalAgentSkillsButton", "globalAgentToolsButton"][index]
+                        text: modelData
+                        Accessible.role: Accessible.PageTab
+                        Accessible.name: text
+                        checked: createDialog.tab === index
+                        padding: 0
+                        implicitHeight: 42 * createDialog.unit
+                        onClicked: createDialog.showPage(index)
+                        Keys.onLeftPressed: if (index > 0) agentTabs.itemAt(index - 1).forceActiveFocus(Qt.TabFocusReason)
+                        Keys.onRightPressed: if (index < 2) agentTabs.itemAt(index + 1).forceActiveFocus(Qt.TabFocusReason)
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                        contentItem: RowLayout {
+                            spacing: 7 * createDialog.unit
+                            LabelText {
+                                text: tabButton.text
+                                font.weight: tabButton.checked ? Font.DemiBold : Font.Medium
+                                color: tabButton.checked || tabButton.hovered ? root.c.accent : root.c.ink
+                            }
+                            Rectangle {
+                                visible: tabButton.index !== 0
+                                radius: 6
+                                implicitWidth: Math.max(21 * createDialog.unit, countLabel.implicitWidth + 10)
+                                implicitHeight: 19 * createDialog.unit
+                                color: tabButton.checked ? root.c.accentBg : root.c.hover
+                                LabelText {
+                                    id: countLabel
+                                    anchors.centerIn: parent
+                                    text: tabButton.amount
+                                    font.pixelSize: 11 * createDialog.unit; font.weight: Font.DemiBold
+                                    color: tabButton.checked ? root.c.accent : root.c.muted
+                                }
+                            }
+                        }
+                        background: Rectangle {
+                            color: "transparent"
+                            border.color: tabButton.visualFocus ? root.c.accent : "transparent"
+                            Rectangle {
+                                visible: tabButton.checked
+                                anchors.bottom: parent.bottom; width: parent.width; height: 2
+                                radius: 1; color: root.c.accent
+                            }
+                        }
+                    }
+                }
             }
-        }
-    }
-    Dialog {
-        id:toolsDialog;objectName:"globalAgentToolsDialog";anchors.centerIn:parent
-        width:Math.min(460,root.width-28);height:Math.min(550,root.height-28);modal:true;padding:20
-        onAboutToShow: root.activeAutomaticTools = root.desktopTools
-        onOpened: root.refresh()
-        background:Rectangle {radius:18;color:root.c.surface;border.color:root.c.line}
-        contentItem:ColumnLayout {spacing:14
-            RowLayout {Layout.fillWidth:true
-                LabelText {text:Umeko.I18n.t("可用工具");font.pixelSize:18*root.sdk.scale;font.weight:Font.DemiBold;Layout.fillWidth:true}
-                SmallButton {objectName:"selectAllGlobalAgentTools";text:Umeko.I18n.t("全选");enabled:root.chosenTools.length<root.nativeToolCatalog.length;onClicked:root.chosenTools=root.nativeToolCatalog.map(tool=>tool.id)}
-            }
-            LabelText {text:Umeko.I18n.t("勾选要启用的 Pi 原生工具。灰色项由宿主管理，勾选表示当前可用。");color:root.c.muted;font.pixelSize:12*root.sdk.scale;Layout.fillWidth:true;wrapMode:Text.Wrap;elide:Text.ElideNone}
-            ListView {
-                objectName:"globalAgentToolsList";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;spacing:5
-                model:root.nativeToolCatalog.concat(root.automaticToolCatalog, root.widgetToolCatalog)
-                delegate:Rectangle {
-                    id: toolItem
-                    required property var modelData
-                    readonly property bool automatic: modelData.automatic === true
-                    width:ListView.view.width;height:Math.max(66*root.sdk.scale, toolRow.implicitHeight+20)
-                    radius:10;color:toolHover.hovered?root.c.hover:root.c.bg
-                    HoverHandler {id:toolHover;enabled:!toolItem.automatic}
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.c.line }
+            StackLayout {
+                Layout.fillHeight: true; Layout.minimumHeight: 0
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                Layout.leftMargin: createDialog.inset; Layout.rightMargin: createDialog.inset
+                Layout.topMargin: 20 * createDialog.unit; Layout.bottomMargin: 18 * createDialog.unit
+                currentIndex: createDialog.tab
+                ScrollView {
+                    id: formScroll
+                    objectName: "globalAgentFormScroll"
+                    Layout.minimumHeight: 0; Layout.minimumWidth: 0
+                    clip: true; ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    contentWidth: availableWidth
+                    contentHeight: formBody.implicitHeight
+                    implicitHeight: 0
+                    implicitWidth: 0
                     ColumnLayout {
-                        id:toolRow
-                        anchors.fill:parent;anchors.margins:10;spacing:4
-                        CompactCheckBox {
-                            objectName:"globalTool_"+modelData.id
-                            text:modelData.id
-                            checked:toolItem.automatic ? root.activeAutomaticTools.includes(modelData.id) : root.chosenTools.includes(modelData.id)
-                            enabled:!toolItem.automatic
-                            opacity:1
-                            Layout.fillWidth:true
-                            onToggled:root.toggleTool(modelData.id,checked)
+                        id: formBody
+                        width: formScroll.availableWidth
+                        height: Math.max(implicitHeight, formScroll.availableHeight)
+                        spacing: 20 * createDialog.unit
+                        GridLayout {
+                            visible: !createDialog.writing
+                            Layout.fillWidth: true
+                            columns: formBody.width < 510 * createDialog.unit ? 1 : 2
+                            columnSpacing: 18 * createDialog.unit
+                            rowSpacing: 16 * createDialog.unit
+                            ColumnLayout {
+                                visible: !root.switchOnly
+                                Layout.fillWidth: true; Layout.preferredWidth: 3
+                                spacing: 8 * createDialog.unit
+                                LabelText { id: nameLabel; text: Umeko.I18n.t("名称"); font.weight: Font.Medium }
+                                Field {
+                                    id: nameInput
+                                    objectName: "globalAgentName"
+                                    Accessible.name: nameLabel.text
+                                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                                    implicitHeight: 42 * createDialog.unit
+                                    placeholderText: Umeko.I18n.t("留空使用人物名")
+                                    maximumLength: 60
+                                    background: Rectangle {
+                                        radius: 8; color: root.c.surface
+                                        border.color: nameInput.activeFocus ? root.c.accent : root.c.line
+                                    }
+                                }
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true; Layout.preferredWidth: 4
+                                spacing: 8 * createDialog.unit
+                                LabelText { text: Umeko.I18n.t("成员模型"); font.weight: Font.Medium }
+                                Umeko.ModelSelectorButton {
+                                    id: formModelButton
+                                    objectName: "globalAgentModel"
+                                    Layout.fillWidth: true; Layout.minimumWidth: 0
+                                    Layout.preferredHeight: 42 * createDialog.unit
+                                    sideModel: root.formModel
+                                    chooserVisible: formModelPopup.visible
+                                    quiet: false
+                                    contentItem: RowLayout {
+                                        LabelText {
+                                            Layout.leftMargin: 12 * createDialog.unit
+                                            Layout.fillWidth: true; Layout.minimumWidth: 0
+                                            text: formModelButton.accessibleLabel
+                                        }
+                                        Umeko.Glyph {
+                                            Layout.rightMargin: 12 * createDialog.unit
+                                            Layout.preferredWidth: 14 * createDialog.unit
+                                            Layout.preferredHeight: Layout.preferredWidth
+                                            name: formModelButton.chooserVisible ? "chevron-up" : "chevron-down"
+                                        }
+                                    }
+                                    onClicked: formModelPopup.toggle()
+                                }
+                                Umeko.ModelPopup {
+                                    id: formModelPopup
+                                    objectName: "globalAgentSettingsModelPopup"
+                                    parent: formModelButton
+                                    scopedModel: root.formModel
+                                    openBelow: anchorPosition.y < (anchorWindow?.height || 0) / 2
+                                    onModelRequested: (provider, alias) => {
+                                        const route = root.state.models.find(row => row.id === alias && row.providerID === provider)
+                                        if (route) root.selectFormModel(route, root.formEffort)
+                                    }
+                                    onEffortRequested: effort => root.formEffort = effort
+                                    onGroupRequested: root.selectFormModel(root.state.models.find(row => row.group), "off")
+                                    onConfigure: { createDialog.close(); root.sdk.openAgentProviderSettings() }
+                                }
+                            }
                         }
-                        LabelText {
-                            text:modelData.description;color:root.c.muted;Layout.fillWidth:true
-                            font.pixelSize:11*root.sdk.scale;wrapMode:Text.Wrap;elide:Text.ElideNone
+                        ColumnLayout {
+                            visible: !root.switchOnly && !createDialog.writing
+                            Layout.fillWidth: true
+                            spacing: 8 * createDialog.unit
+                            LabelText { text: Umeko.I18n.t("形象"); font.weight: Font.Medium }
+                            GridView {
+                                id: portraits
+                                objectName: "globalAgentPortraits"
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Math.min(2 * cellHeight, Math.ceil(count / columns) * cellHeight)
+                                readonly property int columns: Math.max(1, Math.min(7, Math.floor(width / (86 * createDialog.unit))))
+                                cellWidth: Math.floor(width / columns)
+                                cellHeight: 98 * createDialog.unit
+                                clip: true
+                                model: root.state.appearances
+                                currentIndex: (model || []).findIndex(row => row.id === root.chosenCharacter)
+                                ScrollBar.vertical: ScrollBar {}
+                                delegate: Button {
+                                    id: portrait
+                                    required property var modelData
+                                    objectName: "globalAgentPortrait_" + modelData.id
+                                    width: portraits.cellWidth - 6 * createDialog.unit
+                                    height: portraits.cellHeight - 6 * createDialog.unit
+                                    text: Umeko.I18n.t(modelData.name)
+                                    checked: root.chosenCharacter === modelData.id
+                                    onClicked: root.chosenCharacter = modelData.id
+                                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                                    background: Rectangle {
+                                        radius: 10
+                                        color: portrait.checked ? root.c.accentBg : portrait.hovered ? root.c.hover : root.c.bg
+                                        border.color: portrait.checked || portrait.visualFocus ? root.c.accent : "transparent"
+                                    }
+                                    contentItem: Column {
+                                        spacing: 5 * createDialog.unit
+                                        topPadding: 4 * createDialog.unit
+                                        Image {
+                                            anchors.horizontalCenter: parent.horizontalCenter
+                                            source: portrait.modelData.portrait
+                                            width: 52 * createDialog.unit; height: width
+                                            fillMode: Image.PreserveAspectFit
+                                            sourceSize.width: width * 2; sourceSize.height: height * 2
+                                        }
+                                        LabelText {
+                                            text: portrait.text
+                                            font.pixelSize: 12 * createDialog.unit
+                                            color: portrait.checked ? root.c.accent : root.c.ink
+                                            font.weight: portrait.checked ? Font.DemiBold : Font.Normal
+                                            width: parent.width
+                                            horizontalAlignment: Text.AlignHCenter
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        ColumnLayout {
+                            visible: !root.switchOnly
+                            Layout.fillWidth: true; Layout.fillHeight: true
+                            spacing: 8 * createDialog.unit
+                            RowLayout {
+                                LabelText { id: roleLabel; text: Umeko.I18n.t("职责与偏好"); font.weight: Font.Medium }
+                                Item { Layout.fillWidth: true }
+                                LabelText {
+                                    text: instructions.length + " / 8000"
+                                    color: instructions.length > 8000 ? root.c.danger : root.c.muted
+                                    font.pixelSize: 12 * createDialog.unit
+                                }
+                                Umeko.ActionButton {
+                                    objectName: "expandGlobalAgentInstructions"
+                                    quiet: true
+                                    glyph: createDialog.writing ? "minus" : "expand"
+                                    hint: createDialog.writing ? Umeko.I18n.t("收起") : Umeko.I18n.t("展开编辑")
+                                    Accessible.name: hint
+                                    Layout.preferredWidth: 26 * createDialog.unit
+                                    Layout.preferredHeight: Layout.preferredWidth
+                                    onClicked: {
+                                        createDialog.writing = !createDialog.writing
+                                        instructions.forceActiveFocus()
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                Layout.fillWidth: true; Layout.fillHeight: true
+                                implicitHeight: 138 * createDialog.unit
+                                radius: 8; color: root.c.surface
+                                border.color: instructions.activeFocus ? root.c.accent : root.c.line
+                                ScrollView {
+                                    anchors.fill: parent; anchors.margins: 6
+                                    clip: true
+                                    TextArea {
+                                        id: instructions
+                                        objectName: "globalAgentInstructions"
+                                        Accessible.name: roleLabel.text
+                                        placeholderText: Umeko.I18n.t("描述它的任务、工作方式或回复风格（可选）")
+                                        padding: 6 * createDialog.unit
+                                        color: root.c.ink; placeholderTextColor: root.c.muted
+                                        wrapMode: TextArea.Wrap; font.pixelSize: 14 * createDialog.unit
+                                        background: null
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                ScrollBar.vertical:ScrollBar {}
+                AgentCatalog {
+                    id: skillPage
+                    host: root; skills: true
+                    actions: [
+                        Umeko.ActivitySpinner { visible: root.skillWorking; running: visible },
+                        Umeko.ActionButton {
+                            objectName: "importGlobalAgentSkill"
+                            text: Umeko.I18n.t("导入")
+                            glyph: "plus"
+                            enabled: !root.skillWorking
+                            onClicked: skillImportMenu.openAt(Qt.point(width - skillImportMenu.width, height + 4))
+                            Umeko.FloatingMenu {
+                                id: skillImportMenu
+                                objectName: "globalAgentSkillImportMenu"
+                                transformOrigin: Popup.TopRight
+                                implicitWidth: Math.ceil(Math.max(folderAction.implicitWidth, archiveAction.implicitWidth) + leftPadding + rightPadding)
+                                Umeko.ContextAction {
+                                    id: folderAction
+                                    objectName: "globalAgentImportFolder"
+                                    text: Umeko.I18n.t("从文件夹导入…")
+                                    glyph: "folder"
+                                    onTriggered: skillFolderPicker.open()
+                                }
+                                Umeko.ContextAction {
+                                    id: archiveAction
+                                    objectName: "globalAgentImportArchive"
+                                    text: Umeko.I18n.t("从压缩包导入…")
+                                    glyph: "archive"
+                                    onTriggered: skillFilePicker.open()
+                                }
+                            }
+                        }
+                    ]
+                }
+                AgentCatalog {
+                    id: toolPage
+                    host: root; skills: false
+                    actions: [
+                        Umeko.ActionButton {
+                            objectName: "selectAllGlobalAgentTools"
+                            text: Umeko.I18n.t("全选")
+                            enabled: toolPage.matchingTools.some(tool => !root.chosenTools.includes(tool.id))
+                            onClicked: {
+                                const ids = new Set(root.chosenTools.concat(toolPage.matchingTools.map(tool => tool.id)))
+                                root.chosenTools = root.nativeToolCatalog.filter(tool => ids.has(tool.id)).map(tool => tool.id)
+                            }
+                        },
+                        Umeko.ActionButton {
+                            objectName: "resetGlobalAgentTools"
+                            text: Umeko.I18n.t("恢复默认")
+                            enabled: !toolPage.query && root.chosenTools.length > 0
+                            onClicked: root.chosenTools = []
+                        }
+                    ]
+                }
             }
-            RowLayout {Layout.fillWidth:true
-                SmallButton {objectName:"resetGlobalAgentTools";text:Umeko.I18n.t("恢复默认");enabled:root.chosenTools.length>0;onClicked:root.chosenTools=[]}
-                Item {Layout.fillWidth:true}
-                SmallButton {objectName:"doneGlobalAgentTools";text:Umeko.I18n.t("完成");primary:true;onClicked:toolsDialog.close()}
+            LabelText {
+                objectName: "globalAgentSkillError"
+                visible: createDialog.tab === 1 && !!text
+                text: root.skillError
+                color: root.c.danger
+                Layout.fillWidth: true; Layout.leftMargin: createDialog.inset; Layout.rightMargin: createDialog.inset
+                Layout.bottomMargin: 10; wrapMode: Text.Wrap; elide: Text.ElideNone
+            }
+            LabelText {
+                id: formError
+                visible: !!text
+                color: root.c.danger
+                Layout.fillWidth: true; Layout.leftMargin: createDialog.inset; Layout.rightMargin: createDialog.inset
+                Layout.bottomMargin: 10; wrapMode: Text.Wrap; elide: Text.ElideNone
+            }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.c.line }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: createDialog.inset; Layout.rightMargin: createDialog.inset
+                Layout.topMargin: 15 * createDialog.unit; Layout.bottomMargin: 15 * createDialog.unit
+                spacing: 10 * createDialog.unit
+                Umeko.ActionButton {
+                    objectName: "globalAgentMoreActions"
+                    visible: !!root.editing && !(root.switchOnly && root.editingBuiltin)
+                    quiet: true; glyph: "more"
+                    text: Umeko.I18n.t("更多操作")
+                    onClicked: moreActions.openAt(Qt.point(0, -moreActions.height - 4))
+                    Umeko.FloatingMenu {
+                        id: moreActions
+                        objectName: "globalAgentActionsMenu"
+                        transformOrigin: Popup.BottomLeft
+                        Umeko.ContextAction {
+                            objectName: "clearGlobalAgentHistory"
+                            visible: !root.switchOnly
+                            text: Umeko.I18n.t("清空聊天记录")
+                            glyph: "clock"
+                            onTriggered: {
+                                root.clearHistoryId = root.editing
+                                root.clearHistoryError = ""
+                                clearHistoryDialog.open()
+                            }
+                        }
+                        Umeko.ContextAction {
+                            objectName: "deleteGlobalAgentButton"
+                            visible: !root.editingBuiltin
+                            text: Umeko.I18n.t("删除全局智能体")
+                            destructive: true; glyph: "trash"
+                            onTriggered: { root.deleteId = root.editing; deleteDialog.open() }
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                Umeko.ActionButton {
+                    text: Umeko.I18n.t("取消")
+                    Layout.minimumWidth: 78 * createDialog.unit
+                    onClicked: createDialog.close()
+                }
+                Umeko.ActionButton {
+                    objectName: "confirmCreateGlobalAgent"
+                    text: root.switchOnly ? Umeko.I18n.t("应用模型")
+                        : root.editing ? Umeko.I18n.t("保存") : Umeko.I18n.t("创建")
+                    Layout.minimumWidth: 86 * createDialog.unit
+                    primary: true; enabled: !root.formSubmitting
+                    onClicked: root.submitForm()
+                }
             }
         }
     }
-    Menu {
-        id:skillImportMenu
-        padding:6
-        background:Rectangle {radius:12;color:root.c.surface;border.color:root.c.line}
-        delegate:MenuItem {
-            id:importItem
-            implicitHeight:36;leftPadding:12;rightPadding:12
-            contentItem:Text {text:importItem.text;color:root.c.ink;font.pixelSize:13*root.sdk.scale;verticalAlignment:Text.AlignVCenter}
-            background:Rectangle {radius:8;color:importItem.highlighted?root.c.hover:"transparent"}
-        }
-        MenuItem {text:Umeko.I18n.t("从文件夹导入…");onTriggered:skillFolderPicker.open()}
-        MenuItem {text:Umeko.I18n.t("从压缩包导入…");onTriggered:skillFilePicker.open()}
+    NativeDialogs.FolderDialog {
+        id: skillFolderPicker
+        objectName: "globalAgentSkillFolderPicker"
+        title: Umeko.I18n.t("导入 Skill 文件夹")
+        onAccepted: root.loadSkills("importSkills", {source: selectedFolder.toString()})
     }
-    NativeDialogs.FolderDialog {id:skillFolderPicker;title:Umeko.I18n.t("导入 Skill 文件夹");onAccepted:root.loadSkills("importSkills",{source:selectedFolder.toString()})}
-    NativeDialogs.FileDialog {id:skillFilePicker;title:Umeko.I18n.t("导入 Skill 压缩包");nameFilters:["Skills (*.zip *.skill)"];onAccepted:root.loadSkills("importSkills",{source:selectedFile.toString()})}
+    NativeDialogs.FileDialog {
+        id: skillFilePicker
+        objectName: "globalAgentSkillFilePicker"
+        title: Umeko.I18n.t("导入 Skill 压缩包")
+        nameFilters: ["Skills (*.zip *.skill)"]
+        onAccepted: root.loadSkills("importSkills", {source: selectedFile.toString()})
+    }
     Dialog {
         id: clearHistoryDialog
+        parent: Overlay.overlay
         objectName: "clearGlobalAgentHistoryDialog"
         anchors.centerIn: parent
-        width: Math.min(380, root.width - 28)
+        width: Math.min(380, parent.width - 28)
         modal: true; padding: 20
         background: Rectangle {radius:16;color:root.c.surface;border.color:root.c.line}
         contentItem: ColumnLayout {
@@ -887,7 +1146,7 @@ Rectangle {
         }
     }
     Dialog {
-        id:deleteDialog;anchors.centerIn:parent;width:Math.min(380,root.width-28);modal:true;padding:20
+        id:deleteDialog;parent:Overlay.overlay;anchors.centerIn:parent;width:Math.min(380,parent.width-28);modal:true;padding:20
         background:Rectangle {radius:16;color:root.c.surface;border.color:root.c.line}
         contentItem:ColumnLayout {spacing:18
             LabelText {text:Umeko.I18n.t("删除这个全局智能体？\n正在运行的任务会停止，原始上下文文件会保留。");wrapMode:Text.Wrap;elide:Text.ElideNone;Layout.fillWidth:true}
