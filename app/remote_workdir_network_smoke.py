@@ -7,7 +7,7 @@ import time
 from PySide6.QtTest import QTest
 
 from .remote_environments_smoke import Acceptance
-from .remote_network_screenshots import NetworkSettingsShots
+from .remote_network_screenshots import NetworkSettingsShots, open_remote_picker
 
 CURL = 'curl.exe -fsSL --connect-timeout 10 --max-time 35 https://github.com/robots.txt -o '
 
@@ -111,8 +111,7 @@ def run_network(runner):
     clients = runner.directory / 'ssh-control/clients.jsonl'
     window = runner.engine.rootObjects()[0]
     previous_page = window.property('page')
-    shots.open_settings()
-    shots.place_card()
+    picker = open_remote_picker(window, manage=True)
     rows = [json.loads(line) for line in clients.read_text(encoding='utf-8').splitlines()]
     owned = [row for row in rows if row.get('tunnel') and
              Acceptance.pid_alive(row['ownerPid']) and Acceptance.pid_alive(row['pid'])]
@@ -130,6 +129,7 @@ def run_network(runner):
     runner.wait(first_retry_visible, 25, 'first visible retry and time')
     first_retry = retry_text()
     runner.note('workspace-retry-visible', text=first_retry, killedPids=[row['pid'] for row in stopped])
+    picker.close()
     window.setProperty('page', previous_page)
     tool(CURL + 'curl-reconnected.txt', 'reconnected curl')
     verify('curl-reconnected.txt')

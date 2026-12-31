@@ -53,6 +53,8 @@ class RemoteEnvironments:
         self.store = store
         self.changed = changed
         self.connections = {}
+        # Only the authentication choice survives a desktop restart.
+        self._passwords = {}
 
     def configured(self):
         saved = self.store.data.get('remoteEnvironments')
@@ -67,7 +69,9 @@ class RemoteEnvironments:
                 continue
             entry = {key: item[key] for key in ('name', 'host', 'platform')}
             identity_file = item.get('identityFile')
-            if isinstance(identity_file, str) and identity_file.strip():
+            if item.get('authMode') == 'password':
+                entry['authMode'] = 'password'
+            elif isinstance(identity_file, str) and identity_file.strip():
                 entry['identityFile'] = identity_file.strip()
             result.append(entry)
         return result
@@ -79,13 +83,19 @@ class RemoteEnvironments:
             states = list(self.connections.get(identity, {}).values())
             status = next((status for state in ('connected', 'reconnecting', 'connecting', 'error', 'disconnected')
                            for status in reversed(states) if status['state'] == state), {'state': 'disconnected'})
-            base = {key: item[key] for key in ('name', 'host', 'platform')}
-            if 'identityFile' in item:
-                base['identityFile'] = item['identityFile']
+            base = dict(item)
+            if item.get('authMode') == 'password':
+                base['passwordRequired'] = identity not in self._passwords
             rows.append(base | status)
         return rows
 
-    def add(self, name, host, platform, identity_file=''):
+    def ssh_password_reply(self, event):
+        """Private SSH transport reply. Never expose this through desktop tools or rows()."""
+        identity = tuple(event.get(key) for key in ('name', 'host', 'platform'))
+        password = self._passwords.get(identity) if all(isinstance(k, str) for k in identity) else None
+        return {'type': 'remote_ssh_password_reply', 'id': event.get('id'), 'password': password or ''}
+
+    def add(self, name, host, platform, identity_file='', *, password=None):
         if not _NAME.fullmatch(name):
             raise ValueError('Use a unique environment name made of letters, numbers, dots, dashes or underscores.')
         if not valid_ssh_target(host):
@@ -96,18 +106,28 @@ class RemoteEnvironments:
         environments = self.configured()
         existing = next((item for item in environments if item['name'] == name), None)
         item = {'name': name, 'host': host, 'platform': platform}
-        if clean_identity:
+        if password is not None:
+            if not password or clean_identity:
+                raise ValueError('请输入 SSH 登录密码')
+            item['authMode'] = 'password'
+        elif clean_identity:
             item['identityFile'] = clean_identity
-        if existing:
-            if any(existing[key] != item[key] for key in ('name', 'host', 'platform')):
-                raise ValueError('This environment name already exists.')
-            if clean_identity and existing.get('identityFile') != clean_identity:
-                self.store.data['remoteEnvironments'] = [item if row['name'] == name else row for row in environments]
-                self.store.save()
-                self.changed()
-        else:
-            self.store.data['remoteEnvironments'] = [*environments, item]
+        if existing and any(existing[key] != item[key] for key in ('name', 'host', 'platform')):
+            raise ValueError('This environment name already exists.')
+        if existing and not (clean_identity or password):
+            return next(row for row in self.rows() if row['name'] == name)
+        if existing != item:
+            self.store.data['remoteEnvironments'] = (
+                [item if row['name'] == name else row for row in environments] if existing else [*environments, item])
             self.store.save()
+        identity = (name, host, platform)
+        if password:
+            self._passwords[identity] = password
+        else:
+            self._passwords.pop(identity, None)
+        if existing != item:
+            self.connections.pop(identity, None)
+        if existing != item or password:
             self.changed()
         return next(row for row in self.rows() if row['name'] == name)
 
@@ -119,6 +139,7 @@ class RemoteEnvironments:
         self.store.data['remoteEnvironments'] = [item for item in environments if item['name'] != name]
         self.store.save()
         self.connections.pop((item['name'], item['host'], item['platform']), None)
+        self._passwords.pop((item['name'], item['host'], item['platform']), None)
         self.changed()
 
     def observe(self, source, event):

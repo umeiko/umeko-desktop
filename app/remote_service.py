@@ -1,6 +1,6 @@
 """Lazy-started persistent Node helper for desktop-level remote operations.
 
-Serves WorkspacePicker, DesktopSettings add/test, and the plugin WorkspaceExecutor
+Serves WorkspacePicker browsing and machine management, and the plugin WorkspaceExecutor
 even when no Pi session is active. Emits live connection state to RemoteEnvironments.
 """
 from __future__ import annotations
@@ -117,12 +117,15 @@ class RemoteServiceClient:
                 if not isinstance(event, dict):
                     continue
                 kind = event.get('type')
-                if kind == 'runtimeLease':
+                if kind == 'remote_ssh_password':
+                    reply = self._controller._remote_environments.ssh_password_reply(event)
+                elif kind == 'runtimeLease':
                     try:
                         result = {'ok': True, **self._lease_request(manager, owner, event)}
                     except (ValueError, RuntimeError) as error:
                         result = {'ok': False, 'error': str(error)}
                     reply = {'type': 'runtimeLeaseReply', 'id': event.get('id'), 'result': result}
+                if kind in ('runtimeLease', 'remote_ssh_password'):
                     try:
                         with self._write_lock:
                             process.stdin.write((json.dumps(reply) + '\n').encode('utf-8'))

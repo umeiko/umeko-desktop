@@ -3,7 +3,6 @@ import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Window
-import "remoteConnectionStatus.js" as RemoteStatus
 
 Column {
     id: root
@@ -21,19 +20,16 @@ Column {
     readonly property var externalPiStatus: backend.externalPiStatus || ({})
     readonly property var webNetwork: backend.cowork ? backend.cowork.webNetwork : null
     readonly property bool remoteWorkspaceEnabled: backend.desktopSettings.remoteWorkspaceEnabled === true
-    onRemoteWorkspaceEnabledChanged: if (startupSettingsReady && visible && remoteWorkspaceEnabled) backend.refreshSshConfigHosts()
     onExternalPiEnabledChanged: if (startupSettingsReady && visible && externalPiEnabled) backend.refreshExternalPi()
     Component.onCompleted: {
         startupSettingsReady = true
         if (visible) {
             if (root.showGeneral) backend.loginStartup.refresh()
-            if (root.showEnvironment && remoteWorkspaceEnabled) backend.refreshSshConfigHosts()
             if (root.showEnvironment && externalPiEnabled) backend.refreshExternalPi()
         }
     }
     onVisibleChanged: if (startupSettingsReady && visible) {
         if (root.showGeneral) backend.loginStartup.refresh()
-        if (root.showEnvironment && remoteWorkspaceEnabled) backend.refreshSshConfigHosts()
         if (root.showEnvironment && externalPiEnabled) backend.refreshExternalPi()
     }
     component GroupHeading: Text {
@@ -689,55 +685,75 @@ Column {
     }
     SectionCard {
         width: parent.width
-        RowLayout {
+        ColumnLayout {
             width: parent.width
             spacing: 12
-            ColumnLayout {
+            RowLayout {
                 Layout.fillWidth: true
-                spacing: 4
+                spacing: 12
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text {
+                        Layout.fillWidth: true
+                        text: I18n.t("远程工作区设置")
+                        color: Theme.ink
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(14)
+                        font.weight: Font.DemiBold
+                        wrapMode: Text.Wrap
+                    }
+                    Text {
+                        objectName: "remoteEngineStartupHint"
+                        Layout.fillWidth: true
+                        visible: root.remoteWorkspaceEnabled
+                        text: I18n.t("启动后在后台下载远程引擎到本机。仅在连接时部署到服务器。")
+                        color: Theme.muted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(12)
+                        wrapMode: Text.Wrap
+                    }
+                }
+                ActionButton {
+                    objectName: "openRemoteEngineCapabilities"
+                    visible: root.remoteWorkspaceEnabled
+                    text: I18n.t("管理远程引擎")
+                    onClicked: root.Window.window.openLocalCapabilities("remote-engine")
+                }
+                Toggle {
+                    objectName: "desktopRemoteWorkspaceEnabled"
+                    checked: root.remoteWorkspaceEnabled
+                    Accessible.name: I18n.t("远程工作区设置")
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => root.remoteWorkspaceEnabled)
+                        backend.saveDesktopSettings(JSON.stringify({remoteWorkspaceEnabled: value}))
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: root.remoteWorkspaceEnabled
                 Text {
                     Layout.fillWidth: true
-                    text: I18n.t("远程工作区设置")
+                    text: I18n.t("服务器无法访问外网时使用本机网络")
                     color: Theme.ink
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(14)
-                    font.weight: Font.DemiBold
+                    font.pixelSize: Theme.font(13)
                     wrapMode: Text.Wrap
                 }
-                Text {
-                    objectName: "remoteEngineStartupHint"
-                    Layout.fillWidth: true
-                    visible: root.remoteWorkspaceEnabled
-                    text: I18n.t("启动后在后台下载远程引擎到本机。仅在连接时部署到服务器。")
-                    color: Theme.muted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(12)
-                    wrapMode: Text.Wrap
-                }
-            }
-            ActionButton {
-                objectName: "openRemoteEngineCapabilities"
-                visible: root.remoteWorkspaceEnabled
-                text: I18n.t("管理远程引擎")
-                onClicked: root.Window.window.openLocalCapabilities("remote-engine")
-            }
-            Toggle {
-                objectName: "desktopRemoteWorkspaceEnabled"
-                checked: root.remoteWorkspaceEnabled
-                Accessible.name: I18n.t("远程工作区设置")
-                onClicked: {
-                    const value = checked
-                    checked = Qt.binding(() => root.remoteWorkspaceEnabled)
-                    backend.saveDesktopSettings(JSON.stringify({remoteWorkspaceEnabled: value}))
+                Toggle {
+                    objectName: "remoteNetworkSharingToggle"
+                    checked: backend.remoteNetworkEnabled !== false
+                    Accessible.name: I18n.t("服务器无法访问外网时使用本机网络")
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(function() { return backend.remoteNetworkEnabled !== false })
+                        backend.setRemoteNetworkEnabled(value)
+                    }
                 }
             }
         }
-    }
-    Loader {
-        width: parent.width
-        active: root.remoteWorkspaceEnabled
-        visible: active
-        sourceComponent: remoteEnvironmentSettings
     }
     SectionCard {
         id: subagentLimit
@@ -905,383 +921,5 @@ Column {
         active: false
         sourceComponent: CoworkWebNetworkDialog { network: root.webNetwork }
         onLoaded: item.open()
-    }
-    Component {
-        id: remoteEnvironmentSettings
-        SectionCard {
-        objectName: "remoteWorkspaceEnvironmentSettings"
-        ColumnLayout {
-            id: remoteSettingsSection
-            width: parent.width
-            spacing: 12
-            property bool addingRemote: false
-            property string addReqId: ""
-            property string remoteActionMessage: ""
-            property string testingName: ""
-            property string testReqId: ""
-
-            Connections {
-                target: backend
-                ignoreUnknownSignals: true
-                function onRemoteAddHostFinished(reqId, result) {
-                    if (reqId !== remoteSettingsSection.addReqId) return
-                    remoteSettingsSection.addingRemote = false
-                    remoteSettingsSection.addReqId = ""
-                    if (result.ok) {
-                        remoteHostInput.clear()
-                        remotePortInput.clear()
-                        remoteSettingsSection.remoteActionMessage = ""
-                    } else {
-                        remoteSettingsSection.remoteActionMessage = result.error || I18n.t("无法添加远程机器")
-                    }
-                }
-                function onRemoteTestFinished(reqId, result) {
-                    if (reqId !== remoteSettingsSection.testReqId) return
-                    remoteSettingsSection.testingName = ""
-                    remoteSettingsSection.testReqId = ""
-                    if (result.ok) {
-                        remoteSettingsSection.remoteActionMessage = ""
-                    } else {
-                        remoteSettingsSection.remoteActionMessage = result.error || I18n.t("连接失败")
-                    }
-                }
-            }
-
-            Text {
-                text: I18n.t("远程环境")
-                color: Theme.ink
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(14)
-                font.weight: Font.DemiBold
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Text {
-                    Layout.fillWidth: true
-                    text: I18n.t("服务器无法访问外网时使用本机网络")
-                    color: Theme.ink
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(13)
-                    wrapMode: Text.Wrap
-                }
-                Toggle {
-                    objectName: "remoteNetworkSharingToggle"
-                    checked: backend.remoteNetworkEnabled !== false
-                    Accessible.name: I18n.t("服务器无法访问外网时使用本机网络")
-                    onClicked: {
-                        const value = checked
-                        checked = Qt.binding(function() { return backend.remoteNetworkEnabled !== false })
-                        backend.setRemoteNetworkEnabled(value)
-                    }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                SshAddressField {
-                    id: remoteHostInput
-                    objectName: "remoteEnvironmentHostInput"
-                    enabled: !remoteSettingsSection.addingRemote
-                    onTextEdited: remoteSettingsSection.remoteActionMessage = ""
-                    onAccepted: if (remoteAddButton.enabled) remoteAddButton.clicked()
-                }
-                SshPortField {
-                    id: remotePortInput
-                    objectName: "remoteEnvironmentPortInput"
-                    hostText: remoteHostInput.address
-                    enabled: !remoteSettingsSection.addingRemote
-                    onTextEdited: remoteSettingsSection.remoteActionMessage = ""
-                    onAccepted: if (remoteAddButton.enabled) remoteAddButton.clicked()
-                }
-                Picker {
-                    id: remotePlatformInput
-                    objectName: "remoteEnvironmentPlatformInput"
-                    Layout.preferredWidth: Math.max(112, Math.ceil(platformMetrics.advanceWidth(remotePlatformInput.displayText)) + 44)
-                    implicitHeight: Theme.control(36)
-                    leftPadding: 10; rightPadding: 26
-                    model: [I18n.t("自动检测"), "Linux", "Windows"]
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(13)
-                    FontMetrics { id: platformMetrics; font: remotePlatformInput.font }
-                    indicator: Glyph { name: "chevron-down"; width: Theme.icon(13); height: width; x: parent.width - width - 8; y: (parent.height - height) / 2; color: Theme.muted }
-                }
-                Button {
-                    id: remoteAddButton
-                    objectName: "remoteEnvironmentAddButton"
-                    implicitHeight: Theme.control(36)
-                    leftPadding: 14; rightPadding: 14
-                    enabled: !remoteSettingsSection.addingRemote && remotePortInput.endpoint.length > 0
-                    hoverEnabled: true
-                    HoverHandler { cursorShape: Qt.PointingHandCursor }
-                    background: Rectangle { radius: 8; color: parent.enabled ? Theme.button : Theme.hover; opacity: parent.enabled ? 1.0 : 0.5 }
-                    contentItem: Text {
-                        text: remoteSettingsSection.addingRemote ? I18n.t("添加中…") : I18n.t("添加")
-                        color: parent.enabled ? Theme.buttonText : Theme.muted
-                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
-                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                    }
-                    onClicked: {
-                        const host = remotePortInput.endpoint
-                        if (!host) return
-                        const platform = remotePlatformInput.currentIndex === 1 ? "linux" : remotePlatformInput.currentIndex === 2 ? "windows" : ""
-                        remoteSettingsSection.addingRemote = true
-                        remoteSettingsSection.remoteActionMessage = ""
-                        remoteSettingsSection.addReqId = backend.addRemoteEnvironment("", host, platform)
-                    }
-                }
-            }
-            Text {
-                objectName: "remoteEnvironmentActionError"
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: remoteHostInput.errorText || remotePortInput.errorText || remoteSettingsSection.remoteActionMessage
-                textFormat: Text.PlainText
-                wrapMode: Text.WrapAnywhere
-                color: Theme.danger
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(12)
-            }
-            Text {
-                Layout.fillWidth: true
-                text: I18n.t("请按「用户名@IP 地址」填写，使用你登录远程机器时的用户名。")
-                color: Theme.muted
-                wrapMode: Text.Wrap
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(13)
-            }
-            Repeater {
-                model: backend.remoteEnvironments
-                RowLayout {
-                    id: environmentRow
-                    required property var modelData
-                    property double clock: Date.now()
-                    readonly property bool prolongedOutage: modelData.state === "reconnecting"
-                        && !!modelData.outageNoticeAt && clock >= modelData.outageNoticeAt
-                    Layout.fillWidth: true
-                    spacing: 12
-                    Timer {
-                        interval: 1000
-                        repeat: true
-                        running: environmentRow.modelData.state === "reconnecting"
-                            && !!environmentRow.modelData.outageNoticeAt && !environmentRow.prolongedOutage
-                        onTriggered: environmentRow.clock = Date.now()
-                    }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 3
-                        Text {
-                            Layout.fillWidth: true
-                            text: modelData.name
-                            wrapMode: Text.Wrap
-                            color: Theme.ink
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(13)
-                        }
-                        Text {
-                            Layout.fillWidth: true
-                            text: modelData.host + " · " + modelData.platform
-                            wrapMode: Text.Wrap
-                            color: Theme.muted
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(12)
-                        }
-                        Text {
-                            objectName: "remoteEnvironmentNetwork_" + modelData.name
-                            Layout.fillWidth: true
-                            visible: modelData.state === "connected" && !!modelData.networkStatus
-                            text: I18n.t(modelData.networkStatus ? modelData.networkStatus.message : "")
-                            color: Theme.muted
-                            wrapMode: Text.Wrap
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(12)
-                        }
-                        Text {
-                            id: sshClientLabel
-                            objectName: "remoteEnvironmentSshClient_" + modelData.name
-                            readonly property string executable: String(modelData.sshClient || "")
-                            Layout.fillWidth: true
-                            visible: executable.length > 0
-                            text: I18n.t("SSH 客户端：") + executable.split(/[\\/]/).pop()
-                            color: Theme.muted
-                            wrapMode: Text.WrapAnywhere
-                            textFormat: Text.PlainText
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(12)
-                            HoverHandler { id: sshClientHover }
-                            ToolTip.visible: sshClientHover.hovered
-                            ToolTip.text: sshClientLabel.executable
-                        }
-                        ColumnLayout {
-                            id: envProgressBox
-                            objectName: "remoteEnvironmentProgress_" + modelData.name
-                            readonly property var connStatus: RemoteStatus.describe(modelData, false)
-                            Layout.fillWidth: true
-                            visible: modelData.state === "connecting" || (modelData.state === "reconnecting" && (connStatus.progress >= 0 || connStatus.phaseText.length > 0))
-                            spacing: 4
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 8
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: I18n.t(envProgressBox.connStatus.phaseText || envProgressBox.connStatus.text)
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
-                                    color: Theme.muted
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.font(11.5)
-                                }
-                                Text {
-                                    visible: envProgressBox.connStatus.percent >= 0
-                                    text: envProgressBox.connStatus.percent + "%"
-                                    color: Theme.accent
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.font(11.5)
-                                    font.weight: Font.DemiBold
-                                }
-                            }
-                            Rectangle {
-                                Layout.fillWidth: true
-                                height: 5
-                                radius: 2.5
-                                color: Theme.line
-                                clip: true
-                                Rectangle {
-                                    visible: envProgressBox.connStatus.progress >= 0
-                                    height: parent.height
-                                    radius: 2.5
-                                    color: Theme.accent
-                                    width: Math.max(parent.height, parent.width * Math.max(0, Math.min(1, envProgressBox.connStatus.progress)))
-                                    Behavior on width { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-                                }
-                                Rectangle {
-                                    visible: envProgressBox.connStatus.progress < 0
-                                    width: Math.max(36, parent.width * 0.3)
-                                    height: parent.height
-                                    radius: 2.5
-                                    color: Theme.accent
-                                    property real phase: 0
-                                    x: (parent.width + width) * phase - width
-                                    NumberAnimation on phase {
-                                        running: envProgressBox.visible && envProgressBox.connStatus.progress < 0
-                                        from: 0; to: 1; duration: 1200; loops: Animation.Infinite
-                                        easing.type: Easing.InOutQuad
-                                    }
-                                }
-                            }
-                        }
-                        Text {
-                            objectName: "remoteEnvironmentRetry_" + modelData.name
-                            Layout.fillWidth: true
-                            visible: modelData.state === "reconnecting"
-                            text: (modelData.attempt ? I18n.t("第 %1 次重试").arg(modelData.attempt) : I18n.t("正在重新连接"))
-                                  + (modelData.nextRetryAt ? " · " + I18n.t("下次重试：%1").arg(Qt.formatDateTime(new Date(modelData.nextRetryAt), "hh:mm:ss"))
-                                     : modelData.retryAfterMs ? " · " + I18n.t("%1 秒后重试").arg(Math.ceil(modelData.retryAfterMs / 1000)) : "")
-                            color: Theme.muted
-                            wrapMode: Text.Wrap
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(12)
-                        }
-                        Text {
-                            objectName: "remoteEnvironmentOutage_" + modelData.name
-                            Layout.fillWidth: true
-                            visible: environmentRow.prolongedOutage
-                            text: I18n.t("服务器暂时无法访问，Umeko 会在后台继续重试。")
-                            color: Theme.muted
-                            wrapMode: Text.Wrap
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(12)
-                        }
-                        Text {
-                            objectName: "remoteEnvironmentError_" + modelData.name
-                            Layout.fillWidth: true
-                            visible: modelData.state === "error" && text.length > 0
-                            text: modelData.message || modelData.sshError || ""
-                            color: Theme.muted
-                            wrapMode: Text.WrapAnywhere
-                            textFormat: Text.PlainText
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(12)
-                        }
-                        RowLayout {
-                            visible: modelData.state === "error" && !!(modelData.missingEngine && modelData.missingEngine.assetId)
-                            spacing: 8
-                            ActionButton {
-                                objectName: "remoteEnvironmentDownloadEngine_" + modelData.name
-                                readonly property string engineId: modelData.missingEngine ? modelData.missingEngine.assetId : ""
-                                readonly property bool downloading: !!engineId && (backend.localCapabilities.downloads.active === engineId
-                                    || backend.localCapabilities.downloads.queued.includes(engineId))
-                                readonly property bool ready: !!engineId && backend.localCapabilities.rows.some(
-                                    row => row.id === engineId && (row.state === "installed" || row.state === "bundled"))
-                                height: Theme.control(28)
-                                primary: true
-                                enabled: !!engineId && !downloading && !ready
-                                text: ready ? I18n.t("已就绪") : downloading ? I18n.t("下载中…") : I18n.t("立即下载引擎")
-                                onClicked: {
-                                    backend.localCapabilities.perform("download", engineId, "")
-                                }
-                            }
-                            ActionButton {
-                                height: Theme.control(28)
-                                quiet: true
-                                text: I18n.t("本地能力管理")
-                                onClicked: root.Window.window.openLocalCapabilities("remote-engine")
-                            }
-                        }
-                    }
-                    BusyIndicator {
-                        visible: running
-                        running: modelData.state === "connecting" || modelData.state === "reconnecting" || remoteSettingsSection.testingName === modelData.name
-                        Layout.preferredWidth: Theme.icon(20)
-                        Layout.preferredHeight: Theme.icon(20)
-                    }
-                    Text {
-                        objectName: "remoteEnvironmentState_" + modelData.name
-                        property string connectionState: modelData.state
-                        text: I18n.t(({connected: "已连接", connecting: "连接中", reconnecting: "正在重新连接",
-                                       disconnected: "未连接", error: "连接失败"})[modelData.state] || "未连接")
-                        color: Theme.muted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(13)
-                    }
-                    Button {
-                        objectName: "remoteEnvironmentTest_" + modelData.name
-                        implicitHeight: Theme.control(30)
-                        leftPadding: 10; rightPadding: 10
-                        enabled: remoteSettingsSection.testingName !== modelData.name
-                        hoverEnabled: true
-                        HoverHandler { cursorShape: Qt.PointingHandCursor }
-                        background: Rectangle { radius: 6; color: parent.hovered ? Theme.hover : Theme.bg; border.color: Theme.line }
-                        contentItem: Text {
-                            text: I18n.t("测试")
-                            color: Theme.ink
-                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
-                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                        }
-                        onClicked: {
-                            remoteSettingsSection.testingName = modelData.name
-                            remoteSettingsSection.remoteActionMessage = ""
-                            remoteSettingsSection.testReqId = backend.testRemoteEnvironment(modelData.name)
-                        }
-                    }
-                    Button {
-                        objectName: "remoteEnvironmentRemove_" + modelData.name
-                        implicitHeight: Theme.control(30)
-                        leftPadding: 10; rightPadding: 10
-                        hoverEnabled: true
-                        HoverHandler { cursorShape: Qt.PointingHandCursor }
-                        background: Rectangle { radius: 6; color: parent.hovered ? Theme.hover : "transparent"; border.color: Theme.line }
-                        contentItem: Text {
-                            text: I18n.t("移除")
-                            color: Theme.muted
-                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
-                            horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
-                        }
-                        onClicked: backend.removeRemoteEnvironment(modelData.name)
-                    }
-                }
-            }
-        }
-        }
     }
 }

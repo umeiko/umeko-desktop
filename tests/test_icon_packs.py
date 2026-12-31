@@ -45,7 +45,7 @@ class IconPackTests(unittest.TestCase):
     def test_full_color_and_aliases(self):
         full = self.packs.full
         for key in ('file-markdown', 'cowork-knowledge', 'tool-agent', 'sidebar-folder', 'widget-chat',
-                    'study-word', 'extension-mcp', 'review', 'settings-network'):
+                    'study-word', 'extension-mcp', 'review', 'settings-network', 'remote-linux', 'remote-windows'):
             self.assertTrue(Path(QUrl(full[key]).toLocalFile()).is_file(), key)
         self.assertEqual(full['study-word'], full['file-word'])
         result = self.install({p.name: p.read_bytes() for p in (ICONS / 'full').glob('*.svg')})

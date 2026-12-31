@@ -10,6 +10,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtQuick.Window
 import "remoteConnectionStatus.js" as RemoteStatus
 
 Popup {
@@ -46,6 +47,8 @@ Popup {
     property bool ensuringHost: false
     property string ensureReqId: ""
     property bool addHostOpen: false
+    property bool managingHosts: false
+    property bool returnToMachines: false
     property bool addingHost: false
     property string addHostReqId: ""
     property string addHostError: ""
@@ -54,9 +57,9 @@ Popup {
     property string addAuthKeyPath: ""
     property bool addAuthShowPassword: false
     property bool addAuthPassphraseNeeded: false
-    property string addAuthHint: ""
     property string awaitingEngineId: ""
     onClosed: {
+        managingHosts = false
         awaitingEngineId = ""
         resetAddAuthState()
     }
@@ -127,6 +130,7 @@ Popup {
         activeTab = allowRemote ? (initialTab || (backend.activeRemoteWorkspace && backend.activeRemoteWorkspace.environment ? "remote" : "local")) : "local"
         mkdirOpen = false
         mkdirName = ""
+        managingHosts = false
         addHostOpen = false
         addHostError = ""
         awaitingEngineId = ""
@@ -142,8 +146,7 @@ Popup {
         }
         if (activeTab === "remote") {
             const active = backend.activeRemoteWorkspace
-            if (active && active.environment) {
-                selectHostByKey(active.environment, active.host)
+            if (active && active.environment && selectHostByKey(active.environment, active.host)) {
                 typedPath = active.remotePath || ""
                 pathInput.text = typedPath
             } else if (!selectedHost && hostChoices.length > 0) {
@@ -222,6 +225,20 @@ Popup {
                 label: row.name === row.host ? row.host : (row.host + " (" + row.name + ")")
             })
         }
+        if (!configured.length) managingHosts = false
+        // Forget cached listings and in-flight replies even if an SSH alias survives removal.
+        for (const old of hostChoices) {
+            if (!old.configured || seenHosts[old.host]) continue
+            for (const key of Object.keys(dirCache)) {
+                if (dirCache[key].host === old.host) delete dirCache[key]
+            }
+            for (const id of Object.keys(pendingRequests)) {
+                const request = pendingRequests[id]
+                if (request.host !== old.host) continue
+                delete inflightByKey[request.key]
+                delete pendingRequests[id]
+            }
+        }
         for (let j = 0; j < sshHosts.length; j++) {
             const h = sshHosts[j]
             if (!h || !h.alias || seenHosts[h.alias]) continue
@@ -234,10 +251,15 @@ Popup {
                 label: h.alias
             })
         }
+        if (selectedEnvName && !configured.some(row => row.name === selectedEnvName)) {
+            resetRemoteBrowseState()
+            selectedEnvName = ""
+            selectedHost = ""
+        }
         hostChoices = items
         if (selectedHost) {
             for (let k = 0; k < items.length; k++) {
-                if (items[k].host === selectedHost || (selectedEnvName && items[k].envName === selectedEnvName)) {
+                if (selectedEnvName ? items[k].envName === selectedEnvName : items[k].host === selectedHost) {
                     selectedEnvName = items[k].envName
                     selectedHost = items[k].host
                     if (items[k].platform) selectedPlatform = items[k].platform
@@ -256,12 +278,13 @@ Popup {
 
     function selectHostByKey(envName, host) {
         for (let i = 0; i < hostChoices.length; i++) {
-            if ((envName && hostChoices[i].envName === envName) || (host && hostChoices[i].host === host)) {
+            if ((!envName || hostChoices[i].envName === envName) && (!host || hostChoices[i].host === host)) {
                 hostCombo.currentIndex = i
                 applyHostChoice(i)
-                return
+                return true
             }
         }
+        return false
     }
 
     function friendlySshErrorHeadline(raw) {
@@ -283,6 +306,9 @@ Popup {
     }
 
     function resetRemoteBrowseState() {
+        _afterEnsure = null
+        ensuringHost = false
+        ensureReqId = ""
         awaitingEngineId = ""
         typedPath = ""
         pathInput.text = ""
@@ -298,16 +324,18 @@ Popup {
         autocompleteItems = []
         autocompleteVisible = false
         mkdirOpen = false
+        mkdirReqId = ""
+        mkdirBusy = false
         mkdirName = ""
     }
 
     function resetAddAuthState() {
         addAuthRequired = false
+        installLoginKey.checked = false
         addAuthMode = "password"
         addAuthKeyPath = ""
         addAuthShowPassword = false
         addAuthPassphraseNeeded = false
-        addAuthHint = ""
         if (typeof pickerAddPasswordField !== "undefined" && pickerAddPasswordField) pickerAddPasswordField.text = ""
         if (typeof pickerAddPassphraseField !== "undefined" && pickerAddPassphraseField) pickerAddPassphraseField.text = ""
     }
@@ -331,7 +359,6 @@ Popup {
         addAuthMode = "key"
         addAuthPassphraseNeeded = false
         addHostError = ""
-        addAuthHint = ""
     }
 
     function keyBasename(rawPath) {
@@ -342,13 +369,27 @@ Popup {
     }
 
     function openAddHostView() {
+        returnToMachines = managingHosts
+        managingHosts = false
         addHostOpen = true
+        pickerAddHostField.clear()
+        pickerAddPort.clear()
+        pickerAddPlatformCombo.currentIndex = 0
         addHostError = ""
         resetAddAuthState()
         autocompleteVisible = false
         mkdirOpen = false
         backend.refreshSshConfigHosts()
         Qt.callLater(() => pickerAddHostField.forceActiveFocus())
+    }
+
+    function signInAgain() {
+        const parts = selectedHost.split(":")
+        openAddHostView()
+        pickerAddHostField.text = parts[0]
+        pickerAddPort.text = parts[1] || ""
+        addAuthRequired = true
+        Qt.callLater(() => pickerAddPasswordField.forceActiveFocus())
     }
 
     function cancelAddHost() {
@@ -364,7 +405,8 @@ Popup {
         addHostOpen = false
         addHostError = ""
         resetAddAuthState()
-        if (hostChoices.length > 0) Qt.callLater(() => pathInput.forceActiveFocus())
+        managingHosts = returnToMachines && (backend.remoteEnvironments || []).length > 0
+        if (!managingHosts && hostChoices.length > 0) Qt.callLater(() => pathInput.forceActiveFocus())
     }
 
     function applyHostChoice(index) {
@@ -385,6 +427,10 @@ Popup {
     }
 
     function ensureReadyThen(callback) {
+        if (selectedEnvRow && selectedEnvRow.passwordRequired) {
+            signInAgain()
+            return
+        }
         if (selectedEnvName) {
             callback(selectedEnvName)
             return
@@ -419,7 +465,7 @@ Popup {
         const attempt = (opts && opts.attempt) || 0
         const targetHost = selectedHost
         const targetEnv = selectedEnvName
-        if (!targetEnv || !targetHost) return
+        if (!targetEnv || !targetHost || (selectedEnvRow && selectedEnvRow.passwordRequired)) return
 
         const key = cacheKeyFor(targetHost, dirPath)
         const now = Date.now()
@@ -640,7 +686,7 @@ Popup {
                 addHostError = ""
                 browserError = ""
                 addHostReqId = backend.addRemoteEnvironmentWithAuth("", host, plat, {
-                    mode: "password",
+                    mode: installLoginKey.checked ? "installKey" : "password",
                     password: pw
                 })
                 return
@@ -666,6 +712,11 @@ Popup {
     }
 
     function handleEscape() {
+        if (managingHosts) {
+            managingHosts = false
+            pathInput.forceActiveFocus()
+            return
+        }
         if (activeTab === "local" && pendingLocalProjectPath) {
             cancelLocalCreation()
             return
@@ -738,12 +789,13 @@ Popup {
                                 || methods.indexOf("password") >= 0
                                 || methods.indexOf("keyboard-interactive") >= 0
                             root.addAuthMode = allowsPassword ? "password" : "key"
-                            root.addAuthHint = I18n.t("服务器 %1 需要身份认证，请输入密码（自动配置免密）或拖入 SSH 私钥。").arg(pickerAddPort.endpoint)
                             root.addHostError = ""
                             Qt.callLater(() => {
                                 if (root.addAuthMode === "password") pickerAddPasswordField.forceActiveFocus()
                             })
                         } else {
+                            pickerAddPasswordField.clear()
+                            pickerAddPassphraseField.clear()
                             root.addHostError = result.error || I18n.t("认证失败，请检查密码或 SSH 私钥。")
                             Qt.callLater(() => {
                                 if (root.addAuthPassphraseNeeded) pickerAddPassphraseField.forceActiveFocus()
@@ -882,6 +934,7 @@ Popup {
             spacing: 18
 
             FormDialogHeader {
+                visible: !root.managingHosts
                 Layout.fillWidth: true
                 artwork: root.activeTab === "remote" ? "sidebar-remote-folder" : "sidebar-folder"
                 tint: Theme.accent
@@ -895,79 +948,94 @@ Popup {
                     : root.newConversation
                         ? I18n.t("在所选文件夹中开始新会话。")
                         : I18n.t("将本机文件夹作为项目打开。")
-                closeName: "workspacePickerClose"
+                closeName: root.managingHosts ? "" : "workspacePickerClose"
                 onDismissed: root.close()
             }
 
             // Segmented tabs: 本机 / 远程
-            Rectangle {
-                visible: root.allowRemote
-                implicitHeight: Theme.control(34)
-                implicitWidth: tabRow.implicitWidth + 8
-                radius: 8
-                color: Theme.bg
-                border.color: Theme.line
-                Row {
-                    id: tabRow
-                    anchors.centerIn: parent
-                    spacing: 4
-                    Button {
-                        objectName: "workspaceTabLocal"
-                        implicitHeight: Theme.control(26)
-                        leftPadding: 14; rightPadding: 14
-                        hoverEnabled: true
-                        HoverHandler { cursorShape: Qt.PointingHandCursor }
-                        background: Rectangle {
-                            radius: 6
-                            color: root.activeTab === "local" ? Theme.surface : (parent.hovered ? Theme.hover : "transparent")
-                            border.color: root.activeTab === "local" ? Theme.line : "transparent"
-                        }
-                        contentItem: Text {
-                            text: I18n.t("本机")
-                            color: root.activeTab === "local" ? Theme.ink : Theme.muted
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(13)
-                            font.weight: root.activeTab === "local" ? Font.DemiBold : Font.Normal
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
-                        onClicked: {
-                            if (root.addingHost) {
-                                root.addingHost = false
-                                root.addHostReqId = ""
+            RowLayout {
+                Layout.fillWidth: true
+                visible: root.allowRemote && !root.managingHosts
+                Rectangle {
+                    implicitHeight: Theme.control(34)
+                    implicitWidth: tabRow.implicitWidth + 8
+                    radius: 8
+                    color: Theme.bg
+                    border.color: Theme.line
+                    Row {
+                        id: tabRow
+                        anchors.centerIn: parent
+                        spacing: 4
+                        Button {
+                            objectName: "workspaceTabLocal"
+                            implicitHeight: Theme.control(26)
+                            leftPadding: 14; rightPadding: 14
+                            hoverEnabled: true
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            background: Rectangle {
+                                radius: 6
+                                color: root.activeTab === "local" ? Theme.surface : (parent.hovered ? Theme.hover : "transparent")
+                                border.color: root.activeTab === "local" ? Theme.line : "transparent"
                             }
-                            root.addHostOpen = false
-                            root.addHostError = ""
-                            root.activeTab = "local"
+                            contentItem: Text {
+                                text: I18n.t("本机")
+                                color: root.activeTab === "local" ? Theme.ink : Theme.muted
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.font(13)
+                                font.weight: root.activeTab === "local" ? Font.DemiBold : Font.Normal
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            onClicked: {
+                                if (root.addingHost) {
+                                    root.addingHost = false
+                                    root.addHostReqId = ""
+                                }
+                                root.addHostOpen = false
+                                root.addHostError = ""
+                                root.resetAddAuthState()
+                                root.activeTab = "local"
+                            }
+                        }
+                        Button {
+                            objectName: "workspaceTabRemote"
+                            implicitHeight: Theme.control(26)
+                            leftPadding: 14; rightPadding: 14
+                            hoverEnabled: true
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            background: Rectangle {
+                                radius: 6
+                                color: root.activeTab === "remote" ? Theme.surface : (parent.hovered ? Theme.hover : "transparent")
+                                border.color: root.activeTab === "remote" ? Theme.line : "transparent"
+                            }
+                            contentItem: Text {
+                                text: I18n.t("远程")
+                                color: root.activeTab === "remote" ? Theme.ink : Theme.muted
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.font(13)
+                                font.weight: root.activeTab === "remote" ? Font.DemiBold : Font.Normal
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            onClicked: {
+                                root.activeTab = "remote"
+                                backend.refreshSshConfigHosts()
+                                root.rebuildHostChoices()
+                                Qt.callLater(() => pathInput.forceActiveFocus())
+                            }
                         }
                     }
-                    Button {
-                        objectName: "workspaceTabRemote"
-                        visible: root.allowRemote
-                        implicitHeight: Theme.control(26)
-                        leftPadding: 14; rightPadding: 14
-                        hoverEnabled: true
-                        HoverHandler { cursorShape: Qt.PointingHandCursor }
-                        background: Rectangle {
-                            radius: 6
-                            color: root.activeTab === "remote" ? Theme.surface : (parent.hovered ? Theme.hover : "transparent")
-                            border.color: root.activeTab === "remote" ? Theme.line : "transparent"
-                        }
-                        contentItem: Text {
-                            text: I18n.t("远程")
-                            color: root.activeTab === "remote" ? Theme.ink : Theme.muted
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(13)
-                            font.weight: root.activeTab === "remote" ? Font.DemiBold : Font.Normal
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
-                        onClicked: {
-                            root.activeTab = "remote"
-                            backend.refreshSshConfigHosts()
-                            root.rebuildHostChoices()
-                            Qt.callLater(() => pathInput.forceActiveFocus())
-                        }
+                }
+                Item { Layout.fillWidth: true }
+                ActionButton {
+                    objectName: "remotePickerManageMachines"
+                    visible: root.activeTab === "remote" && !root.addHostOpen && (backend.remoteEnvironments || []).length > 0
+                    quiet: true
+                    text: I18n.t("管理机器")
+                    glyph: "settings"
+                    onClicked: {
+                        root.autocompleteVisible = false
+                        root.managingHosts = true
                     }
                 }
             }
@@ -1198,10 +1266,28 @@ Popup {
                 }
             }
 
-            // Remote Tab Content (matches target-dialog.jpg order)
+            Loader {
+                Layout.fillWidth: true
+                visible: active
+                active: root.activeTab === "remote" && root.managingHosts
+                sourceComponent: RemoteMachineList {
+                    onBackRequested: root.handleEscape()
+                    onDismissed: root.close()
+                    onAddRequested: root.openAddHostView()
+                    onLoginRequested: (name, host) => {
+                        if (root.selectHostByKey(name, host)) root.signInAgain()
+                    }
+                    onEngineSettingsRequested: {
+                        root.close()
+                        root.parent.Window.window.openLocalCapabilities("remote-engine")
+                    }
+                }
+            }
+
+            // Remote Tab Content
             ColumnLayout {
                 Layout.fillWidth: true
-                visible: root.activeTab === "remote"
+                visible: root.activeTab === "remote" && !root.managingHosts
                 spacing: 12
 
                 // 1. Host row (hidden while in dedicated Add Machine sub-view)
@@ -1325,6 +1411,27 @@ Popup {
                         }
                     }
                     Item { Layout.fillWidth: true }
+                }
+
+                RowLayout {
+                    visible: !root.addHostOpen && !!root.selectedEnvRow && root.selectedEnvRow.authMode === "password"
+                    Layout.fillWidth: true
+                    Text {
+                        Layout.fillWidth: true
+                        text: root.selectedEnvRow && root.selectedEnvRow.passwordRequired
+                            ? I18n.t("请输入密码以重新连接这台机器。") : I18n.t("仅用密码登录")
+                        color: Theme.muted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.font(12)
+                        wrapMode: Text.Wrap
+                    }
+                    ActionButton {
+                        objectName: "remotePickerPasswordLogin"
+                        text: root.selectedEnvRow && root.selectedEnvRow.passwordRequired ? I18n.t("输入密码") : I18n.t("重新登录")
+                        quiet: true
+                        glyph: "lock"
+                        onClicked: root.signInAgain()
+                    }
                 }
 
                 // 1a-inline. Compact progress bar when connecting with browser panel collapsed
@@ -1523,7 +1630,8 @@ Popup {
                                 enabled: !root.addingHost
                                 onTextEdited: {
                                     if (root.addHostError) root.addHostError = ""
-                                    if (root.addAuthHint) root.addAuthHint = ""
+                                    pickerAddPasswordField.clear()
+                                    installLoginKey.checked = false
                                 }
                                 onAccepted: root.submitNewHost()
                             }
@@ -1534,7 +1642,8 @@ Popup {
                                 enabled: !root.addingHost
                                 onTextEdited: {
                                     root.addHostError = ""
-                                    root.addAuthHint = ""
+                                    pickerAddPasswordField.clear()
+                                    installLoginKey.checked = false
                                 }
                                 onAccepted: root.submitNewHost()
                             }
@@ -1646,7 +1755,7 @@ Popup {
                             Item { Layout.fillWidth: true }
                         }
 
-                        // SSH Authentication panel (Password -> auto-install pubkey, or Drag & Drop SSH Private Key)
+                        // Password authentication never installs a key without explicit opt-in.
                         Rectangle {
                             id: addAuthCard
                             objectName: "remotePickerAuthCard"
@@ -1749,10 +1858,9 @@ Popup {
 
                                 Text {
                                     Layout.fillWidth: true
-                                    text: root.addAuthHint
-                                        ? root.addAuthHint
-                                        : root.addAuthMode === "password"
-                                            ? I18n.t("输入登录密码后将自动为服务器配置本机 SSH 公钥免密登录，不会保存明文密码。")
+                                    text: root.addAuthMode === "password"
+                                            ? (installLoginKey.checked ? I18n.t("将本机公钥写入服务器，后续使用密钥登录。")
+                                                : I18n.t("仅用密码登录，不写入公钥。退出 Umeko 后需重新输入密码。"))
                                             : I18n.t("将 SSH 私钥文件拖放到下方区域，或点击选择文件，连接后将自动安全保管私钥。")
                                     textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
@@ -1797,6 +1905,16 @@ Popup {
                                         hint: root.addAuthShowPassword ? I18n.t("隐藏密码") : I18n.t("显示密码")
                                         onClicked: root.addAuthShowPassword = !root.addAuthShowPassword
                                     }
+                                }
+
+                                CheckBox {
+                                    id: installLoginKey
+                                    objectName: "remotePickerInstallLoginKey"
+                                    visible: root.addAuthMode === "password"
+                                    enabled: !root.addingHost
+                                    text: I18n.t("同时配置 SSH 密钥免密登录")
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.font(12)
                                 }
 
                                 // SSH Key mode (Drag & Drop + Browse + optional Passphrase)
@@ -1978,7 +2096,7 @@ Popup {
                                     Text {
                                         Layout.fillWidth: true
                                         text: root.addAuthRequired && root.addAuthMode === "password"
-                                            ? I18n.t("正在验证密码并自动配置免密 SSH 密钥…")
+                                            ? (installLoginKey.checked ? I18n.t("正在验证密码并自动配置免密 SSH 密钥…") : I18n.t("正在验证 SSH 登录密码…"))
                                             : root.addAuthRequired && root.addAuthMode === "key"
                                                 ? I18n.t("正在使用私钥连接 %1 并探测系统平台…").arg(pickerAddPort.endpoint)
                                                 : I18n.t("正在连接 %1 并探测系统平台…").arg(pickerAddPort.endpoint)
@@ -1992,7 +2110,8 @@ Popup {
                                     Text {
                                         Layout.fillWidth: true
                                         text: root.addAuthRequired && root.addAuthMode === "password"
-                                            ? I18n.t("正在写入本机公钥到目标服务器并校验免密连接，完成后不会保留密码。")
+                                            ? (installLoginKey.checked ? I18n.t("正在写入本机公钥到目标服务器并校验免密连接，完成后不会保留密码。")
+                                                : I18n.t("仅用密码登录，不写入公钥。退出 Umeko 后需重新输入密码。"))
                                             : I18n.t("正在执行 SSH 握手并检测目标架构；若地址有误可点击「取消」立即中止。")
                                         textFormat: Text.PlainText
                                         color: Theme.muted
@@ -2047,7 +2166,7 @@ Popup {
                             spacing: 8
                             Text {
                                 Layout.fillWidth: true
-                                text: I18n.t("添加成功后将自动保存，并直接进入该机器的目录浏览。")
+                                text: I18n.t("登录成功后将保存机器地址，并打开远程目录。")
                                 color: Theme.muted
                                 wrapMode: Text.Wrap
                                 font.family: Theme.fontFamily
@@ -2064,6 +2183,7 @@ Popup {
                                 height: Theme.control(34)
                                 primary: true
                                 text: root.addingHost ? I18n.t("连接中…")
+                                    : root.addAuthRequired && pickerAddPort.endpoint === root.selectedHost ? I18n.t("登录")
                                     : root.addAuthRequired ? I18n.t("认证并添加")
                                     : I18n.t("连接并添加")
                                 enabled: !root.addingHost && pickerAddPort.endpoint.length > 0

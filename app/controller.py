@@ -4814,20 +4814,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 identity_file = str(payload.get('identityFile') or '').strip()
                 key_installed = bool(payload.get('keyInstalled'))
                 existing = next((row for row in self._remote_environments.configured() if row['host'] == host), None)
-                if existing:
-                    if identity_file and existing.get('identityFile') != identity_file:
-                        try:
-                            existing = self._remote_environments.add(existing['name'], existing['host'], existing['platform'], identity_file=identity_file)
-                        except ValueError:
-                            pass
-                    payload = {'ok': True, 'environment': existing, 'keyInstalled': key_installed}
-                else:
-                    try:
-                        env_name = requested_name or self._unique_remote_env_name(host)
-                        added = self._remote_environments.add(env_name, host, platform, identity_file=identity_file)
-                        payload = {'ok': True, 'environment': added, 'keyInstalled': key_installed}
-                    except ValueError as error:
-                        payload = {'ok': False, 'error': str(error)}
+                try:
+                    env_name = existing['name'] if existing else requested_name or self._unique_remote_env_name(host)
+                    added = self._remote_environments.add(
+                        env_name, host, existing['platform'] if existing else platform,
+                        identity_file=identity_file, password=payload.pop('_password', None))
+                    payload = {'ok': True, 'environment': added, 'keyInstalled': key_installed}
+                except ValueError as error:
+                    payload = {'ok': False, 'error': str(error)}
             self.remoteAddHostFinished.emit(req_id, payload)
             return
         if kind == 'browse':
@@ -4881,14 +4875,14 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if hasattr(auth, 'toVariant'):
             auth = auth.toVariant()
         auth_dict = None
-        if isinstance(auth, dict) and auth.get('mode') in ('password', 'key'):
+        if isinstance(auth, dict) and auth.get('mode') in ('password', 'installKey', 'key'):
             auth_dict = {
                 'mode': str(auth.get('mode')),
                 'password': str(auth.get('password') or ''),
                 'keyPath': str(auth.get('keyPath') or ''),
                 'passphrase': str(auth.get('passphrase') or ''),
             }
-        # The two manual forms append their separate port field before submission.
+        # The workspace picker appends the separate port field before submission.
         address = host.partition(':')[0]
         address_error = ssh_address_error(address).replace('%1', address)
         if address_error or not valid_ssh_target(host):
@@ -4915,6 +4909,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 return res
             resolved_platform = platform if platform in ('linux', 'windows') else res['platform']
             return {
+                '_password': auth_dict['password'] if auth_dict and auth_dict['mode'] == 'password' else None,
                 'ok': True,
                 '_pendingAdd': True,
                 'host': host,

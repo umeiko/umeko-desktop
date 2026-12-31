@@ -40,6 +40,10 @@ function updateEnvironments(list) {
 
 async function handle(message) {
   if (!message || typeof message !== "object") return;
+  if (message.type === "remote_ssh_password_reply") {
+    remote.passwordReply(message);
+    return;
+  }
   if (message.type === "runtimeLeaseReply") {
     leaseReplies.get(message.id)?.(message.result);
     leaseReplies.delete(message.id);

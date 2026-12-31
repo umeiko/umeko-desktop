@@ -38,23 +38,18 @@ def attach(app, controller, directory, window=None):
             if not controller.saveDesktopSettings('{"remoteWorkspaceEnabled":true}'):
                 return False
             window.setHeight(max(window.height(), 1050))
-            window.setProperty("settingsTab", 3)
-            window.setProperty("page", "settings")
+            window.setProperty("page", "chat")
         elif action == "open_remote_settings":
-            return click("openUmekoDesktopSettingsButton")
+            from .remote_network_screenshots import open_remote_picker
+            open_remote_picker(window, manage=True)
         elif action == "remote_settings_snapshot":
             language = request.get("language")
             state = request.get("state")
             if language != controller.language or state not in {"connected", "reconnecting", "long-outage"}:
                 return False
-            settings = window.findChild(QObject, "umekoDesktopSettings")
-            scroll = window.findChild(QObject, "settingsScroll")
-            card = window.findChild(QObject, "remoteWorkspaceEnvironmentSettings")
-            if not settings or not settings.property("visible") or not scroll or not card:
+            picker = window.findChild(QObject, "workspacePicker")
+            if not picker or not picker.property("visible") or not picker.property("managingHosts"):
                 return False
-            flickable = scroll.property("contentItem")
-            top = card.mapToItem(flickable.property("contentItem"), 0, 0).y()
-            flickable.setProperty("contentY", max(0, min(top, flickable.property("contentHeight") - flickable.height())))
             return window.grabWindow().save(str(directory / f"{language}-{state}.png"))
         else:
             return False

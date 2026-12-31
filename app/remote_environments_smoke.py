@@ -303,6 +303,8 @@ class Acceptance:
         self.append_long_output(long)
         session = long['sessionId']
 
+        from .remote_network_screenshots import open_remote_picker
+        picker = open_remote_picker(self.engine.rootObjects()[0], manage=True)
         # Drop only the SSH client owned by this test; exec-server and the long
         # detached command stay alive. The shim rejects reconnects for >2 minutes.
         control = self.directory / 'ssh-control'
@@ -347,6 +349,7 @@ class Acceptance:
         self.append_long_output(recovered)
         assert any(r['state'] in ('reconnecting', 'connecting', 'retrying') for r in self.states), self.states
         assert self.states[-1]['state'] in ('connected', 'ready'), self.states
+        picker.close()
         assert any(r['state'] == 'reconnecting' for r in self.ui_states), ('QML never bound reconnect state', self.ui_states)
         assert self.ui_states[-1]['state'] == 'connected', self.ui_states
         assert any(r['status'].get('retryAfterMs', 0) > 0 for r in self.states
@@ -565,13 +568,9 @@ class Acceptance:
                 nodes.extend(item.childItems())
             return None
 
-        # The environment tab loads DesktopSettings directly.
-        window.setProperty('settingsTab', 11)
-        window.setProperty('page', 'settings')
+        from .remote_network_screenshots import open_remote_picker
+        picker = open_remote_picker(window, manage=True, details='acceptance')
         try:
-            self.wait(lambda: (tab := item_named('environmentTabLoader')) is not None
-                      and tab.isVisible() and tab.property('item') is not None, 15, 'environment settings')
-
             def active_label():
                 label = item_named('remoteEnvironmentNetwork_acceptance')
                 return label if label is not None and label.isVisible() else None
@@ -582,7 +581,7 @@ class Acceptance:
             self.note('qml-network-status', text=text)
             return text
         finally:
-            window.setProperty('page', 'chat')
+            picker.close()
 
     def collect_ssh_evidence(self):
         lifecycle = self.directory / 'ssh-control/lifecycle.jsonl'

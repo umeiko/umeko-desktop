@@ -139,9 +139,8 @@ class WorkdirAcceptance:
         expected_platform = self.spec['platform']
         bootstrap_timeout = float(self.spec.get('bootstrapTimeout', 300))
 
-        picker = self._find_qml('workspacePicker')
-        assert picker is not None, 'WorkspacePicker not found in Main.qml'
-        picker.openPicker('remote')
+        from .remote_network_screenshots import open_remote_picker
+        picker = open_remote_picker(self.engine.rootObjects()[0])
         self.wait(lambda: any(h.get('alias') == host for h in self.backend.sshConfigHosts)
                   or any(row.get('host') == host for row in self.backend.remoteEnvironments),
                   20, 'remote host appears in the picker')

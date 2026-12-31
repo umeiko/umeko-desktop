@@ -6,6 +6,26 @@ import math
 from pathlib import Path
 
 
+def open_remote_picker(window, *, manage=False, details=''):
+    """Open the real, lazily loaded project picker for offscreen acceptance."""
+    from PySide6.QtCore import QObject, QMetaObject
+    window.setProperty('page', 'chat')
+    picker = window.findChild(QObject, 'workspacePicker')
+    if picker is None:
+        button = window.findChild(QObject, 'openWorkspacePickerButton')
+        assert button is not None and QMetaObject.invokeMethod(button, 'clicked')
+        picker = window.findChild(QObject, 'workspacePicker')
+    assert picker is not None
+    picker.openPicker('remote')
+    if manage:
+        button = picker.findChild(QObject, 'remotePickerManageMachines')
+        assert button and button.property('visible') and QMetaObject.invokeMethod(button, 'clicked')
+    if details:
+        manager = picker.findChild(QObject, 'remoteMachineManager')
+        assert manager and manager.setProperty('expandedName', details)
+    return picker
+
+
 class NetworkSettingsShots:
     def __init__(self, acceptance, *, environment='dev-server', host_alias='dev-server', output=None):
         self.owner = acceptance
@@ -38,15 +58,9 @@ class NetworkSettingsShots:
         return row
 
     def open_settings(self):
-        from PySide6.QtCore import QMetaObject
         assert self.backend.saveDesktopSettings('{"remoteWorkspaceEnabled":true}')
-        self.window.setProperty('settingsTab', 3)
+        self.window.setProperty('settingsTab', 11)
         self.window.setProperty('page', 'settings')
-        self.owner.wait(lambda: self.find('umekoDesktopSettings') is not None, 15, 'desktop settings object')
-        if not self.find('umekoDesktopSettings').isVisible():
-            button = self.find('openUmekoDesktopSettingsButton')
-            assert button is not None and button.isVisible() and button.isEnabled()
-            assert QMetaObject.invokeMethod(button, 'clicked'), 'Cannot open desktop settings'
         self.owner.wait(lambda: self.find('remoteNetworkSharingToggle') is not None
                         and self.find('remoteNetworkSharingToggle').isVisible(), 15, 'network sharing toggle')
 
@@ -95,16 +109,7 @@ class NetworkSettingsShots:
         self.open_settings()
         toggle = self.find('remoteNetworkSharingToggle')
         self.owner.wait(lambda: bool(toggle.property('checked')) is enabled, 15, 'rendered switch state')
-        status_name = 'remoteEnvironmentNetwork_' + self.environment
-        label = self.find(status_name)
-        assert label is not None and label.isVisible(), ('Missing live environment network label', status_name)
-        expected = {
-            ('zh', True): '服务器正在使用本机网络',
-            ('zh', False): '本机网络共享已关闭',
-            ('en', True): "The server is using this computer's network",
-            ('en', False): 'Network sharing is off',
-        }[(language, enabled)]
-        self.owner.wait(lambda: label.property('text') == expected, 15, 'localized network status')
+        checked = bool(toggle.property('checked'))
         card, flick = self.place_card()
         QTest.qWait(80)
         # Capture exactly the current Qt-rendered frame. The only image operation
@@ -120,11 +125,25 @@ class NetworkSettingsShots:
         assert image.rect().contains(crop), ('Card exceeds captured frame', crop, image.rect())
         path = self.output / f'remote-network-{stage}-{language}.png'
         assert image.copy(crop).save(str(path)), ('Cannot save Qt frame crop', path)
+        status_name = 'remoteEnvironmentNetwork_' + self.environment
+        expected = {
+            ('zh', True): '服务器正在使用本机网络',
+            ('zh', False): '本机网络共享已关闭',
+            ('en', True): "The server is using this computer's network",
+            ('en', False): 'Network sharing is off',
+        }[(language, enabled)]
+        picker = open_remote_picker(self.window, manage=True, details=self.environment)
+        try:
+            self.owner.wait(lambda: (label := self.find(status_name)) is not None and label.isVisible()
+                            and label.property('text') == expected, 15, 'localized network status')
+            status_text = self.find(status_name).property('text')
+        finally:
+            picker.close()
         evidence = {'path': str(path), 'stage': stage, 'language': language,
                     'enabled': enabled, 'session': self.session,
                     'environment': self.environment, 'hostAlias': self.host_alias,
-                    'network': expected_network, 'label': label.property('text'),
-                    'toggleChecked': bool(toggle.property('checked')),
+                    'network': expected_network, 'label': status_text,
+                    'toggleChecked': checked,
                     'renderSource': 'QQuickWindow.grabWindow, actual SectionCard crop',
                     'pixels': [crop.width(), crop.height()]}
         self.owner.note('network-settings-screenshot', **evidence)

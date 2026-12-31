@@ -8,7 +8,7 @@ from PySide6.QtQml import QQmlProperty
 from PySide6.QtTest import QTest
 
 
-def capture_workflows(backend, window, workspace, local, capture, find, wait_for, settings, chat, scroll_settings_to):
+def capture_workflows(backend, window, workspace, local, capture, find, wait_for, settings, chat):
     def visible(name):
         item = find(name, True)
         return item is not None and item.isVisible()
@@ -57,13 +57,17 @@ def capture_workflows(backend, window, workspace, local, capture, find, wait_for
     capture('memory')
     settings(13)
     capture('media')
+    chat()
+    # Show an unsubmitted documentation address, without discovering local aliases.
+    from app.remote_network_screenshots import open_remote_picker
+    with patch.object(backend, '_start_remote_op', return_value=''):
+        picker = open_remote_picker(window)
+        picker.openAddHostView()
+        find('remotePickerAddHostInput').setProperty('text', 'alice@192.0.2.10')
+        picker.setProperty('addAuthRequired', True)
+        capture('remote')
+        picker.close()
     settings(11)
-    scroll_settings_to('remoteWorkspaceEnvironmentSettings', margin=155)
-    host = find('remoteEnvironmentHostInput')
-    # Unsubmitted documentation address. Never import SSH aliases or connect.
-    host.setProperty('text', 'alice@192.0.2.10')
-    capture('remote')
-    host.setProperty('text', '')
     manager = backend.localCapabilities
     window.openLocalCapabilities('')
     wait_for(lambda: window.property('localCapabilitiesVisible') and manager.displayAssets,

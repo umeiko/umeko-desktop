@@ -18,14 +18,18 @@ def _remote_posix_cd(remote_path):
     return 'cd ' + shlex.quote(raw)
 
 
-def _remote_ssh_argv(ssh_client, host, platform, remote_path, shell_setup='', identity_file='', ssh_port=None):
+def _remote_ssh_argv(ssh_client, host, platform, remote_path, shell_setup='', identity_file='', ssh_port=None, password_only=False):
     args = [
         *(ssh_client if isinstance(ssh_client, list) else [ssh_client]), '-tt',
         '-o', 'StrictHostKeyChecking=yes',
         '-o', 'ServerAliveInterval=15',
         '-o', 'ServerAliveCountMax=2',
     ]
-    if identity_file:
+    if password_only:
+        # Interactive terminals prompt in their own PTY. Plugins never receive the password.
+        args.extend(['-o', 'BatchMode=no', '-o', 'PubkeyAuthentication=no', '-o', 'PasswordAuthentication=yes',
+                     '-o', 'PreferredAuthentications=password,keyboard-interactive', '-o', 'ControlPath=none'])
+    elif identity_file:
         args.extend(['-i', str(identity_file), '-o', 'IdentitiesOnly=yes'])
     if ssh_port is not None:
         if type(ssh_port) is not int or not 1 <= ssh_port <= 65535:
@@ -92,7 +96,7 @@ class Terminals(Plugin):
             ssh_command=ssh_info.get('sshCommand')
             if ssh_command:
                 env['UMEKO_REAL_SSH']=ssh_client
-            argv=_remote_ssh_argv(ssh_command or ssh_client,host,platform,remote_path,ssh_info.get('shellSetup',''),ssh_info.get('identityFile',''),ssh_info.get('sshPort'))
+            argv=_remote_ssh_argv(ssh_command or ssh_client,host,platform,remote_path,ssh_info.get('shellSetup',''),ssh_info.get('identityFile',''),ssh_info.get('sshPort'),ssh_info.get('passwordOnly',False))
             cwd=Path(target.get('workspace') or Path.home()).resolve()
             cwd.mkdir(parents=True,exist_ok=True)
             name=host;profile_id='remote-ssh';display_cwd=f'{host}:{remote_path}'

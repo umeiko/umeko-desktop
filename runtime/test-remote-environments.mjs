@@ -16,6 +16,35 @@ function registry(events = [], getConfig) {
   });
 }
 
+test("password requests are private, scoped to a host and do not expose secrets to terminal widgets", async () => {
+  const events = [];
+  const row = { ...settings, authMode: "password" };
+  const environments = createRemoteEnvironments({
+    request: async operation => {
+      assert.equal(operation, "remote-environments.list");
+      return {ok:true, environments:[row]};
+    },
+    emit(event) {
+      events.push(event);
+      if (event.type === "remote_ssh_password") environments.passwordReply({id:event.id, password:"test-only-credential"});
+    },
+    getNetworkConfig: () => ({enabled:false}),
+  });
+  try {
+    const entry = await environments.getEntry(row.name);
+    const secret = await entry.connection.options.getPassword(new AbortController().signal);
+    assert.equal(secret, "test-only-credential");
+    assert.equal(events[0].host, row.host);
+    entry.connection.sshClient = sshClient;
+    const target = await environments.workspaceOp({name: row.name, op:"sshTarget"});
+    assert.equal(target.passwordOnly, true);
+    assert.ok(!JSON.stringify({events, target}).includes(secret));
+    delete row.authMode;
+    assert.notEqual(await environments.getEntry(row.name), entry);
+    assert.ok(entry.connection.closed);
+  } finally { environments.dispose(); }
+});
+
 test("remote terminal receives a bare host and its SSH port independently of network sharing", async context => {
   const environments = createRemoteEnvironments({
     request: async () => ({ ok: true, environments: [{ ...settings, host: "user@build:2222" }] }),

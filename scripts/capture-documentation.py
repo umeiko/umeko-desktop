@@ -271,7 +271,7 @@ try:
     if args.section in ('all', 'workflows'):
         from capture_workflows import capture_workflows
         chat()
-        capture_workflows(backend, window, workspace, local, capture, find, wait_for, settings, chat, scroll_settings_to)
+        capture_workflows(backend, window, workspace, local, capture, find, wait_for, settings, chat)
 
     if args.section in ('all', 'channels'):
         from capture_workflows import capture_channels

@@ -74,6 +74,43 @@ test("platform detection passes the explicit port once and keeps the raw alias a
   assert.equal(result.platform, "linux");
 });
 
+test("password only probes and runs commands without authorizing a key on a custom port", async () => {
+  const fixture = `
+    const args = process.argv.slice(1);
+    if (!args.includes("BatchMode=no") || !args.includes("PubkeyAuthentication=no") ||
+        args.includes("-i") || args.includes("BatchMode=yes") ||
+        !["uname -s", "sh -c 'uname -s'", "sh -s"].includes(args.at(-1)) ||
+        args.filter(a => a === "Port=2222").length !== 1 ||
+        process.env.SSH_ASKPASS_REQUIRE !== "force" || process.env.UMEKO_SSH_SECRET) process.exit(255);
+    const helper = require("node:path").join(require("node:path").dirname(process.env.SSH_ASKPASS), "askpass.cjs");
+    const secret = require("node:child_process").execFileSync(process.execPath, [helper], {encoding:"utf8"}).trim();
+    if (secret !== "test-only-credential" || Object.values(process.env).includes(secret) ||
+        require("node:fs").readFileSync(helper, "utf8").includes(secret)) process.exit(255);
+    console.log("Linux");
+  `;
+  const host = "me@box:2222";
+  const sshCommand = [process.execPath, "-e", fixture, "--"];
+  const auth = {mode: "password", password: "test-only-credential"};
+  const result = await detectRemotePlatform(host, { sshCommand, auth });
+  assert.deepEqual(result, {platform:"linux", sshClient:process.execPath});
+  const connection = new RemoteConnection({host, platform:"linux", passwordOnly:true, identityFile:"/old/key"},
+    {sshCommand, getPassword: async () => auth.password});
+  try {
+    await connection._selectSsh();
+    assert.equal((await connection._ssh("uname -s")).trim(), "Linux");
+  } finally { connection.close(); }
+});
+
+test("missing password fails immediately without starting SSH or trying keys", async () => {
+  const connection = new RemoteConnection({ host:"user@box", platform:"linux", passwordOnly:true },
+    { sshCommand: process.execPath, getPassword: async () => "" });
+  connection._spawnClient = () => assert.fail("attempted to connect without credentials");
+  try {
+    await assert.rejects(connection.ready(), {code:"REMOTE_AUTH_REQUIRED", fatal:true});
+    assert.equal(connection.state, "error");
+  } finally { connection.close(); }
+});
+
 test("a new SSH connection picks up the current session shell environment", async t => {
   t.mock.method(fs, "stat", async () => ({ isFile: () => true }));
   t.mock.method(fs, "access", async () => {});

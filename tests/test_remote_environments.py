@@ -83,6 +83,27 @@ class RemoteEnvironmentSettingsTest(unittest.TestCase):
         updated = self.registry.add('lan-box', 'umeko@192.168.10.46', 'linux', identity_file='/tmp/ssh-keys/custom.pem')
         self.assertEqual(updated['identityFile'], '/tmp/ssh-keys/custom.pem')
 
+    def test_password_only_is_transient_scoped_and_replaces_a_cached_identity(self):
+        host = 'me@192.168.10.46:2222'
+        self.registry.add('build', host, 'linux', identity_file='/old/key')
+        row = self.registry.add('build', host, 'linux', password='test-secret')
+        self.assertEqual(row['authMode'], 'password')
+        self.assertNotIn('identityFile', row)
+        self.assertFalse(row['passwordRequired'])
+        self.assertNotIn('test-secret', repr((self.store.data, self.registry.configured(), self.registry.rows())))
+        self.assertEqual(self.registry.ssh_password_reply(row)['password'], 'test-secret')
+        self.assertFalse(self.registry.ssh_password_reply(dict(row, host=host[:-1] + '3'))['password'])
+        restored = RemoteEnvironments(self.store, self.changed)
+        self.assertTrue(restored.rows()[0]['passwordRequired'])
+        self.assertFalse(restored.ssh_password_reply(row)['password'])
+        self.registry.add('build', host, 'linux', password='new-secret')
+        self.assertEqual(self.registry.ssh_password_reply(row)['password'], 'new-secret')
+        self.registry.add('build', host, 'linux', identity_file='/new/key')
+        self.assertFalse(self.registry.ssh_password_reply(row)['password'])
+        self.registry.add('build', host, 'linux', password='new-secret')
+        self.registry.remove('build')
+        self.assertFalse(self.registry.ssh_password_reply(row)['password'])
+
     def test_ssh_diagnostics_follow_the_selected_connection_and_clear_on_recovery(self):
         environment = self.registry.add('build', 'ssh-build', 'linux')
         client = str(Path('ssh-client-for-test').absolute())
@@ -107,8 +128,8 @@ class RemoteEnvironmentSettingsTest(unittest.TestCase):
         self.registry.observe('chat', connected)
         self.assertEqual(self.registry.rows()[0], connected)
 
-    def test_settings_render_client_retry_and_plain_text_error(self):
-        qml = (Path(__file__).parents[1] / 'app/qml/DesktopSettings.qml').read_text(encoding='utf-8')
+    def test_machine_list_renders_client_retry_and_plain_text_error(self):
+        qml = (Path(__file__).parents[1] / 'app/qml/RemoteMachineCard.qml').read_text(encoding='utf-8')
         self.assertIn('"remoteEnvironmentSshClient_" + modelData.name', qml)
         self.assertIn('modelData.sshClient || ""', qml)
         self.assertIn('new Date(modelData.nextRetryAt)', qml)

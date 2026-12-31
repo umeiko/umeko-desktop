@@ -118,6 +118,26 @@ function connectionErrorDetails(error) {
 
 export function createRemoteEnvironments({ request, emit, getConfig = () => ({}), getSshEnvironment, getNetworkConfig }) {
   const live = new Map();
+  // A separate IPC message keeps credentials out of umeko_desktop (including
+  // batch operations), environment listings, connection status and tool results.
+  const pendingPasswords = new Map();
+  function sshPassword(name, host, platform, signal) {
+    return new Promise(resolve => {
+      const id = randomUUID();
+      const cancel = () => finish("");
+      const timer = setTimeout(cancel, 10_000);
+      function finish(password) {
+        pendingPasswords.delete(id);
+        clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
+        resolve(password);
+      }
+      if (signal.aborted) return cancel();
+      signal.addEventListener("abort", cancel, { once: true });
+      pendingPasswords.set(id, finish);
+      emit({ type: "remote_ssh_password", id, name, host, platform });
+    });
+  }
 
   async function withProgress(name, entry, onUpdate, operation) {
     let reconnection;
@@ -164,11 +184,14 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
     }
     const current = live.get(name);
     const identityFile = typeof settings.identityFile === "string" ? settings.identityFile.trim() : "";
-    if (current && current.host === settings.host && current.platform === settings.platform && current.identityFile === identityFile) return current;
+    const passwordOnly = settings.authMode === "password";
+    if (current && current.host === settings.host && current.platform === settings.platform &&
+        current.identityFile === identityFile && current.passwordOnly === passwordOnly) return current;
     close(name);
     const { host, platform } = settings;
     const status = {}, listeners = new Set();
-    const connection = new RemoteConnection({ host, platform, ...(identityFile ? { identityFile } : {}) }, {
+    const connection = new RemoteConnection({ host, platform, passwordOnly, ...(identityFile ? { identityFile } : {}) }, {
+      getPassword: signal => sshPassword(name, host, platform, signal),
       // The desktop bridge owns the local capability catalog. The connection
       // only receives these narrow callbacks so an upload can reserve the
       // exact architecture asset for its short prepare/transfer window.
@@ -191,7 +214,7 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
       },
     });
     const entry = {
-      name, host, platform, identityFile, connection, status, listeners,
+      name, host, platform, identityFile, passwordOnly, connection, status, listeners,
       commands: createRemoteCommands(connection),
       files: createRemoteFiles(connection),
       windowsBashPath: undefined,
@@ -348,7 +371,7 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
         if (port) variables.push(commandProxySetup(windows, shell));
         const { host, port: sshPort } = entry.connection.target;
         return { ok: true, name: args.name, host, ...(sshPort ? { sshPort } : {}), platform: entry.platform, sshClient, shellSetup: variables.join("\n"),
-          ...(entry.identityFile ? { identityFile: entry.identityFile } : {}),
+          ...(entry.passwordOnly ? { passwordOnly: true } : entry.identityFile ? { identityFile: entry.identityFile } : {}),
           ...(getConfig()?.remoteTestSshCommand ? { sshCommand: getConfig().remoteTestSshCommand } : {}) };
       }
       const { home: homePath, cwd, tempDir } = await resolveHome(entry);
@@ -524,6 +547,9 @@ export function createRemoteEnvironments({ request, emit, getConfig = () => ({})
       for (const { connection } of live.values()) connection.refreshNetwork();
     },
     getEntry: environment,
+    passwordReply({ id, password }) {
+      pendingPasswords.get(id)?.(password);
+    },
     home,
     browse,
     mkdir,

@@ -4,8 +4,8 @@
 // codex-rs/exec-server/src/client_recovery.rs, codex-rs/websocket-auth/src/lib.rs.
 // SSH owns authentication and host identity; Umeko never handles private keys.
 import { spawn } from "node:child_process";
-import { createReadStream } from "node:fs";
-import { access, chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import { createReadStream, rmSync } from "node:fs";
+import { access, chmod, copyFile, mkdir, mkdtemp, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -72,9 +72,12 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
 export function sshArguments(host, options = {}) {
   const { portArgs } = parseSshTarget(host);
   const strictMode = options?.acceptNewHostKey ? "accept-new" : "yes";
-  const args = ["-T", "-o", "BatchMode=yes", "-o", `StrictHostKeyChecking=${strictMode}`, "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"];
+  const args = ["-T", "-o", options?.passwordOnly ? "BatchMode=no" : "BatchMode=yes", "-o", `StrictHostKeyChecking=${strictMode}`, "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2"];
   args.push(...portArgs);
-  if (typeof options?.identityFile === "string" && options.identityFile.trim()) {
+  if (options?.passwordOnly) {
+    args.push("-o", "PreferredAuthentications=password,keyboard-interactive", "-o", "PubkeyAuthentication=no",
+      "-o", "PasswordAuthentication=yes", "-o", "NumberOfPasswordPrompts=1", "-o", "ControlPath=none");
+  } else if (typeof options?.identityFile === "string" && options.identityFile.trim()) {
     args.push("-i", options.identityFile.trim(), "-o", "IdentitiesOnly=yes");
   }
   return args;
@@ -629,6 +632,17 @@ export class RemoteConnection {
   }
 
   async _selectSsh() {
+    if (this.config.passwordOnly) {
+      this.askpass?.close();
+      this.askpass = undefined;
+      const readPassword = () => this.options.getPassword?.(this.controller.signal);
+      if (!await readPassword()) throw Object.assign(new Error("请在「选择工作目录 → 远程」中重新输入 SSH 登录密码。"),
+        { code: "REMOTE_AUTH_REQUIRED", fatal: true });
+      if (this.closed) throw abortError();
+      // Do not retain a stale password in an active tunnel after sign-in changes.
+      this.askpass = await createAskpass(readPassword);
+      if (this.closed) { this.askpass.close(); throw abortError(); }
+    }
     if (this.options.sshCommand !== undefined) return;
     // The fault injector forwards the selected real client and never chooses it.
     const wrapper = this.options.sshWrapper === undefined ? null : checkedSshCommand(this.options.sshWrapper);
@@ -642,10 +656,11 @@ export class RemoteConnection {
   }
 
   _spawn(args, binaryStdout = false) {
-    return this._spawnClient(this.sshCommand[0], [...this.sshCommand.slice(1), ...sshArguments(this.config.host, { identityFile: this.config.identityFile }), ...args], this.sshEnv, binaryStdout);
+    return this._spawnClient(this.sshCommand[0], [...this.sshCommand.slice(1), ...sshArguments(this.config.host, this.config), ...args], this.sshEnv, binaryStdout);
   }
 
   _spawnClient(executable, args, env, binaryStdout = false) {
+    if (this.config.passwordOnly) env = this.askpass.environment(env ?? process.env);
     const child = spawn(executable, args, { env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin.on("error", () => {}); // Exit diagnostics are collected from stderr.
     if (!binaryStdout) child.stdout.setEncoding("utf8");
@@ -720,7 +735,8 @@ export class RemoteConnection {
     try {
       const put = resume ? "put -a" : "put";
       await writeFile(batch, `${put} ${sftpPath(inputFile, windowsClient)} ${sftpPath(destination, this.config.platform === "windows", true)}\n`, { mode: 0o600 });
-      const child = this._spawnClient(executable, ["-b", batch, "-S", this.sshClient, ...sshArguments(this.config.host, { identityFile: this.config.identityFile }).slice(1), this.target.host], this.sshEnv);
+      // -b adds BatchMode=yes. OpenSSH takes the first value, so override it first.
+      const child = this._spawnClient(executable, [...sshArguments(this.config.host, this.config).slice(1), "-b", batch, "-S", this.sshClient, this.target.host], this.sshEnv);
       await this._readChild(child, { timeout, label: "OpenSSH SFTP upload", sftp: true });
     } finally {
       await unlink(batch).catch(() => {});
@@ -1121,6 +1137,8 @@ ${releaseLeaseScript("linux", info.root, owner)}`;
         return this.environmentInfo;
       } catch (error) {
         this._drop();
+        this.askpass?.close();
+        this.askpass = undefined;
         if (this.closed || error.name === "AbortError") throw abortError();
         // Detection skew can leave the old WS attachment alive briefly. Keep
         // the same resume ID; never fork a session
@@ -1242,6 +1260,7 @@ ${releaseLeaseScript("linux", info.root, owner)}`;
   close() {
     if (this.closed) return;
     this.closed = true; this.controller.abort(); this._drop();
+    this.askpass?.close();
     this._finishWaiters(abortError());
     for (const child of this.children) child.kill();
     this._state("disconnected");
@@ -1277,30 +1296,67 @@ function parseSshAuthMethods(stderr) {
   return methods.length ? methods : ["password", "publickey"];
 }
 
-async function withEphemeralAskpass(secret, baseEnv, fn) {
+// The desktop can open several SSH processes per connection. Keep the
+// password out of their arguments, environment, scripts and long-lived tunnels.
+// A local pipe and random ticket are private to this connection's askpass.
+async function createAskpass(readSecret) {
   const dir = await mkdtemp(join(tmpdir(), "umeko-askpass-"));
   const isWin = process.platform === "win32";
   const scriptPath = join(dir, isWin ? "askpass.cmd" : "askpass.sh");
+  const pipe = isWin ? "\\\\.\\pipe\\umeko-ssh-" + randomBytes(16).toString("hex") : join(dir, "sock");
+  const ticket = randomBytes(32).toString("hex");
+  const server = createServer(socket => {
+    socket.on("error", () => {}).setTimeout(5000, () => socket.destroy());
+    let input = "";
+    socket.on("data", async function receive(chunk) {
+      input += chunk;
+      if (input.length >= ticket.length) {
+        socket.off("data", receive);
+        if (input !== ticket) return socket.destroy();
+        try {
+          const secret = await readSecret();
+          if (secret) socket.end(secret + "\n");
+          else socket.destroy();
+        } catch { socket.destroy(); }
+      }
+    });
+  });
+  const close = () => {
+    if (server.listening) server.close();
+    // The remote service may exit immediately after dispose().
+    try { rmSync(dir, { recursive: true, force: true }); } catch { /* child still exiting */ }
+  };
   try {
-    if (isWin) {
-      const nodeBin = process.execPath.replaceAll('"', '""');
-      await writeFile(scriptPath, `@echo off\r\n"${nodeBin}" -e "process.stdout.write((process.env.UMEKO_SSH_SECRET||'')+'\\n')"\r\n`, "utf8");
-    } else {
-      await chmod(dir, 0o700).catch(() => {});
-      await writeFile(scriptPath, "#!/bin/sh\nprintf '%s\\n' \"$UMEKO_SSH_SECRET\"\n", { mode: 0o700 });
-      await chmod(scriptPath, 0o700).catch(() => {});
-    }
-    const askEnv = {
-      ...baseEnv,
-      SSH_ASKPASS: scriptPath,
-      SSH_ASKPASS_REQUIRE: "force",
-      DISPLAY: baseEnv?.DISPLAY || "umeko:0",
-      UMEKO_SSH_SECRET: String(secret ?? ""),
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(pipe, resolve);
+    });
+    server.unref();
+    const helper = join(dir, "askpass.cjs");
+    await writeFile(helper, [
+      'const s = require("node:net").connect(process.env.UMEKO_ASKPASS_PIPE);',
+      's.on("error", () => process.exit(1)).setTimeout(5000, () => process.exit(1));',
+      's.write(process.env.UMEKO_ASKPASS_TICKET); s.pipe(process.stdout);',
+    ].join("\n"), { mode: 0o600 });
+    const launcher = isWin
+      ? '@echo off\r\n"' + process.execPath.replaceAll("%", "%%") + '" "%~dp0askpass.cjs"\r\n'
+      : "#!/bin/sh\nexec " + quoteSh(process.execPath) + " " + quoteSh(helper) + "\n";
+    await writeFile(scriptPath, launcher, { mode: 0o700 });
+    return {
+      close,
+      environment: env => ({ ...env, SSH_ASKPASS: scriptPath, SSH_ASKPASS_REQUIRE: "force",
+        DISPLAY: env.DISPLAY || "umeko:0", UMEKO_ASKPASS_PIPE: pipe, UMEKO_ASKPASS_TICKET: ticket }),
     };
-    return await fn(askEnv);
-  } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  } catch (error) {
+    close();
+    throw error;
   }
+}
+
+async function withEphemeralAskpass(secret, baseEnv, fn) {
+  const askpass = await createAskpass(() => secret);
+  try { return await fn(askpass.environment(baseEnv)); }
+  finally { askpass.close(); }
 }
 
 async function ensureLocalSshKeypair(sshClient, env, signal) {
@@ -1434,10 +1490,20 @@ export async function detectRemotePlatform(target, { getSshEnvironment, sshWrapp
   // Use the same port for discovery, password/key setup and verification.
   const command = [...client, ...portArgs];
 
-  if (auth && typeof auth === "object" && auth.mode === "password") {
+  if (auth?.mode === "password" || auth?.mode === "installKey") {
     const password = String(auth.password ?? "");
     if (!password) {
       throw Object.assign(new Error("请输入 SSH 登录密码"), { code: "REMOTE_AUTH_REQUIRED", authFailed: true, sshClient });
+    }
+    if (auth.mode === "password") {
+      const args = sshArguments(host, { acceptNewHostKey, passwordOnly: true });
+      try {
+        return await withEphemeralAskpass(password, sshEnv, env =>
+          probePlatformWithArgs(command, args, host, env, sshClient, signal));
+      } catch (error) {
+        if (error.code === "REMOTE_AUTH_REQUIRED") error.authFailed = true;
+        throw error;
+      }
     }
     const { privateKeyPath, publicKey } = await ensureLocalSshKeypair(sshClient, sshEnv, signal);
     const pwArgs = [

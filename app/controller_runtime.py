@@ -2263,6 +2263,9 @@ class PiControllerMixin:
         if isinstance(kind, str) and kind.startswith('side_'):
             self._side_chat.handle(record, event)
             return
+        if kind == 'remote_ssh_password':
+            self._write_pi(self._remote_environments.ssh_password_reply(event), record)
+            return
         if kind == 'remote_environment_state':
             self._remote_environments.observe(record.key, event)
             return

@@ -103,11 +103,14 @@ try:
     assert find('desktopRemoteWorkspaceEnabled').property('checked')
     assert find('remoteEngineStartupHint').isVisible()
     assert find('teamRole_planningModelPicker') is None
-    assert find('remoteEnvironmentHostInput').isVisible()
-    host = find('remoteEnvironmentHostInput')
-    port = find('remoteEnvironmentPortInput')
-    add = find('remoteEnvironmentAddButton')
-    assert port.isVisible() and port.property('placeholderText') == '22'
+    assert find('remoteEnvironmentHostInput') is None
+    assert find('remoteWorkspaceEnvironmentSettings') is None
+    assert find('remoteNetworkSharingToggle').isVisible()
+    shared = backend.remoteNetworkEnabled
+    click('remoteNetworkSharingToggle')
+    assert backend.remoteNetworkEnabled != shared
+    click('remoteNetworkSharingToggle')
+    assert backend.remoteNetworkEnabled == shared
     # Direct calls must also fail before auto-detection, explicit save or authenticated retry.
     rejected = {}
     def remember_result(req_id, result):
@@ -124,22 +127,6 @@ try:
         assert all(not rejected[key]['ok'] for key in invalid_ids) and not backend.remoteEnvironments
         assert 'alice@127.0.0.1' in rejected[invalid_ids[1]]['error']
     backend.remoteAddHostFinished.disconnect(remember_result)
-    for invalid in ('127.0.0.1', 'dev@localhost', 'dev@127.0.0.256', 'dev@127.0.0.1:2222'):
-        host.setProperty('text', invalid)
-        assert not add.isEnabled() and find('remoteEnvironmentActionError').isVisible()
-        assert not port.property('endpoint')
-    host.setProperty('text', 'dev@127.0.0.1')
-    port.setProperty('text', '65536')
-    assert not add.isEnabled() and find('remoteEnvironmentActionError').isVisible()
-    port.setProperty('text', '2222')
-    assert add.isEnabled() and port.property('endpoint') == 'dev@127.0.0.1:2222'
-    find('remoteEnvironmentPlatformInput').setProperty('currentIndex', 1)
-    click('remoteEnvironmentAddButton')
-    wait(lambda: bool(backend.remoteEnvironments), 'Remote environment was not added')
-    saved = Store(store.directory).data['remoteEnvironments'][0]
-    assert saved['host'] == 'dev@127.0.0.1:2222' and saved['platform'] == 'linux'
-    assert not port.property('text') and not host.property('text')
-    backend.removeRemoteEnvironment(saved['name'])
     click('desktopCoworkEnabled')
     assert not find('openCoworkButton').isVisible()
     assert Store(store.directory).data['desktop']['coworkEnabled'] is False
@@ -149,10 +136,12 @@ try:
     window.toggleSidebar()
     click('desktopRemoteWorkspaceEnabled')
     assert find('remoteEnvironmentHostInput') is None
+    assert not find('remoteNetworkSharingToggle').isVisible()
     assert not find('remoteEngineStartupHint').isVisible()
     assert Store(store.directory).data['desktop']['remoteWorkspaceEnabled'] is False
     click('desktopRemoteWorkspaceEnabled')
-    assert find('remoteEnvironmentHostInput').isVisible()
+    assert find('remoteNetworkSharingToggle').isVisible()
+    assert find('remoteEnvironmentHostInput') is None
     assert find('remoteEngineStartupHint').isVisible()
     assert Store(store.directory).data['desktop']['remoteWorkspaceEnabled'] is True
     window.setProperty('settingsTab',4);QTest.qWait(150)

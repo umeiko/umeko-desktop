@@ -3225,6 +3225,7 @@ async function executeInContext(input, replay) {
     return;
   }
   if (input.type === "umeko_response") { umekoControl.response(input); return; }
+  if (input.type === "remote_ssh_password_reply") { remoteEnvironments.passwordReply(input); return; }
   if (input.type === "system_subagent_counts") {
     emit({ type: input.type, id: input.id, counts: subagents.loadedSessionCounts() });
     return;

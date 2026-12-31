@@ -34,6 +34,7 @@ const tones = {
     "tool-powershell": "blue",
     "tool-remote-files": "blue",
     "tool-remote-command": "blue",
+    "remote-windows": "blue",
     "tool-web-search": "blue",
     "tool-web-config": "blue",
     "tool-pdf-download": "blue",
@@ -90,6 +91,7 @@ const tones = {
 
     // Muted Violet: agents, models, multimodal, extensions, skills, widgets, Umeko mode
     "umeko-mode": "violet",
+    "remote-linux": "violet",
     "cowork-papers": "violet",
     "cowork-media": "violet",
     "tool-agent": "violet",
@@ -193,6 +195,8 @@ const tintedVariants = {
     "tool-read": true,
     "tool-remote-command": true,
     "tool-remote-files": true,
+    "remote-linux": true,
+    "remote-windows": true,
     "tool-resources": true,
     "tool-result": true,
     "tool-send": true,

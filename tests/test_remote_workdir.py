@@ -341,6 +341,10 @@ class RemotePluginsBehaviorTests(unittest.TestCase):
         self.assertFalse(any(arg.startswith('Port=') for arg in linux_argv))
         custom = tm._remote_ssh_argv('ssh', 'dev@host', 'linux', '~', ssh_port=2222)
         self.assertEqual(custom[-4:-1], ['-o', 'Port=2222', 'dev@host'])
+        password = tm._remote_ssh_argv('ssh', 'dev@host', 'linux', '~', identity_file='/old/key', password_only=True)
+        self.assertIn('PubkeyAuthentication=no', password)
+        self.assertIn('BatchMode=no', password)
+        self.assertNotIn('-i', password)
         with self.assertRaises(ValueError):
             tm._remote_ssh_argv('ssh', 'dev@host', 'linux', '~', ssh_port=65536)
         self.assertIn('exec "${SHELL:-/bin/bash}" -l', linux_argv[-1])
@@ -364,6 +368,7 @@ class WorkspacePickerQmlTests(unittest.TestCase):
         class MockBackend(QObject):
             remoteEnvironmentsChanged = Signal()
             remoteHostsChanged = Signal()
+            remoteTestFinished = Signal(str, 'QVariantMap')
             remoteAddHostFinished = Signal(str, 'QVariantMap')
             remoteHomeFinished = Signal(str, 'QVariantMap')
             remoteBrowseFinished = Signal(str, 'QVariantMap')
@@ -380,6 +385,16 @@ class WorkspacePickerQmlTests(unittest.TestCase):
                 self._asset_failure = ''
                 self._fail_once = True
                 self._chosen = None
+                self._icon_style = 'line'
+
+            @Property(str, notify=appearanceChanged)
+            def iconStyle(self):
+                return self._icon_style
+
+            @Property('QVariantMap', constant=True)
+            def iconPacks(self):
+                from app.icon_packs import sources
+                return {'full': sources(ROOT / 'app/icons/full', 'svg'), 'custom': {}}
 
             @Property('QVariantList', notify=remoteEnvironmentsChanged)
             def remoteEnvironments(self):
@@ -412,7 +427,7 @@ class WorkspacePickerQmlTests(unittest.TestCase):
 
             @Property('QVariantMap', notify=chatChanged)
             def activeRemoteWorkspace(self):
-                return {}
+                return getattr(self, '_active_workspace', {})
 
             @Property('QVariantMap', notify=changed)
             def config(self):
@@ -425,6 +440,17 @@ class WorkspacePickerQmlTests(unittest.TestCase):
             @Slot()
             def refreshSshConfigHosts(self):
                 self.remoteHostsChanged.emit()
+
+            @Slot(str, result=str)
+            def testRemoteEnvironment(self, name):
+                self._tested = name
+                return 'test-' + name
+
+            @Slot(str, result=bool)
+            def removeRemoteEnvironment(self, name):
+                self._envs = [row for row in self._envs if row['name'] != name]
+                self.remoteEnvironmentsChanged.emit()
+                return True
 
             @Slot(str, str, result=str)
             def ensureRemoteHost(self, alias, platform=''):
@@ -618,8 +644,112 @@ ApplicationWindow {
         picker.findChild(QObject, 'remotePickerAuthPasswordInput').setProperty('text', 'fixture')
         picker.submitNewHost()
         self.assertEqual(backend._auth_target, ('me@192.168.1.10:2222', 'password'))
+        opt_in = picker.findChild(QObject, 'remotePickerInstallLoginKey')
+        self.assertFalse(opt_in.property('checked'))
+        backend.remoteAddHostFinished.emit('auth-test', {'ok': False, 'code': 'REMOTE_AUTH_REQUIRED', 'authFailed': True})
+        self.assertEqual(picker.findChild(QObject, 'remotePickerAuthPasswordInput').property('text'), '')
+        picker.findChild(QObject, 'remotePickerAuthPasswordInput').setProperty('text', 'fixture')
+        opt_in.setProperty('checked', True)
+        picker.submitNewHost()
+        self.assertEqual(backend._auth_target, ('me@192.168.1.10:2222', 'installKey'))
         backend.remoteAddHostFinished.emit('auth-test', {'ok': True, 'environment': {}})
         self.assertEqual(port.property('text'), '')
+        self.assertFalse(opt_in.property('checked'))
+        self.assertEqual(picker.findChild(QObject, 'remotePickerAuthPasswordInput').property('text'), '')
+
+        # Machine administration stays in the remote picker, including on restart.
+        def control(name):
+            stack = [root_win.contentItem()]
+            while stack:
+                item = stack.pop()
+                if item.objectName() == name and item.isVisible():
+                    return item
+                stack.extend(item.childItems())
+            self.fail(f'Missing {name}: {warnings[-5:]}')
+
+        backend._envs.append({'name': 'lab', 'host': 'me@192.0.2.1:2223', 'platform': 'windows',
+                              'authMode': 'password', 'passwordRequired': True, 'state': 'disconnected'})
+        backend.remoteEnvironmentsChanged.emit()
+        control('remotePickerManageMachines').clicked.emit()
+        QTest.qWait(30)
+        icons = {os_name: control('remoteMachineIcon_' + name)
+                 for os_name, name in [('linux', 'dev-box'), ('windows', 'lab')]}
+        sizes = {key: icon.size() for key, icon in icons.items()}
+        for style, folder in [('line', ''), ('color', 'tint/'), ('full', 'full/'), ('line', '')]:
+            backend._icon_style = style
+            backend.appearanceChanged.emit()
+            QTest.qWait(20)
+            for key, icon in icons.items():
+                with self.subTest(style=style, platform=key):
+                    source = icon.property('source').toLocalFile()
+                    self.assertEqual(Path(source), ROOT / f'app/icons/{folder}remote-{key}.svg')
+                    self.assertEqual(icon.property('useSoftTint'), style == 'color')
+                    self.assertEqual(icon.property('useCustomColor'), style == 'full')
+                    self.assertEqual(icon.size(), sizes[key])
+        control('remoteEnvironmentTest_dev-box').clicked.emit()
+        self.assertEqual(backend._tested, 'dev-box')
+        backend.remoteTestFinished.emit('test-dev-box', {'ok': True})
+        control('remoteEnvironmentLogin_lab').clicked.emit()
+        self.assertFalse(picker.property('managingHosts'))
+        self.assertTrue(picker.property('addHostOpen'))
+        self.assertEqual(host.property('text'), 'me@192.0.2.1')
+        self.assertEqual(port.property('text'), '2223')
+        self.assertFalse(opt_in.property('checked'))
+        picker.cancelAddHost()
+        self.assertTrue(picker.property('managingHosts'))
+        picker.setProperty('typedPath', '/home/lab/private')
+        QTest.qWait(30)
+        control('remoteEnvironmentDetails_lab').clicked.emit()
+        control('remoteEnvironmentRemove_lab').clicked.emit()
+        control('remoteEnvironmentCancelRemove_lab').clicked.emit()
+        self.assertEqual(len(backend._envs), 2)
+        control('remoteEnvironmentRemove_lab').clicked.emit()
+        control('remoteEnvironmentConfirmRemove_lab').clicked.emit()
+        self.assertEqual(picker.property('selectedEnvName'), 'dev-box')
+        self.assertEqual(picker.property('typedPath'), '')
+        control('remoteMachineManagerBack').clicked.emit()
+        self.assertFalse(picker.property('managingHosts'))
+        backend._active_workspace = {'environment': 'lab', 'host': 'me@192.0.2.1:2223',
+                                     'remotePath': '/home/lab/private'}
+        picker.close()
+        picker.openPicker('remote')
+        self.assertEqual(picker.property('selectedEnvName'), 'dev-box')
+        self.assertEqual(picker.property('typedPath'), '')
+        control('remotePickerManageMachines').clicked.emit()
+        QTest.qWait(30)
+        control('remoteEnvironmentDetails_dev-box').clicked.emit()
+        control('remoteEnvironmentRemove_dev-box').clicked.emit()
+        control('remoteEnvironmentConfirmRemove_dev-box').clicked.emit()
+        self.assertFalse(picker.property('managingHosts'))
+        self.assertFalse(picker.property('selectedEnvName'))
+        self.assertFalse(picker.findChild(QObject, 'remotePickerManageMachines').property('visible'))
+
+        # A long name must not push actions outside the dialog, including after filtering.
+        from PySide6.QtCore import QPointF
+        long_name = 'workstation-' + 'a' * 50
+        backend._envs = [{'name': long_name if i == 0 else f'host-{i}', 'platform': 'windows',
+                          'state': 'disconnected', 'host': f'dev@192.0.2.{10+i}'} for i in range(8)]
+        backend.remoteEnvironmentsChanged.emit()
+        control('remotePickerManageMachines').clicked.emit()
+        QTest.qWait(60)
+        search = control('remoteMachineSearch')
+        search.setProperty('text', '192.0.2.10')
+        QTest.qWait(30)
+        details = control('remoteEnvironmentDetails_' + long_name)
+        right = details.mapToScene(QPointF(details.width(), 0)).x()
+        self.assertLess(right, picker.property('x') + picker.property('width'))
+        control('remoteEnvironmentTest_' + long_name).clicked.emit()
+        backend.remoteTestFinished.emit('test-' + long_name, {'ok': False, 'error': '<b>sample</b>'})
+        self.assertEqual(control('remoteEnvironmentError_' + long_name).property('text'), '<b>sample</b>')
+        search.setProperty('text', 'HOST-7')
+        QTest.qWait(30)
+        control('remoteEnvironmentDetails_host-7').clicked.emit()
+        control('remoteManagerAddMachine').clicked.emit()
+        self.assertTrue(picker.property('addHostOpen'))
+        self.assertEqual(host.property('text'), '')
+        picker.cancelAddHost()
+        self.assertTrue(picker.property('managingHosts'))
+        self.assertFalse([message for message in warnings if 'RemoteMachine' in message])
 
         import shiboken6
         shiboken6.delete(engine)

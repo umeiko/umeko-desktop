@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 TEXTS = {
+    '仅用密码登录': 'Password only',
+    '同时配置 SSH 密钥免密登录': 'Also set up passwordless SSH key login',
     '缺少用户名。如果你用 alice 登录，请填写 alice@%1。': 'Username missing. If you sign in as alice, enter alice@%1.',
     '请把端口号单独填在「端口」栏。': 'Enter the port number separately in the Port field.',
     '该文件不在当前远程项目中：dev-linux:/srv/other/a.txt': 'This file is not in the current remote project: dev-linux:/srv/other/a.txt',
