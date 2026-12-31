@@ -109,6 +109,12 @@ class Provider:
     def list_models(self, refresh: bool = False) -> list[dict]:
         """Each model needs id; contextWindow and vision are optional metadata."""
         raise NotImplementedError
+    def context_limits(self, model: str) -> dict | None:
+        """Optional on-demand upstream limits, e.g. contextWindow and max_input_tokens.
+
+        Return None for the host to use list_models(refresh=True) instead.
+        """
+        return None
     def events(self, model: str, messages: list[dict], tools: list[dict], max_tokens: int, parameters: dict):
         """Yield OpenAI-compatible JSON chunks, including usage-only chunks."""
         raise NotImplementedError

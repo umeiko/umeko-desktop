@@ -6,6 +6,8 @@ ColumnLayout {
     id: root
     objectName: "providerEditor"
     property string providerId: ""
+    property string savedBaseUrl: ""
+    property string savedApi: ""
     property bool compact: false
     readonly property string keyIssue: backend.providerKeyIssue(providerId, providerKey.text)
     signal addingModel()
@@ -13,6 +15,8 @@ ColumnLayout {
 
     function load(provider) {
         providerId = provider ? provider.id : ""
+        savedBaseUrl = provider ? provider.baseUrl : ""
+        savedApi = provider ? provider.api : ""
         providerName.text = provider ? provider.name : ""
         providerUrl.text = provider ? provider.baseUrl : ""
         providerKey.clear()
@@ -93,6 +97,7 @@ ColumnLayout {
         objectName: "providerModelsEditor"
         Layout.fillWidth: true
         providerId: root.providerId
+        savedRoute: !providerKey.text && api === root.savedApi && baseUrl.trim() === root.savedBaseUrl
         compact: root.compact
         api: providerProtocol.currentIndex === 0 ? "openai" : "anthropic"
         baseUrl: providerUrl.text

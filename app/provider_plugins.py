@@ -31,7 +31,7 @@ from umeko_provider_sdk.network import network_scope
 from .model_capabilities import normalize_model
 from .model_reasoning import normalize_reasoning
 from .reasoning_detection import metadata_levels
-from .model_context import provider_context_window
+from .model_context import reset_route, provider_limits, record_limits
 from .multimodal_settings import (
     clear_selections, image_prompt_instructions, is_embedding_plugin, is_generation_plugin, model_ids, preserve_legacy_speech_voice, provider_models, repair_correction_selection,
     repair_edited_voice, update_speech_voices, validate_image_prompt_instructions,
@@ -1186,6 +1186,8 @@ class ProviderPlugins(QObject):
                     record = dict(default) if default else self._create_account(manifest, display_name)
                     if upgrade:
                         self._invalidate(upgrade_account)
+                        record["models"] = copy.deepcopy(record.get("models", []))
+                        reset_route(record)
                         record['pluginVersion'] = manifest['version']
                         if display_name and upgrade['name'] == manifest['name']:
                             names = {row['name'].casefold() for row in previous if row is not upgrade
@@ -1293,6 +1295,15 @@ class ProviderPlugins(QObject):
             self.c.toast.emit(self._public_error(provider_id, exc))
             return False
 
+    def context_limits(self, provider_id, upstream):
+        with self._lease(provider_id) as client:
+            lookup = getattr(client, "context_limits", None)
+            limits = provider_limits(lookup(upstream)) if callable(lookup) else {}
+            if limits:
+                return limits
+            return next((provider_limits(m) for m in client.list_models(refresh=True)
+                         if isinstance(m, dict) and (m.get("id") or m.get("upstream")) == upstream), {})
+
     def _models(self, record, rows):
         if not isinstance(rows, list) or len(rows) > 2000: raise ProviderError("供应商返回的模型列表无效")
         previous = {m["upstream"]: m for m in record["models"]}
@@ -1309,17 +1320,17 @@ class ProviderPlugins(QObject):
             if alias in taken or any(c.isspace() for c in alias): raise ProviderError("供应商模型别名无效")
             taken.add(alias)
             metadata = {"upstream": upstream, "hidden": old.get("hidden", False)}
-            reported = provider_context_window(row)
-            if reported is None:
-                reported = old.get("providerContextWindow")
-            if reported is not None:
-                metadata["providerContextWindow"] = reported
+            for key in ("providerContextWindow", "contextDetection"):
+                if key in old:
+                    metadata[key] = copy.deepcopy(old[key])
+            record_limits(metadata, provider_limits(row), "plugin")
+            reported = metadata.get("providerContextWindow")
             sources = {}
             for key, automatic in (("contextWindow", "contextWindowAuto"), ("vision", "visionAuto")):
                 sources[key + "Source"] = "auto"
                 if key == "contextWindow" and reported is not None:
                     sources[key + "Source"] = "provider"
-                if key in row:
+                if key in row and key != "contextWindow":
                     metadata.update({key: row[key], automatic: False})
                     sources[key + "Source"] = "provider"
                 if old.get(automatic) is False and old.get(key + "Source") != "provider":
@@ -1340,6 +1351,11 @@ class ProviderPlugins(QObject):
     @staticmethod
     def modelSettings(row, previous=None):
         previous = previous or {}
+        # Older plugin editors submit the full provider record with only the
+        # numeric field edited. New editors explicitly send the automatic bit.
+        if (row.get("contextWindowSource") == "provider" and row.get("contextWindowAuto")
+                and row.get("contextWindow") != previous.get("contextWindow")):
+            row = {**row, "contextWindowAuto": False}
         result = normalize_model(row, previous)
         for key, automatic in (("contextWindow", "contextWindowAuto"), ("vision", "visionAuto")):
             unchanged = result[key] == previous.get(key) and result[automatic] == previous.get(automatic)
@@ -1367,6 +1383,8 @@ class ProviderPlugins(QObject):
         try:
             record = self._record(provider_id)
             result = payload["result"]
+            if cancel is not None or ("label" in result and result["label"] != record.get("accountLabel")):
+                reset_route(record)
             if "models" in result:
                 if is_generation_plugin(record) and not is_embedding_plugin(record):
                     rows = result["models"]
@@ -1432,6 +1450,8 @@ class ProviderPlugins(QObject):
                 temp.replace(path)
                 self._invalidate(provider_id)
                 self._secrets(provider_id).clear(keep_credentials=True)
+                reset_route(self._record(provider_id))
+                self.c.store.save()
                 self.status[provider_id] = "配置已更新，请重新登录"
                 self.changed.emit()
             self.c.toast.emit("插件配置已保存，请重新登录以应用")

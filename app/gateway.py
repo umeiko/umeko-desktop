@@ -45,6 +45,8 @@ from .multimodal_settings import (
 from .reasoning_detection import allowed_levels, is_effort_rejection, detect_model, PROBE_QUESTION, probe_answer_correct
 from .reasoning_observation import observe_reasoning
 from .reasoning_activity import ReasoningActivity
+from .context_detection import refusal_limits
+from .model_context import runtime_caps
 from .thinking_formats import format_parameters, valid_format
 from umeko_provider_sdk._connection_pool import ConnectionPool
 from umeko_provider_sdk.network import (
@@ -229,6 +231,7 @@ class Gateway:
     def __init__(self, store, adapter, plugins=None, reasoning_rejected=None):
         self.store, self.adapter, self.plugins = store, adapter, plugins
         self.reasoning_rejected = reasoning_rejected
+        self.context_observed = None
         self.generation_contexts = GenerationContextRegistry(store)
         self._http_lock = threading.Lock()
         self._http_active = {}
@@ -383,6 +386,8 @@ class Gateway:
                     input_modalities.append("video")
                 rows.append({"id": model["alias"], "object": "model", "owned_by": p["name"], "providerID": p.get("id", ""),
                              "contextWindow": metadata["contextWindow"],
+                             **({"contextWindowAuto": False} if not metadata["contextWindowAuto"] else {}),
+                             **runtime_caps(metadata),
                              **{key: metadata[key] for key in ("providerContextWindow",) if key in metadata},
                              "input": input_modalities,
                              "streamMaxRetries": provider_stream_max_retries(p),
@@ -572,6 +577,7 @@ class Gateway:
                 yield from title_events(self, p, alias, messages, max_tokens)
             return
         records = []
+        request_headers = self.store.data.get('requestHeaders')
         request = {'transport': p['api'], 'model': model, 'messages': messages,
                    'tools': tools or [], 'max_tokens': max_tokens, 'parameters': parameters or {}}
         streamed = False
@@ -626,6 +632,10 @@ class Gateway:
             raise
         except Exception as error:
             check_cancelled(cancelled)
+            if not auxiliary and self.context_observed:
+                limits = refusal_limits(error, records[-1].get("response") if records else None)
+                if limits and request_headers is self.store.data.get('requestHeaders'):
+                    self.context_observed(p, model, limits)
             effort = (parameters or {}).get("_umeko_reasoning_effort", (parameters or {}).get("reasoning_effort"))
             rejection = self._reasoning_rejection(p, model, effort, error, records)
             if rejection is not None:
@@ -668,7 +678,7 @@ class Gateway:
         return RequestFailure(f'{message}\n当前可选推理档位：{", ".join(supported)}。请调整档位后重新发送。', retryable=False)
 
     def _events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None,
-                *, group=False, first_packet_timeout=None, title=False, optional_off=None):
+                *, group=False, first_packet_timeout=None, title=False, optional_off=None, context_probe=False):
         cancelled = current_request_cancelled()
         p, model = self.resolve(alias, provider_id)
         if any(isinstance(m.get("content"), list) and any(block.get("type") == "image_url" for block in m["content"]) for m in messages) and not self.supports_vision(alias, p["id"]):
@@ -818,12 +828,12 @@ class Gateway:
             NoRedirect(),
             OmitHeaders(omitted),
         )
-        http_retries = 0 if title or group or probe_override or continuation else provider_request_max_retries(p)
+        http_retries = 0 if title or group or probe_override or continuation or context_probe else provider_request_max_retries(p)
         records = trace.get()
         try:
             with compatible_open(opener, request, json_body=body, timeout=header_timeout,
-                                 memory=None if title else self.compatibility,
-                                 scope=(p['id'], base, model), automatic=() if title else automatic,
+                                 memory=None if title or context_probe else self.compatibility,
+                                 scope=(p['id'], base, model), automatic=() if title or context_probe else automatic,
                                  records=records, cancelled=cancelled, http_retries=http_retries) as response:
                 check_cancelled(cancelled)
                 try:

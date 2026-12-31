@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 from decimal import Decimal, InvalidOperation
 
 DEFAULT_CONTEXT = 128000
@@ -31,7 +32,8 @@ _FAMILIES = tuple((re.compile(pattern), tokens) for pattern, tokens in _FAMILIES
 # are deliberately excluded. Multiple advertised input limits use the smaller cap.
 _PROVIDER_CONTEXT_KEYS = (
     "providerContextWindow", "contextWindow", "max_model_len", "context_length",
-    "context_window", "max_context_length", "max_input_tokens", "inputTokenLimit",
+    "context_window", "max_context_length", "max_context_window", "maxContextLength",
+    "max_input_tokens", "inputTokenLimit", "maxInputTokens", "max_input_length",
 )
 _PROVIDER_CONTEXT_CONTAINERS = ("top_provider", "limits", "capabilities", "model_info", "metadata", "parameters")
 
@@ -53,9 +55,9 @@ def _parse_provider_context_window(value) -> int:
     return tokens
 
 
-def provider_context_window(model: dict) -> int | None:
+def provider_limits(model: dict) -> dict:
     """Read supported provider model-list shapes, ignoring malformed metadata."""
-    values = []
+    values = {}
 
     def collect(row, depth=0):
         if not isinstance(row, dict) or depth > 3:
@@ -63,14 +65,76 @@ def provider_context_window(model: dict) -> int | None:
         for key in _PROVIDER_CONTEXT_KEYS:
             if key in row:
                 try:
-                    values.append(_parse_provider_context_window(row[key]))
+                    kind = "input" if "input" in key.lower() else "window"
+                    n = _parse_provider_context_window(row[key])
+                    values[kind] = min(values.get(kind, n), n)
                 except ValueError:
                     pass
         for key in _PROVIDER_CONTEXT_CONTAINERS:
             collect(row.get(key), depth + 1)
 
     collect(model)
-    return min(values) if values else None
+    return values
+
+
+def provider_context_window(model: dict) -> int | None:
+    return min(provider_limits(model).values(), default=None)
+
+
+def record_limits(row, limits, source):
+    """Only trusted transport results reach this function. Keep reports and refusals separate."""
+    if not limits:
+        return
+    evidence = row.setdefault("contextDetection", {})
+    now = int(time.time())
+    if source == "observed":
+        actual = evidence.setdefault("observed", {})
+        for key, value in limits.items():
+            if key in actual and actual[key] != value:
+                evidence["conflict"] = True
+            actual[key] = min(value, actual.get(key, value))
+        evidence["observedAt"] = now
+    elif source == "verified":
+        evidence["verified"] = max(limits["input"], evidence.get("verified", 0))
+        evidence["verifiedAt"] = now
+    else:
+        evidence.update(reported=limits, source=source, reportedAt=now)
+        row["providerContextWindow"] = min(limits.values())
+    row.update(normalize_context(row))
+
+
+def context_caps(row):
+    evidence = row.get("contextDetection", {})
+    reported = evidence.get("reported") or {}
+    if not reported and row.get("providerContextWindow") is not None:
+        reported = {"window": _parse_provider_context_window(row["providerContextWindow"])}
+    actual = evidence.get("observed", {})
+    return {k: min(v for v in (reported.get(k), actual.get(k)) if v)
+            for k in ("window", "input") if reported.get(k) or actual.get(k)}
+
+
+def forget_limits(row):
+    row.pop("providerContextWindow", None)
+    row.pop("contextDetection", None)
+    row.update(normalize_context(row))
+
+
+def reset_route(provider):
+    provider["contextRevision"] = provider.get("contextRevision", 0) + 1
+    for row in provider.get("models", []):
+        forget_limits(row)
+
+
+def runtime_caps(*models):
+    """Keep input-only ceilings distinct until Pi knows its output reserve."""
+    inputs, totals = [], []
+    for row in models:
+        caps = context_caps(row) if row.get("contextWindowAuto", True) else {}
+        if caps.get("input"):
+            inputs.append(caps["input"])
+        if not caps.get("input") or caps.get("window"):
+            totals.append(caps.get("window", row["contextWindow"]))
+    return {"contextInputLimit": min(inputs), "contextTotalLimit": min(totals, default=0)} if inputs else {}
 
 
 def parse_context_window(value) -> int:
@@ -124,8 +188,12 @@ def normalize_context(model: dict, previous: dict | None = None) -> dict:
         reported_source = {}
     reported = reported_source.get("providerContextWindow")
     reported = _parse_provider_context_window(reported) if reported is not None else None
-    tokens = (reported or context_suggestion(model.get("upstream", ""))["tokens"]) if automatic else parse_context_window(source.get("contextWindow"))
+    caps = context_caps(reported_source)
+    suggested = min(caps.values()) if caps else context_suggestion(model.get("upstream", ""))["tokens"]
+    tokens = int(suggested) if automatic else parse_context_window(source.get("contextWindow"))
     result = {"contextWindow": tokens, "contextWindowAuto": automatic}
+    if reported_source.get("contextDetection"):
+        result["contextDetection"] = reported_source["contextDetection"]
     if reported is not None:
         result["providerContextWindow"] = reported
     return result

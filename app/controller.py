@@ -48,6 +48,8 @@ from .model_groups import (GROUP_MODEL, GROUP_PROVIDER, GROUP_ROUTING, GROUP_SEL
                            configured_members, member_key, settings as group_settings)
 from .model_reasoning import reasoning_levels, reconcile_effort
 from .controller_reasoning import ReasoningDiscovery
+from .controller_context import ContextDiscovery
+from .model_context import forget_limits
 from .thinking_formats import FORMAT_OPTIONS
 from .model_capabilities import (
     audio_input_suggestion, normalize_audio_input, normalize_model, normalize_video_input,
@@ -858,6 +860,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .slash_commands import SlashCommands
         self._slash_commands = SlashCommands(self)
         self._reasoning_discovery = ReasoningDiscovery(self)
+        self._context_discovery = ContextDiscovery(self)
         self._start_catalog_timer()
         from .cowork import Cowork
         self._cowork = Cowork(self)
@@ -2139,6 +2142,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return False
         self.layoutChanged.emit()
         return True
+
+    @Property(QObject, constant=True)
+    def contextDiscovery(self):
+        return self._context_discovery
 
     @Slot(str, result="QVariantMap")
     def contextWindowSuggestion(self, model_name):
@@ -5310,6 +5317,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                         "proxy": (existing or {}).get('proxy', {'mode':'system', 'url':''})}
             if existing and ReasoningDiscovery.connection(existing) != ReasoningDiscovery.connection(provider):
                 for model in models:
+                    forget_limits(model)
                     if model['reasoningLevelsAuto']:
                         model.pop('reasoningLevels', None)
                         model['reasoningDetection'] = {'state': 'unknown'}
@@ -5327,7 +5335,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._restart_pi()
             self.changed.emit()
             self.toast.emit("供应商配置已保存")
-            QTimer.singleShot(0, lambda: self._reasoning_discovery.refresh(provider_id, force=False))
+            QTimer.singleShot(0, lambda: self._reasoning_discovery.refresh(provider_id, force=False, context=True))
             return True
         except (ValueError, KeyError, TypeError) as exc:
             self.toast.emit(str(exc))
@@ -5412,7 +5420,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.toast.emit("模型映射已保存")
             for provider in updated.values():
                 if not is_embedding_plugin(provider):
-                    self._reasoning_discovery.refresh(provider['id'], force=False)
+                    self._reasoning_discovery.refresh(provider['id'], force=False, context=True)
             return True
         except (ValueError, KeyError, TypeError, StopIteration) as exc:
             self.toast.emit(str(exc))
@@ -6516,6 +6524,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if self._theme_marketplace is not None:
             self._theme_marketplace.close()
         self._cancel_pi_warmup()
+        self._context_discovery.close()
         self._reasoning_discovery.close()
         self._desktop_plugins.close()
         database = getattr(self, '_database', None)

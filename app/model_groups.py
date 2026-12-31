@@ -1,6 +1,7 @@
 """The private Pi model group and its configured provider/model pairs."""
 
 from .model_capabilities import normalize_model
+from .model_context import runtime_caps
 from .model_reasoning import reasoning_levels, reconcile_effort
 from .multimodal_settings import MULTIMODAL_APIS, is_generation_plugin
 
@@ -69,6 +70,7 @@ def descriptor(data, *, internal_ready=True):
         raw = (provider or {}).get("streamMaxRetries")
         retries.append(int(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) and 0 <= raw <= 100 else 5)
     return {"id": GROUP_MODEL, "contextWindow": min(row["contextWindow"] for _, row in resolved),
+            **runtime_caps(*(row for _, row in resolved)),
             "input": ["text", "image"] if any(row["vision"] for _, row in resolved) else ["text"],
             "streamMaxRetries": max(retries, default=5)}
 

@@ -3,15 +3,17 @@ import json
 import re
 import urllib.error
 import urllib.request
+from urllib.parse import quote, urlsplit
 
 from .credentials import cached_provider_key
 from .gateway import NoRedirect, validate_base_url
 from .model_capabilities import audio_input_suggestion, video_input_suggestion, vision_suggestion
-from .model_context import context_suggestion, provider_context_window
+from .model_context import context_suggestion, provider_limits
 from .provider_errors import format_http_error, safe_text
 from .reasoning_detection import metadata_levels
+from umeko_provider_sdk import current_request_cancelled
 from umeko_provider_sdk.compatibility import compatible_open, raise_api_error
-from umeko_provider_sdk.network import proxy_handler, tls_context, trace
+from umeko_provider_sdk.network import check_cancelled, proxy_handler, tls_context, trace
 
 
 class ModelWindows(dict):
@@ -19,6 +21,7 @@ class ModelWindows(dict):
     def __init__(self):
         super().__init__()
         self.reasoning = {}
+        self.limits = {}
 
 
 def _strip_models_prefix(model_id: str) -> str:
@@ -51,12 +54,46 @@ def _version_sort_key(model_id: str):
     return [(1, int(p), "") if p.isdigit() else (0, 0, p) for p in parts]
 
 
-def fetch_model_windows(provider, request_headers=None, timeout=15):
+def catalog_limits(windows, upstream):
+    name = upstream
+    if name not in windows:
+        matches = [n for n in windows if _strip_models_prefix(n) == _strip_models_prefix(name)]
+        if len(matches) != 1:
+            return {}
+        name = matches[0]
+    return getattr(windows, "limits", {}).get(name) or ({"window": windows[name]} if windows[name] else {})
+
+
+def fetch_context_limits(provider, upstream, request_headers):
+    windows = fetch_model_windows(provider, request_headers, timeout=10, optional=True)
+    limits = catalog_limits(windows, upstream)
+    # Query one deployment, never follow a redirect or use a model ID as a URL.
+    base = validate_base_url(provider["baseUrl"])
+    parsed = urlsplit(base)
+    if (parsed.hostname in ("127.0.0.1", "localhost", "::1") and parsed.port == 11434
+            and parsed.path == "/v1" and upstream in windows):
+        live = fetch_model_windows(provider, request_headers, timeout=10, ollama=True, optional=True)
+        if catalog_limits(live, upstream):
+            return catalog_limits(live, upstream), "instance"
+    if limits:
+        return limits, "catalog"
+    name = _strip_models_prefix(upstream) if provider.get("wireApi") == "gemini" else upstream
+    if name in ("", ".", ".."):
+        return {}, "unknown"
+    details = fetch_model_windows(provider, request_headers, timeout=10, detail=name, optional=True)
+    return catalog_limits(details, upstream), "detail"
+
+
+def fetch_model_windows(provider, request_headers=None, timeout=15, *, detail=None, ollama=False, optional=False):
     base = validate_base_url(provider["baseUrl"])
     if provider["api"] == "anthropic":
         url = base + ("/models" if base.endswith("/v1") else "/v1/models")
     else:
         url = base + "/models"
+    if detail:
+        url += "/" + quote(detail, safe="")
+    elif ollama:
+        url = base[:-3] + "/api/ps"
     from .request_headers import build, OmitHeaders
     headers, omitted = build(request_headers, provider)
     headers.setdefault('Accept', 'application/json')
@@ -66,9 +103,12 @@ def fetch_model_windows(provider, request_headers=None, timeout=15):
     windows = ModelWindows()
     # Anthropic and compatible services may paginate their model catalog.
     for _ in range(100):
+        cancelled = current_request_cancelled()
+        check_cancelled(cancelled)
         try:
             with compatible_open(opener, urllib.request.Request(url, headers=headers),
-                                 timeout=timeout, records=trace.get()) as response:
+                                 timeout=timeout, records=trace.get(), cancelled=cancelled,
+                                 http_retries=0 if optional else 2) as response:
                 payload = json.load(response)
                 try:
                     raise_api_error(payload)
@@ -76,22 +116,28 @@ def fetch_model_windows(provider, request_headers=None, timeout=15):
                     raise ValueError(safe_text(str(exc), secrets)) from None
         except urllib.error.HTTPError as exc:
             try:
+                if optional and exc.code in (404, 405, 501):
+                    return windows
                 message = format_http_error(exc.code, exc.read(), exc.headers, secrets)
             finally:
                 exc.close()
             raise ValueError(message) from None
         rows = payload.get("data", payload.get("models", [])) if isinstance(payload, dict) else payload
+        if detail and isinstance(payload, dict):
+            entry = payload.get("data", payload)
+            rows = [entry] if isinstance(entry, dict) else []
         if not isinstance(rows, list):
             raise ValueError("供应商模型列表格式无效 / Invalid provider model list")
         for row in rows:
             if isinstance(row, dict):
-                name = row.get("id") or row.get("name")
+                name = row.get("id") or row.get("name") or detail
                 if isinstance(name, str) and name:
-                    windows[name] = provider_context_window(row)
+                    windows.limits[name] = provider_limits(row)
+                    windows[name] = min(windows.limits[name].values(), default=None)
                     levels = metadata_levels(row)
                     if levels is not None:
                         windows.reasoning[name] = levels
-        if not isinstance(payload, dict) or not payload.get("has_more"):
+        if detail or ollama or not isinstance(payload, dict) or not payload.get("has_more"):
             return windows
         last = payload.get("last_id")
         if not isinstance(last, str) or not last:
@@ -134,7 +180,8 @@ def fetch_available_models(provider, *, kind='chat', request_headers=None, timeo
             results.append({
                 "upstream": model_id,
                 "contextWindow": window if window is not None else context_suggestion(model_id)["tokens"],
-                "contextWindowAuto": not bool(window),
+                "contextWindowAuto": True,
+                **({"providerContextWindow": window} if window else {}),
                 "vision": vision_suggestion(model_id)["vision"],
                 "visionAuto": True,
                 "audioInput": audio_input_suggestion(model_id)["audioInput"],

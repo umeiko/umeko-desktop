@@ -198,7 +198,8 @@ class SessionRequests:
                           and p.get('baseUrl') == url for m in p['models'] if m == previous), None)
             if model is None:
                 continue
-            model.update(contextWindow=limit, providerContextWindow=limit, contextWindowAuto=True)
+            from .model_context import record_limits
+            record_limits(model, {"window": limit}, "observed")
             try:
                 self.b.store.save()
             except (OSError, ValueError, RuntimeError):

@@ -52,6 +52,14 @@ Select the provider under **Model mappings & options** and check the following a
 - **Vision, Audio input and Video input** should match actual capabilities. Check the selected alias and its switches if attachments fail. For a missing saved model, check **Hide model**.
 - **Reasoning levels** and the parameter format have separate automatic detection settings. Probing can send several requests. You can chat with reasoning off while detection runs. Manual levels survive refreshes.
 
+### Check context limits
+
+After saving a model, choose **Check limits → Check again** next to its context window to query provider metadata. The total window includes input and output. An input limit is listed separately. Custom gateways that only list model names may show an estimate.
+
+Automatic mode retains a lower limit explicitly reported by a failed request for the specific provider and model. Other members of a group keep their settings. For manual settings, Umeko shows a warning. Choose **Automatic** and save to use the detected limit. After a service upgrade, **Clear results** and check again.
+
+**Test input** sends one synthetic prompt after confirmation. It excludes history and tools, and may incur charges. Umeko checks the first and last markers and the reported token count. Success establishes only a verified minimum input size.
+
 ## Model groups and failover {#model-groups}
 
 In **Settings → Models & Providers → Model group**, add two models you have tested individually, order them, enable the group and select it in chat. Ordered failover starts with the first model. Round robin rotates the first choice per request. Both can try another member on network failure, rate limits or exhausted quota. Other providers in the group may receive the turn’s context. Include only accounts allowed to process it.

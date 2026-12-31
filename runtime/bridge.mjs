@@ -64,7 +64,7 @@ import { createGenerationExtension } from "./generation.mjs";
 import { createMultimodalToolsExtension } from "./multimodal-tools.mjs";
 import { createSystemPromptController, desktopPromptExtension, restoredInstructions } from "./system-prompt.mjs";
 import { createCoordinatorSkills, manageCoordinator, activeCoordinatorState } from "./coordinator-skills.mjs";
-import { applyRecoveryBudget, recoverContext } from "./context-recovery.mjs";
+import { applyInputLimits, applyRecoveryBudget, applyTurnLimit, recoverContext, reportedLimit } from "./context-recovery.mjs";
 import { registerPolicy, policyFor, compactionExtension, validatePlan } from "./compaction-policy.mjs";
 import { createAsyncCompactionController } from "./async-compaction.mjs";
 import { createSideChat, SIDE_IDENTITY, SPEC_MAIN_CHAT } from "./side-chat.mjs";
@@ -1300,6 +1300,13 @@ async function bindSession(session) {
     updateToolArgsProgress(event);
     const endedAssistant = event.type === "message_end" && event.message.role === "assistant";
     const message = endedAssistant ? event.message : null;
+    if (message?.stopReason === "error" && message.model === session.model?.id) {
+      const cap = reportedLimit(message);
+      if (cap && cap < session.model.contextWindow &&
+          config.models.find(m => m.id === session.model.id)?.contextWindowAuto !== false) {
+        applyTurnLimit(session, cap);
+      }
+    }
     if (sideWorker && message?.usage && message.stopReason !== "error") {
       emit({type: "side_llm_usage", provider: message.provider, model: message.responseModel || message.model, usage: message.usage});
     }
@@ -1744,6 +1751,7 @@ async function restoreSubagentSession(child, context, customTools) {
   const native = await prepareNativeSettings(Pi, {cwd:manager.getCwd(),agentDir:config.agentDir,agent:config.agent,pluginSessionPolicy:config.pluginSessionPolicy,remoteProject:remoteProject && (remoteProject.resources || {})});
   const settings = await sessionResourceSettings(Pi, {...config,cwd:manager.getCwd()}, native);
   const policy = Pi.SettingsManager.inMemory({...settings.getSettings(),httpIdleTimeoutMs:GATEWAY_HTTP_IDLE_TIMEOUT_MS,retry:{...NETWORK_RETRY,maxRetries:streamMaxRetriesFor(model?.id),provider:{maxRetries:0}},cacheWarming:"off"});
+  applyInputLimits(policy, config.models || []);
   // New children persist their exact resolved prompt and allowlist. Older
   // transcripts use the standard read-only policy for Explore/Plan.
   const readonly = ["Explore","Plan"].includes(child.type);
@@ -2035,6 +2043,7 @@ async function init(input, testExtensions = []) {
       codemode: { ...nativeSettings.codemode, mode: "on" },
       cacheWarming: "off", compaction: { ...nativeSettings.compaction, enabled: input.agent?.autoCompaction !== false },
     }, { projectTrusted: !input.agent?.safeMode && !isolatedPlugin });
+    applyInputLimits(settings, input.models);
     if (remoteProject) settings.setProjectTrusted(false);
     const canRunPiCommand = () => piCommandsEnabled(input, nativeManager);
     const desktopControlPrompt = input.imChannel || input.pluginSessionPolicy ? false : restrictedCowork

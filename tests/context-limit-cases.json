@@ -1,0 +1,18 @@
+[
+  ["HTTP 433: Context length exceeded. The maximum context length is 131072 tokens; this request has about 146124 input tokens.", "window", 131072],
+  ["Maximum context window: 65,536 tokens.", "window", 65536],
+  ["context_length_exceeded: max_input_tokens: 8192, requested: 9912", "input", 8192],
+  ["The input token count (79420) exceeds the maximum number of tokens allowed (65536).", "input", 65536],
+  ["prompt is too long: 120000 tokens > 96000 maximum", "input", 96000],
+  ["上下文长度上限为65536个令牌，当前为80000", "window", 65536],
+  ["maximum context length is 32000 tokens or maximum context length is 64000 tokens", "", 0],
+  ["HTTP 413: maximum context length is 64000 tokens", "", 0],
+  ["HTTP 429: maximum context length is 64000 tokens", "", 0],
+  ["HTTP 503: maximum context length is 64000 tokens", "", 0],
+  ["context_length_exceeded: requested 120000 tokens with max_tokens=8192", "", 0],
+  ["context_length_exceeded: max_output_tokens: 8192", "", 0],
+  ["input token limit: 65536 tokens per minute", "", 0],
+  ["maximum context size: 65536 bytes", "", 0],
+  ["maximum context size: 65536.5 tokens", "", 0],
+  ["maximum context length is 99999999", "", 0]
+]

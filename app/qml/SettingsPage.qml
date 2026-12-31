@@ -209,7 +209,7 @@ Item {
         const drafts = {}
         for (const p of mappingProviders) {
             const draft = mappingDrafts[p.id]
-            if (!draft || draft.signature !== JSON.stringify([p.id, p.models])) continue
+            if (!draft || draft.signature !== mappingFingerprint(p)) continue
             drafts[p.id] = draft.rows.map(row => ({upstream:row.upstream, alias:row.alias,
                 contextWindow:row.contextWindowText, contextWindowAuto:row.contextWindowAuto,
                 vision:row.visionValue, visionAuto:row.visionAuto, reasoningLevels:JSON.parse(row.reasoningLevelsJson),
@@ -221,10 +221,20 @@ Item {
             mappingDrafts = ({})
         }
     }
+    function mappingFingerprint(provider) {
+        // Background limit reports must not replace a draft or close its popup.
+        return provider ? JSON.stringify([provider.id, provider.models.map(m => {
+            const row = Object.assign({}, m)
+            delete row.contextDetection
+            delete row.providerContextWindow
+            if (row.contextWindowAuto) delete row.contextWindow
+            return row
+        })]) : ""
+    }
     function reloadMappings() {
         if (!visible || tab !== 1) return
         const provider = mappingAccount
-        const signature = provider ? JSON.stringify([provider.id, provider.models]) : ""
+        const signature = mappingFingerprint(provider)
         if (signature === mappingSignature) return
         mappingSignature = signature
         loadedMappingProviderId = provider ? provider.id : ""
@@ -868,6 +878,7 @@ Item {
                                     }
                                     ModelOptions {
                                         prefix: "mapping"
+                                        providerId: mappingDelegate.provider
                                         row: mappingDelegate
                                         embeddingOnly: root.mappingEmbeddingOnly
                                         onFieldEdited: (name, value) => root.setMappingField(mappingDelegate.index, name, value)
