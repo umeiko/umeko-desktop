@@ -264,24 +264,6 @@ Popup {
         }
     }
 
-    readonly property var unconfiguredSshHosts: {
-        const configured = backend.remoteEnvironments || []
-        const sshHosts = backend.sshConfigHosts || []
-        const seen = ({})
-        for (let i = 0; i < configured.length; i++) {
-            if (configured[i].host) seen[configured[i].host] = true
-        }
-        const out = []
-        for (let j = 0; j < sshHosts.length; j++) {
-            const alias = sshHosts[j] && sshHosts[j].alias ? String(sshHosts[j].alias) : ""
-            if (!alias || seen[alias]) continue
-            seen[alias] = true
-            out.push(alias)
-            if (out.length >= 6) break
-        }
-        return out
-    }
-
     function friendlySshErrorHeadline(raw) {
         const msg = String(raw || "").toLowerCase()
         if (!msg) return ""
@@ -290,9 +272,9 @@ Popup {
         if (msg.indexOf("connection refused") >= 0)
             return I18n.t("连接被拒绝：目标主机的 SSH 服务未启动或端口未开放。")
         if (msg.indexOf("permission denied") >= 0 || msg.indexOf("authentication failed") >= 0)
-            return I18n.t("SSH 认证失败：请确认已完成免密密钥配置或 ~/.ssh/config 认证可用。")
+            return I18n.t("登录失败，请检查远程机器的用户名、密码或 SSH 私钥。")
         if (msg.indexOf("could not resolve hostname") >= 0 || msg.indexOf("nodename nor servname") >= 0 || msg.indexOf("name or service not known") >= 0)
-            return I18n.t("无法解析主机名：请检查主机地址或 ~/.ssh/config 别名拼写。")
+            return I18n.t("无法解析地址，请检查 IP 地址和 SSH 配置。")
         if (msg.indexOf("host key verification failed") >= 0)
             return I18n.t("主机密钥校验失败：请先在终端手动执行一次 ssh 确认主机指纹。")
         if (msg.indexOf("no route to host") >= 0 || msg.indexOf("network is unreachable") >= 0)
@@ -906,7 +888,7 @@ Popup {
                 title: root.activeTab === "remote" && root.addHostOpen ? I18n.t("添加远程机器") : I18n.t("选择工作目录")
                 subtitle: root.activeTab === "remote"
                     ? (root.addHostOpen
-                        ? I18n.t("输入 SSH 主机地址，自动探测系统架构并保存连接。")
+                        ? I18n.t("请按「用户名@IP 地址」填写，使用你登录远程机器时的用户名。")
                         : root.newConversation
                             ? I18n.t("在远程服务器所选目录中开始新会话。")
                             : I18n.t("将远程服务器目录作为远程项目打开。"))
@@ -1524,9 +1506,9 @@ Popup {
                             }
                             Text {
                                 Layout.fillWidth: true
-                                text: I18n.t("支持 ~/.ssh/config 主机别名，或 user@host / IP 地址")
+                                text: I18n.t("端口单独填写，不确定时可留空。")
                                 color: Theme.muted
-                                elide: Text.ElideRight
+                                wrapMode: Text.Wrap
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.font(12)
                             }
@@ -1535,35 +1517,20 @@ Popup {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
-                            TextField {
+                            SshAddressField {
                                 id: pickerAddHostField
                                 objectName: "remotePickerAddHostInput"
-                                Layout.fillWidth: true
-                                implicitHeight: Theme.control(36)
                                 enabled: !root.addingHost
-                                placeholderText: I18n.t("例如 btt-cb1 或 user@192.168.1.10")
-                                placeholderTextColor: Theme.muted
-                                color: Theme.ink
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.font(13)
-                                selectByMouse: true
-                                leftPadding: 11; rightPadding: 11
-                                background: Rectangle {
-                                    radius: 8
-                                    color: Theme.surface
-                                    border.color: pickerAddHostField.activeFocus ? Theme.accent : Theme.line
-                                }
                                 onTextEdited: {
                                     if (root.addHostError) root.addHostError = ""
                                     if (root.addAuthHint) root.addAuthHint = ""
                                 }
-                                Keys.onReturnPressed: root.submitNewHost()
-                                Keys.onEnterPressed: root.submitNewHost()
+                                onAccepted: root.submitNewHost()
                             }
                             SshPortField {
                                 id: pickerAddPort
                                 objectName: "remotePickerAddPortInput"
-                                hostText: pickerAddHostField.text
+                                hostText: pickerAddHostField.address
                                 enabled: !root.addingHost
                                 onTextEdited: {
                                     root.addHostError = ""
@@ -1648,56 +1615,13 @@ Popup {
 
                         Text {
                             Layout.fillWidth: true
-                            visible: !pickerAddPort.valid
-                            text: pickerAddPort.errorText
+                            objectName: "remotePickerAddressError"
+                            visible: text.length > 0
+                            text: pickerAddHostField.errorText || pickerAddPort.errorText
                             color: Theme.danger
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.font(12)
                             wrapMode: Text.Wrap
-                        }
-
-                        // Quick-pick chips from ~/.ssh/config
-                        Flow {
-                            Layout.fillWidth: true
-                            visible: root.unconfiguredSshHosts.length > 0 && !root.addingHost
-                            spacing: 6
-                            Text {
-                                height: Theme.control(24)
-                                verticalAlignment: Text.AlignVCenter
-                                text: I18n.t("快速填入：")
-                                color: Theme.muted
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.font(12)
-                            }
-                            Repeater {
-                                model: root.unconfiguredSshHosts
-                                Button {
-                                    required property string modelData
-                                    implicitHeight: Theme.control(24)
-                                    leftPadding: 9; rightPadding: 9
-                                    hoverEnabled: true
-                                    HoverHandler { cursorShape: Qt.PointingHandCursor }
-                                    background: Rectangle {
-                                        radius: 12
-                                        color: parent.hovered ? Theme.accentBg : Theme.surface
-                                        border.color: parent.hovered ? Theme.accent : Theme.line
-                                    }
-                                    contentItem: Text {
-                                        text: modelData
-                                        textFormat: Text.PlainText
-                                        color: parent.hovered ? Theme.accent : Theme.ink
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.font(12)
-                                        verticalAlignment: Text.AlignVCenter
-                                    }
-                                    onClicked: {
-                                        pickerAddHostField.text = modelData
-                                        pickerAddPort.clear()
-                                        root.addHostError = ""
-                                        pickerAddHostField.forceActiveFocus()
-                                    }
-                                }
-                            }
                         }
 
                         // Proactive toggle to specify password or SSH key before first probe

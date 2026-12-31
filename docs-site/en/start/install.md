@@ -23,7 +23,13 @@ Open **Settings → Local & Environment** and click **Add CLI to PATH** in the *
 
 ## Update inside the app {#update-inside-the-app}
 
-The Windows MSI edition notifies you when an update is available. Download the new MSI from the release page, quit Umeko, and run the installer. Your settings and sessions stay outside the installation folder. The steps below apply to Windows portable, macOS and Linux.
+**Windows MSI** shows update notifications. Quit Umeko and run the new MSI. Windows Installer detects and upgrades earlier MSI installations in the same product family. Settings and sessions stay outside the installation folder. A portable ZIP folder remains separate.
+
+For missing or damaged application files, select Umeko in **Control Panel → Programs and Features** and look for **Repair**. You can also quit Umeko and run `msiexec /fa "full path to the original.msi"` in an elevated terminal. Use the exact MSI that installed this version. This reinstalls application files and cannot recover deleted conversations.
+
+If your organization runs an [update gateway](https://github.com/umeiko/umeko-desktop/tree/main/update-gateway), enter the root URL supplied by the administrator as the third-party update channel. Append `/downloads/` to open the public download page. Windows links stay at `/downloads/windows-x64/latest.msi` and `/downloads/windows-x64/latest.zip`.
+
+**Windows portable, macOS and Linux** can update in the app.
 
 1. Open **Settings → About & Updates**, check for a stable release and download it. The downloader follows the system proxy and checks the size and SHA-256.
 2. After verification, click **Install new version** and confirm **Stop and install**. All agents stop, the main window closes, and the separate installer takes over.

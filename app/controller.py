@@ -33,7 +33,7 @@ from .platform_support import conversation_workspace
 from .pi_sessions import PiSessionPool, SessionState, clean_extension_modes, clean_skill_modes, clean_blocked_tools
 from .controller_runtime import PiControllerMixin, RECOVERABLE_ACTIONS, SESSION_ACTIVITY
 from .task_recovery import TaskRecoveryStore, build_resume_prompt, is_valid_session_file, MAX_CONCURRENT_RESUMES
-from .remote_environments import RemoteEnvironments, valid_ssh_target
+from .remote_environments import RemoteEnvironments, ssh_address_error, valid_ssh_target
 from .remote_service import RemoteServiceClient
 from .workspace_executor import WorkspaceExecutor
 from . import remote_projects
@@ -48,6 +48,8 @@ from .model_groups import (GROUP_MODEL, GROUP_PROVIDER, GROUP_ROUTING, GROUP_SEL
                            configured_members, member_key, settings as group_settings)
 from .model_reasoning import reasoning_levels, reconcile_effort
 from .controller_reasoning import ReasoningDiscovery
+from .controller_context import ContextDiscovery
+from .model_context import forget_limits
 from .thinking_formats import FORMAT_OPTIONS
 from .model_capabilities import (
     audio_input_suggestion, normalize_audio_input, normalize_model, normalize_video_input,
@@ -404,6 +406,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def iconStyle(self):
         return self.store.data['ui']['iconStyle']
 
+    @Property(QObject, constant=True)
+    def iconPacks(self):
+        return self._icon_packs
+
     @Property(bool, notify=desktopSettingsChanged)
     def webviewAvailable(self):
         from .webview import configuration
@@ -435,7 +441,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(result='QVariantMap')
     def hooksView(self):
-        return self.user_hooks.inspect(self._hooks_workspace())
+        return {**self.user_hooks.inspect(self._hooks_workspace()),
+                'hasApprovals': self.user_hooks.has_approvals}
+
+    @Slot(str, 'QVariantMap', result=str)
+    def createHook(self, source, config):
+        """Save a draft through the same validation path as assistant proposals."""
+        try:
+            self.user_hooks.operation('hooks.add', {'source': source, 'config': config},
+                                      self._hooks_workspace())
+            return ''
+        except (OSError, RuntimeError, ValueError, TypeError) as error:
+            return str(error)
 
     @Slot(str, str, str, str, result=str)
     def manageHook(self, action, source, identifier, digest):
@@ -606,6 +623,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._startup_scheduler.phase2ReadyChanged.connect(self.startupPhase2ReadyChanged)
         self._app_about = AppAbout(self)
         self.store = Store(location=data_location)
+        from .icon_packs import IconPacks
+        self._icon_packs = IconPacks(self)
         self.user_hooks = UserHooks(self)
         self._imported_fonts = []
         if isinstance(QGuiApplication.instance(), QGuiApplication):
@@ -858,6 +877,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .slash_commands import SlashCommands
         self._slash_commands = SlashCommands(self)
         self._reasoning_discovery = ReasoningDiscovery(self)
+        self._context_discovery = ContextDiscovery(self)
         self._start_catalog_timer()
         from .cowork import Cowork
         self._cowork = Cowork(self)
@@ -2157,6 +2177,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self.layoutChanged.emit()
         return True
 
+    @Property(QObject, constant=True)
+    def contextDiscovery(self):
+        return self._context_discovery
+
     @Slot(str, result="QVariantMap")
     def contextWindowSuggestion(self, model_name):
         return context_suggestion(model_name)
@@ -2482,6 +2506,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         url = self.normalizeWebUrl(raw)
         if url:
             return {"id": uuid.uuid4().hex, "name": QUrl(url).host(), "kind": "web", "path": url, "url": url}
+
+    def hideForUpdate(self):
+        for window in QGuiApplication.topLevelWindows():
+            try:
+                name = window.objectName()
+                if (name == "mainWindow" or name.startswith("desktopPet")) and window.isVisible():
+                    window.hide()
+            except RuntimeError:
+                # A companion window can disappear during shutdown.
+                continue
 
     @Slot()
     def activateChatWindow(self):
@@ -4661,6 +4695,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return {'ok': True, '_pendingAdd': True, 'host': host, 'platform': res['platform'], 'identityFile': res.get('identityFile', '')}
         return self._start_remote_op('ensureHost', probe)
 
+    @Slot(str, result=str)
+    def sshAddressError(self, address):
+        return ssh_address_error(address)
+
     def _add_remote_environment_impl(self, name, host, platform='', auth=None):
         name = str(name or '').strip()
         host = str(host or '').strip()
@@ -4675,9 +4713,13 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 'keyPath': str(auth.get('keyPath') or ''),
                 'passphrase': str(auth.get('passphrase') or ''),
             }
-        if not valid_ssh_target(host):
+        # The two manual forms append their separate port field before submission.
+        address = host.partition(':')[0]
+        address_error = ssh_address_error(address).replace('%1', address)
+        if address_error or not valid_ssh_target(host):
             req_id = uuid.uuid4().hex
-            QTimer.singleShot(0, self, lambda: self.remoteAddHostFinished.emit(req_id, {'ok': False, 'error': '请输入有效的 SSH 主机地址或别名，端口范围为 1 到 65535'}))
+            message = address_error or '请输入 1 到 65535 之间的整数端口号'
+            QTimer.singleShot(0, self, lambda: self.remoteAddHostFinished.emit(req_id, {'ok': False, 'error': message}))
             return req_id
         if platform in ('linux', 'windows') and not auth_dict:
             req_id = uuid.uuid4().hex
@@ -5353,6 +5395,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                         "proxy": (existing or {}).get('proxy', {'mode':'system', 'url':''})}
             if existing and ReasoningDiscovery.connection(existing) != ReasoningDiscovery.connection(provider):
                 for model in models:
+                    forget_limits(model)
                     if model['reasoningLevelsAuto']:
                         model.pop('reasoningLevels', None)
                         model['reasoningDetection'] = {'state': 'unknown'}
@@ -5370,7 +5413,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._restart_pi()
             self.changed.emit()
             self.toast.emit("供应商配置已保存")
-            QTimer.singleShot(0, lambda: self._reasoning_discovery.refresh(provider_id, force=False))
+            QTimer.singleShot(0, lambda: self._reasoning_discovery.refresh(provider_id, force=False, context=True))
             return True
         except (ValueError, KeyError, TypeError) as exc:
             self.toast.emit(str(exc))
@@ -5455,7 +5498,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self.toast.emit("模型映射已保存")
             for provider in updated.values():
                 if not is_embedding_plugin(provider):
-                    self._reasoning_discovery.refresh(provider['id'], force=False)
+                    self._reasoning_discovery.refresh(provider['id'], force=False, context=True)
             return True
         except (ValueError, KeyError, TypeError, StopIteration) as exc:
             self.toast.emit(str(exc))
@@ -6501,17 +6544,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._auto_resume_queue.extend(background_to_resume)
             self._auto_resume_drain_timer.start(50)
 
-    def close(self, *, reason="app_exit"):
-        if self._app_about._preview is not None:
-            self._app_about._preview.cancel()
-        self._chat_search.close()
-        self.piManagement.cancelInstall()
-        self.piManagement.cancel_mcp_test()
-        if self._closing:
-            return
-        self._auto_resume_timer.stop()
-        self._auto_resume_drain_timer.stop()
-        self._auto_resume_queue.clear()
+    def persist_shutdown_recovery(self, reason):
         active_snapshots = [
             self._recovery_record_snapshot(record)
             for record in self._pool.records.values()
@@ -6521,10 +6554,25 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             and self._is_recoverable_record(record)
         ]
         if active_snapshots:
+            self._task_recovery.mark_shutdown(active_snapshots, reason=reason)
+
+    def close(self, *, reason="app_exit"):
+        if self._closing:
+            return
+        if reason != "update_restart" or not getattr(self, "_update_recovery_saved", False):
             try:
-                self._task_recovery.mark_shutdown(active_snapshots, reason=reason)
+                self.persist_shutdown_recovery(reason)
             except OSError:
-                pass
+                if reason == "update_restart":
+                    raise
+        if self._app_about._preview is not None:
+            self._app_about._preview.cancel()
+        self._chat_search.close()
+        self.piManagement.cancelInstall()
+        self.piManagement.cancel_mcp_test()
+        self._auto_resume_timer.stop()
+        self._auto_resume_drain_timer.stop()
+        self._auto_resume_queue.clear()
         self._closing = True
         self._sidebar_inputs = None
         if self._briefing_playback is not None:
@@ -6554,6 +6602,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if self._theme_marketplace is not None:
             self._theme_marketplace.close()
         self._cancel_pi_warmup()
+        self._context_discovery.close()
         self._reasoning_discovery.close()
         self._desktop_plugins.close()
         database = getattr(self, '_database', None)

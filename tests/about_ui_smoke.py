@@ -40,6 +40,9 @@ def find(name):
 
 def click(name):
     QTest.qWait(60)
+    if name == 'settingsTab_6':
+        nav = find('settingsNavScroll')
+        nav.setProperty('contentY', max(0, nav.property('contentHeight') - nav.height()))
     item = find(name)
     assert item.isVisible() and item.isEnabled(), name
     flick = find("settingsScroll").property("contentItem")
@@ -109,7 +112,15 @@ try:
     backend.chatChanged.emit()
     assert "v0.3.0" in find("appUpdateStatus").property("text")
     assert find("openAppReleasesButton").property("text") == "查看发布页"
-    assert "<b>" in find("appReleaseNotes").property("text")
+    assert "<b>" in find("aboutPage").property("releaseNotes")
+    notes = find("appReleaseNotes")
+    assert "<b>" in notes.property("text"), repr(notes.property("text"))
+    from PySide6.QtQml import QQmlExpression, QQmlEngine
+    plain = QQmlExpression(QQmlEngine.contextForObject(notes), notes, "textFormat === TextEdit.PlainText")
+    assert plain.evaluate()[0] is True
+    notes_document = notes.property("textDocument")
+    assert "Plain text only" in notes_document.textDocument().toPlainText()
+    assert "<b>Plain text only</b>" in notes_document.textDocument().toPlainText()
     with patch("app.app_about.QDesktopServices.openUrl", return_value=True) as opened:
         click("openAppReleasesButton")
         assert opened.call_args.args[0].toString() == release_url

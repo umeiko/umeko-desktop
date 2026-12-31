@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import functools
 import io
 import logging
+import os
 import subprocess
-import sys
 import tempfile
 import threading
 import weakref
@@ -28,7 +29,7 @@ _job_lock = threading.Lock()
 _managed_job = None
 _managed_job_unavailable = False
 
-if sys.platform == "win32":
+if os.name == "nt":
     class BasicLimits(ctypes.Structure):
         _fields_ = [("process_time", ctypes.c_longlong), ("job_time", ctypes.c_longlong),
                     ("flags", w.DWORD), ("min_working_set", ctypes.c_size_t),
@@ -49,6 +50,12 @@ if sys.platform == "win32":
     set_job = api("SetInformationJobObject", boolean, handle, ctypes.c_int, pointer, dword)
     close_handle = api("CloseHandle", boolean, handle)
     assign_job = api("AssignProcessToJobObject", boolean, handle, handle)
+    terminate_job = api("TerminateJobObject", boolean, handle, dword)
+    query_job = api("QueryInformationJobObject", boolean, handle, ctypes.c_int, pointer, dword, pointer)
+
+    class BasicAccounting(ctypes.Structure):
+        _fields_ = [("times", ctypes.c_longlong * 4), ("page_faults", dword),
+                    ("total", dword), ("active", dword), ("terminated", dword)]
     open_process = api("OpenProcess", handle, dword, boolean, dword)
     set_priority_class = api("SetPriorityClass", boolean, handle, dword)
 
@@ -79,10 +86,10 @@ class DedicatedJob:
 
     def __init__(self):
         self._handle = (create_kill_on_close_job(allow_breakaway=False)
-                        if sys.platform == "win32" else None)
+                        if os.name == "nt" else None)
 
     def assign_pid(self, pid):
-        if not self._handle or type(pid) is not int or not 0 < pid <= 0xffffffff:
+        if os.name != "nt" or not self._handle or type(pid) is not int or not 0 < pid <= 0xffffffff:
             return False
         process = open_process(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, pid)
         if not process:
@@ -92,8 +99,20 @@ class DedicatedJob:
         finally:
             close_handle(process)
 
+    def terminate(self):
+        if os.name == "nt" and self._handle:
+            expect(terminate_job(self._handle, 1))
+
+    def active(self):
+        if os.name != "nt" or not self._handle:
+            return False
+        info = BasicAccounting()
+        # JobObjectBasicAccountingInformation includes all descendants.
+        expect(query_job(self._handle, 1, ctypes.byref(info), ctypes.sizeof(info), None))
+        return bool(info.active)
+
     def close(self):
-        if self._handle:
+        if os.name == "nt" and self._handle:
             close_handle(self._handle)
             self._handle = None
 
@@ -101,7 +120,7 @@ class DedicatedJob:
 def _get_managed_job():
     """Return the non-inheritable Job owned by this host for managed children."""
     global _managed_job, _managed_job_unavailable
-    if sys.platform != "win32":
+    if os.name != "nt":
         return None
     with _job_lock:
         if _managed_job is not None:
@@ -129,7 +148,7 @@ def ensure_managed_job():
 
 def assign_process_handle(process_handle):
     """Explicitly assign a managed child process handle to the desktop Job."""
-    if sys.platform != "win32" or not process_handle:
+    if os.name != "nt" or not process_handle:
         return False
     job = _get_managed_job()
     if job is None:
@@ -147,7 +166,7 @@ def assign_process_handle(process_handle):
 
 def assign_process_id(pid):
     """Explicitly assign a managed child PID to the desktop Job."""
-    if sys.platform != "win32" or not isinstance(pid, int) or pid <= 0:
+    if os.name != "nt" or not isinstance(pid, int) or pid <= 0:
         return False
     if _get_managed_job() is None:
         return False
@@ -163,9 +182,30 @@ def assign_process_id(pid):
         close_handle(process_handle)
 
 
+_managed_children = weakref.WeakSet()
+
+
+def _popen_class():
+    cls = subprocess.Popen
+    while isinstance(cls, functools.partial):
+        cls = cls.func
+    return cls if isinstance(cls, type) else None
+
+
+_popen_type = _popen_class()
+
+
+def managed_children():
+    return list(_managed_children)
+
+
 def assign_subprocess(process):
     """Assign a managed subprocess.Popen instance to the desktop Job."""
-    if sys.platform != "win32" or process is None:
+    # A temporary wrapper may have hidden the real class during lazy import.
+    popen_type = _popen_type or _popen_class()
+    if popen_type is not None and isinstance(process, popen_type):
+        _managed_children.add(process)
+    if os.name != "nt" or process is None:
         return False
     handle_value = getattr(process, "_handle", None)
     if isinstance(handle_value, int) and handle_value:
@@ -177,7 +217,7 @@ def set_process_priority(pid, priority_class=IDLE_PRIORITY_CLASS):
     """Lower CPU/scheduling priority of a managed background worker process."""
     if not isinstance(pid, int) or pid <= 0:
         return False
-    if sys.platform == "win32":
+    if os.name == "nt":
         process_handle = open_process(PROCESS_SET_INFORMATION, False, pid)
         if not process_handle:
             return False
@@ -187,7 +227,6 @@ def set_process_priority(pid, priority_class=IDLE_PRIORITY_CLASS):
             return False
         finally:
             close_handle(process_handle)
-    import os
     try:
         os.setpriority(os.PRIO_PROCESS, pid, 19)
         return True
@@ -202,7 +241,7 @@ def manage_qprocess(process):
     so assignment runs synchronously in the started signal emitted right after
     CreateProcessW, before initialization messages are written to the worker.
     """
-    if sys.platform == "win32" and process is not None:
+    if os.name == "nt" and process is not None:
         ref = weakref.ref(process)
 
         def on_started():
@@ -243,7 +282,7 @@ def run_managed(*popenargs, input=None, capture_output=False, timeout=None, chec
     calls (which inherit open handles on Windows) cannot hold pipe write ends
     open and stall ``communicate()`` forever after the child exits.
     """
-    if sys.platform != "win32":
+    if os.name != "nt":
         return subprocess.run(
             *popenargs, input=input, capture_output=capture_output,
             timeout=timeout, check=check, **kwargs,
@@ -343,9 +382,10 @@ def detach_subprocess(process):
     popen_type = subprocess.Popen
     if not isinstance(popen_type, type) or not isinstance(process, popen_type):
         return
+    _managed_children.discard(process)
     if process.poll() is not None:
         return
-    if sys.platform == "win32":
+    if os.name == "nt":
         handle_value = getattr(process, "_handle", None)
         if handle_value is not None and hasattr(handle_value, "Close"):
             handle_value.Close()

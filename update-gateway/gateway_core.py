@@ -7,6 +7,7 @@ without third-party packages.
 from __future__ import annotations
 
 from collections import deque
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -17,6 +18,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import struct
 import tarfile
 import threading
 import time
@@ -25,10 +27,13 @@ import zipfile
 
 PROTOCOL_VERSION = "umeko-update-v1"
 SUPPORTED_PLATFORMS = ("windows-x64", "macos-arm64", "macos-x64", "linux-x64")
+# Older databases key portable archives by platform. Reserve a separate key for
+# the Windows installer so no migration or republishing of existing ZIPs is needed.
+MSI_SLOT = "windows-x64-msi"
 MAX_ARCHIVE_BYTES = 2 * 1024 ** 3
 SESSION_TTL_SECONDS = 24 * 3600
 FILENAME_PATTERN = re.compile(
-    r"^Umeko-(?P<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-(?P<platform>windows-x64|macos-arm64|macos-x64|linux-x64)(?:-(?P<commit>[0-9a-fA-F]{7,40}))?(?P<ext>\.zip|\.tar\.gz)$"
+    r"^Umeko-(?P<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-(?P<platform>windows-x64|macos-arm64|macos-x64|linux-x64)(?:-(?P<commit>[0-9a-fA-F]{7,40}))?(?P<ext>\.zip|\.tar\.gz|\.msi)$"
 )
 SEMVER_PATTERN = re.compile(
     r"^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"
@@ -76,9 +81,39 @@ def sanitize_filename(name: str) -> str:
     if not base or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}", base):
         raise ValueError("文件名不合法，仅允许字母、数字及 . _ - 字符。")
     lower = base.lower()
-    if not (lower.endswith(".zip") or lower.endswith(".tar.gz")):
-        raise ValueError("仅支持上传 .zip 或 .tar.gz 格式的安装包。")
+    if not lower.endswith((".zip", ".tar.gz", ".msi")):
+        raise ValueError("仅支持上传 .msi、.zip 或 .tar.gz 格式的安装包。")
     return base
+
+
+def _check_msi(path: Path, size: int):
+    """Check the compound file and Windows Installer database class, without running it."""
+    with path.open("rb") as stream:
+        header = stream.read(512)
+        if len(header) != 512 or header[:8] != bytes.fromhex("D0CF11E0A1B11AE1"):
+            raise ValueError("文件不是有效的 Windows Installer 安装包。")
+        major, order, shift = struct.unpack_from("<HHH", header, 26)
+        if order != 0xFFFE or (major, shift) not in ((3, 9), (4, 12)):
+            raise ValueError("MSI 文件头无效。")
+        sector = 1 << shift
+        directory = (struct.unpack_from("<I", header, 48)[0] + 1) * sector
+        # WiX packages may include trailing data beyond the compound file.
+        if directory + sector > size:
+            raise ValueError("MSI 文件不完整。")
+        stream.seek(directory)
+        root = stream.read(128)
+        # CLSID_MsiDatabase, in compound-file byte order (not a patch or transform).
+        if len(root) != 128 or root[66] != 5 or root[80:96] != bytes.fromhex("84100C0000000000C000000000000046"):
+            raise ValueError("文件不是 Windows Installer 数据库。")
+
+
+def _package_info(row) -> dict:
+    package = dict(row)
+    slot = package["platform"]
+    platform = "windows-x64" if slot == MSI_SLOT else slot
+    fmt = "msi" if slot == MSI_SLOT else "tar.gz" if package["filename"].endswith(".tar.gz") else "zip"
+    return {**package, "platform": platform, "slot": slot, "format": fmt,
+            "latest_path": f"/downloads/{platform}/latest.{fmt}"}
 
 
 def _map_platform(system: str, architecture: str) -> str:
@@ -91,7 +126,7 @@ def _map_platform(system: str, architecture: str) -> str:
 
 
 def inspect_archive(archive_path: Path, original_filename: str, *, platform_override: str = "", version_override: str = "") -> dict:
-    """Inspect a .zip or .tar.gz archive to automatically extract Umeko version, platform, and commit."""
+    """Read portable bundle metadata or validate a manually uploaded Windows MSI."""
     safe_name = sanitize_filename(original_filename)
     size = archive_path.stat().st_size
     if size <= 0 or size > MAX_ARCHIVE_BYTES:
@@ -99,7 +134,9 @@ def inspect_archive(archive_path: Path, original_filename: str, *, platform_over
 
     build_info = {}
     lower = safe_name.lower()
-    if lower.endswith(".zip"):
+    if lower.endswith(".msi"):
+        _check_msi(archive_path, size)
+    elif lower.endswith(".zip"):
         try:
             with zipfile.ZipFile(archive_path, "r") as zf:
                 bad = zf.testzip()
@@ -147,6 +184,15 @@ def inspect_archive(archive_path: Path, original_filename: str, *, platform_over
     fn_platform = fn_match.group("platform") if fn_match else ""
     fn_commit = (fn_match.group("commit") or "") if fn_match else ""
 
+    if lower.endswith(".msi"):
+        if (fn_platform and fn_platform != "windows-x64") or platform_override not in ("", "windows-x64"):
+            raise ValueError("仅支持 Windows x64 的 Umeko MSI 安装包。")
+        if not fn_version and not version_override:
+            raise ValueError("请使用 Umeko-版本号-windows-x64-提交号.msi 文件名，或手动填写版本号。")
+        if fn_version and version_override and version_override.lstrip("vV") != fn_version:
+            raise ValueError("MSI 版本号与文件名不一致。")
+        platform_override = "windows-x64"
+
     version = str(version_override or build_info.get("version") or fn_version or "").strip().lstrip("vV")
     if not version or version_key(version) is None:
         raise ValueError("无法从压缩包（build-info.json 或文件名）自动解析有效版本号，请检查包内容或手动填写版本号。")
@@ -167,7 +213,7 @@ def inspect_archive(archive_path: Path, original_filename: str, *, platform_over
     built_at = str(build_info.get("builtAt") or "").strip()
     edition = str(build_info.get("edition") or "").strip()
 
-    ext = ".tar.gz" if lower.endswith(".tar.gz") else ".zip"
+    ext = ".tar.gz" if lower.endswith(".tar.gz") else ".msi" if lower.endswith(".msi") else ".zip"
     if not fn_match:
         short_commit = commit[:7] if re.fullmatch(r"[0-9a-fA-F]{7,40}", commit) else ""
         canonical_name = f"Umeko-{version}-{platform}" + (f"-{short_commit}" if short_commit else "") + ext
@@ -184,7 +230,7 @@ def inspect_archive(archive_path: Path, original_filename: str, *, platform_over
         "built_at": built_at,
         "edition": edition,
         "size": size,
-        "parsed_from": "build-info.json" if build_info else "filename",
+        "parsed_from": "manual" if version_override else "build-info.json" if build_info else "filename",
     }
 
 
@@ -309,6 +355,7 @@ class GatewayStore:
         self.default_base_path = normalize_base_path(default_base_path)
         self.default_public_url = normalize_public_url(default_public_url) if default_public_url else ""
         self._lock = threading.RLock()
+        self._retired: set[Path] = set()
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
@@ -405,7 +452,7 @@ class GatewayStore:
     def list_packages(self) -> list[dict]:
         with self._lock, self._connect() as conn:
             rows = conn.execute("SELECT * FROM packages ORDER BY platform").fetchall()
-        return [dict(r) for r in rows]
+        return [_package_info(r) for r in rows]
 
     def list_history(self, limit: int = 20) -> list[dict]:
         with self._lock, self._connect() as conn:
@@ -415,17 +462,48 @@ class GatewayStore:
     def get_package(self, platform: str, filename: str | None = None) -> tuple[dict, Path] | None:
         if platform not in SUPPORTED_PLATFORMS:
             return None
+        slot = MSI_SLOT if platform == "windows-x64" and (filename or "").endswith(".msi") else platform
         with self._lock, self._connect() as conn:
-            row = conn.execute("SELECT * FROM packages WHERE platform=?", (platform,)).fetchone()
+            row = conn.execute("SELECT * FROM packages WHERE platform=?", (slot,)).fetchone()
         if not row:
             return None
-        pkg = dict(row)
-        if filename is not None and pkg["filename"] != filename:
+        pkg = _package_info(row)
+        if filename is not None and filename not in (pkg["filename"], "latest." + pkg["format"]):
             return None
-        file_path = (self.packages_dir / platform / pkg["filename"]).resolve()
+        file_path = (self.packages_dir / slot / pkg["filename"]).resolve()
         if not file_path.is_file() or not file_path.is_relative_to(self.packages_dir):
             return None
         return pkg, file_path
+
+    @contextmanager
+    def open_package(self, platform: str, filename: str):
+        # Hold the lock only until we have a matching file handle and metadata.
+        # A new upload must not switch the payload midway through a download.
+        with self._lock:
+            found = self.get_package(platform, filename)
+            if found:
+                package, path = found
+                stream = path.open("rb")
+        if not found:
+            yield None
+            return
+        try:
+            with stream:
+                yield package, stream
+        finally:
+            with self._lock:
+                if path in self._retired:
+                    self._remove_file(path)
+
+    def _remove_file(self, path: Path):
+        try:
+            path.unlink(missing_ok=True)
+            self._retired.discard(path)
+        except PermissionError:
+            # Windows keeps an in-flight download open until its last reader exits.
+            if os.name != "nt":
+                raise
+            self._retired.add(path)
 
     def publish_package(
         self,
@@ -445,7 +523,8 @@ class GatewayStore:
         )
         platform = meta["platform"]
         filename = meta["filename"]
-        plat_dir = self.packages_dir / platform
+        slot = MSI_SLOT if filename.endswith(".msi") else platform
+        plat_dir = self.packages_dir / slot
         plat_dir.mkdir(parents=True, exist_ok=True)
         dest_path = (plat_dir / filename).resolve()
         if not dest_path.is_relative_to(plat_dir.resolve()):
@@ -455,20 +534,20 @@ class GatewayStore:
         replaced_filename = ""
         with self._lock:
             with self._connect() as conn:
-                old = conn.execute("SELECT filename FROM packages WHERE platform=?", (platform,)).fetchone()
+                old = conn.execute("SELECT filename, version FROM packages WHERE platform=?", (slot,)).fetchone()
                 if old:
+                    if version_key(meta["version"]) < version_key(old["version"]):
+                        raise ValueError("上传版本低于当前版本。如需回退，请先删除对应格式的在线包。")
                     replaced_filename = old["filename"]
 
             # Atomic replace on disk
             tmp_target = plat_dir / (filename + f".uploading-{secrets.token_hex(6)}")
             shutil.move(str(staged_path), str(tmp_target))
-            os.replace(str(tmp_target), str(dest_path))
-
-            # Delete replaced old zip if filename changed
-            if replaced_filename and replaced_filename != filename:
-                old_path = (plat_dir / replaced_filename).resolve()
-                if old_path.is_relative_to(plat_dir.resolve()):
-                    old_path.unlink(missing_ok=True)
+            try:
+                os.replace(tmp_target, dest_path)
+            finally:
+                tmp_target.unlink(missing_ok=True)
+            self._retired.discard(dest_path)
 
             with self._connect() as conn:
                 conn.execute(
@@ -478,7 +557,7 @@ class GatewayStore:
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        platform, filename, meta["version"], meta["tag_name"],
+                        slot, filename, meta["version"], meta["tag_name"],
                         meta["commit"], meta["built_at"], meta["edition"],
                         meta["size"], sha256.lower(), notes, now, meta["parsed_from"],
                     ),
@@ -498,8 +577,13 @@ class GatewayStore:
                     conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('release_notes', ?)", (notes,))
                 conn.commit()
 
+            if replaced_filename and replaced_filename != filename:
+                old_path = (plat_dir / replaced_filename).resolve()
+                if old_path.is_relative_to(plat_dir.resolve()):
+                    self._remove_file(old_path)
+
         return {
-            **meta,
+            **_package_info({**meta, "platform": slot}),
             "sha256": sha256.lower(),
             "notes": notes,
             "uploaded_at": now,
@@ -507,7 +591,7 @@ class GatewayStore:
         }
 
     def delete_package(self, platform: str) -> bool:
-        if platform not in SUPPORTED_PLATFORMS:
+        if platform not in (*SUPPORTED_PLATFORMS, MSI_SLOT):
             return False
         with self._lock:
             with self._connect() as conn:
@@ -519,7 +603,7 @@ class GatewayStore:
                 conn.commit()
             file_path = (self.packages_dir / platform / filename).resolve()
             if file_path.is_relative_to(self.packages_dir):
-                file_path.unlink(missing_ok=True)
+                self._remove_file(file_path)
             return True
 
     def build_manifest(self, public_base_url: str) -> dict | None:
@@ -532,10 +616,13 @@ class GatewayStore:
         best = max(packages, key=lambda p: (version_key(p["version"]) or (0, 0, 0, 0, ()), p["uploaded_at"]))
         notes = settings.get("release_notes") or best.get("notes") or ""
         assets = []
+        installers = []
         for p in packages:
             dl_path = f"/downloads/{urllib.parse.quote(p['platform'])}/{urllib.parse.quote(p['filename'])}"
             dl_url = f"{base}{dl_path}" if base else dl_path
-            assets.append(
+            # Existing clients require exactly one archive per platform in assets.
+            collection = installers if p["format"] == "msi" else assets
+            collection.append(
                 {
                     "name": p["filename"],
                     "platform": p["platform"],
@@ -544,6 +631,7 @@ class GatewayStore:
                     "size": int(p["size"]),
                     "digest": "sha256:" + p["sha256"],
                     "browser_download_url": dl_url,
+                    "latest_url": base + p["latest_path"],
                     "checksum_url": dl_url + ".sha256",
                     "uploaded_at": p["uploaded_at"],
                 }
@@ -555,8 +643,9 @@ class GatewayStore:
             "name": f"Umeko {best['tag_name']}",
             "published_at": best["uploaded_at"],
             "body": notes,
-            "html_url": (base + "/") if base else "/",
+            "html_url": base + "/downloads/",
             "assets": assets,
+            "installers": installers,
         }
 
     def record_event(

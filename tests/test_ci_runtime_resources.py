@@ -1,3 +1,5 @@
+import ast
+import re
 import runpy
 import shutil
 import tempfile
@@ -31,15 +33,44 @@ MANIFEST = f'releases/{RELEASE_NAME}/node_modules/example/package.json'
 
 
 class RuntimeResourcesTest(unittest.TestCase):
+    def test_builds_bundle_runtime_modules(self):
+        required = {path.name for path in collect_resources(ROOT)
+                    if path.parent == Path('.') and path.suffix == '.mjs'}
+        self.assertIn('subagent-defaults.mjs', required)
+
+        spec = (ROOT / 'scripts/umeko-windows.spec').read_text(encoding='utf-8')
+        declarations = {
+            node.targets[0].id: ast.literal_eval(node.value)
+            for node in ast.parse(spec).body if isinstance(node, ast.Assign)
+            and getattr(node.targets[0], 'id', None) in ('runtime_files', 'data_files')
+        }
+        windows = set(declarations['runtime_files'])
+        for pattern, destination in declarations['data_files']:
+            if destination == 'runtime':
+                windows.update(path.name for path in ROOT.glob(pattern))
+        self.assertFalse(required - windows, sorted(required - windows))
+
+        # PowerShell invokes the spec before copying additional resources.
+        ps = (ROOT / 'build.ps1').read_text(encoding='utf-8')
+        self.assertRegex(ps, r'(?m)^\s*& .* -m PyInstaller .* scripts/umeko-windows\.spec$')
+        self.assertIn("Copy-Item -LiteralPath 'runtime/subagent-defaults.mjs'", ps)
+
+        shell = (ROOT / 'build.sh').read_text(encoding='utf-8')
+        unix = set(re.findall(r"--add-data 'runtime/([^/']+\.mjs):runtime'", shell))
+        if ".glob('remote-*.mjs')" in shell:
+            unix.update(path.name for path in (ROOT / 'runtime').glob('remote-*.mjs'))
+        self.assertFalse(required - unix, sorted(required - unix))
+
     def test_collects_actual_runtime_resources(self):
         expected = {
             'auxiliary-vision.mjs', 'command-output.mjs', 'generation.mjs',
             'context-tokens.mjs', 'session-archive-files.mjs', 'session-archive-index.mjs',
-            'tool-spill.mjs', 'session-archive.mjs', 'session-fork.mjs',
+            'tool-spill.mjs', 'tool-failures.mjs', 'session-archive.mjs', 'session-fork.mjs',
             'http-retry-boundary.mjs', 'mcp-connection-pool.mjs', 'recent-images.mjs',
             'side-chat.mjs', 'system-prompt.mjs', 'windows-sandbox-mcp.mjs',
-            'read-text.mjs', 'subagent-sdk.mjs', 'batch.mjs', 'skills', 'shell-snapshot.mjs', 'command-process.mjs',
+            'read-text.mjs', 'code-intel.mjs', 'subagent-sdk.mjs', 'batch.mjs', 'skills', 'shell-snapshot.mjs', 'session-scratch.mjs', 'command-process.mjs',
             'umeko-docs', 'umeko-operations.json', 'user-hooks.mjs', 'webview-component.json',
+            'visible-text.mjs',
             'remote-exec-assets.json', 'package.json',
             *(f'releases/{RELEASE_NAME}/node_modules/{name}/package.json' for name in ('parse5', 'entities')),
             *(path.name for path in (ROOT / 'runtime').glob('remote-*.mjs')),

@@ -178,73 +178,11 @@ SectionCard {
                 font.pixelSize: Theme.font(14, visible)
                 font.weight: Font.DemiBold
             }
-            RowLayout {
+            IconStylePicker {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                Layout.preferredWidth: Theme.control(380)
-                Layout.maximumWidth: Theme.control(380)
-                spacing: 10
-                Repeater {
-                    model: ["line", "color"]
-                    AbstractButton {
-                        id: styleChoice
-                        required property string modelData
-                        readonly property bool outline: modelData === "line"
-                        objectName: "iconStyle_" + modelData
-                        text: outline ? I18n.t("单线") : I18n.t("柔彩")
-                        checkable: true
-                        autoExclusive: true
-                        checked: backend.iconStyle === modelData
-                        Accessible.role: Accessible.RadioButton
-                        Accessible.name: text
-                        Accessible.checked: checked
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        Layout.minimumWidth: 0
-                        implicitHeight: Theme.control(46)
-                        horizontalPadding: 12
-                        hoverEnabled: true
-                        onClicked: backend.setIconStyle(modelData)
-                        HoverHandler { cursorShape: Qt.PointingHandCursor }
-                        background: Rectangle {
-                            radius: Theme.radius(10)
-                            color: styleChoice.checked ? Theme.accentBg : styleChoice.hovered ? Theme.hover : Theme.surface
-                            border.color: styleChoice.checked || styleChoice.visualFocus ? Theme.accent : Theme.line
-                            border.width: styleChoice.visualFocus ? 2 : 1
-                        }
-                        contentItem: RowLayout {
-                            spacing: 6
-                            Repeater {
-                                model: ["file-markdown", "cowork-knowledge", "tool-agent"]
-                                StyledIcon {
-                                    required property string modelData
-                                    required property int index
-                                    assetName: modelData
-                                    lineStyle: styleChoice.outline
-                                    softTint: !styleChoice.outline
-                                    visible: styleChoice.width >= Theme.control(105 + index * 28)
-                                    Layout.preferredWidth: Theme.control(20)
-                                    Layout.preferredHeight: Layout.preferredWidth
-                                }
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                horizontalAlignment: Text.AlignHCenter
-                                text: styleChoice.text
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.font(13, visible)
-                                color: styleChoice.checked ? Theme.accent : Theme.ink
-                            }
-                            Glyph {
-                                name: "check"
-                                color: Theme.accent
-                                opacity: styleChoice.checked ? 1 : 0
-                                Layout.preferredWidth: Theme.control(15)
-                                Layout.preferredHeight: Layout.preferredWidth
-                            }
-                        }
-                    }
-                }
+                Layout.preferredWidth: Theme.control(260)
+                Layout.maximumWidth: Theme.control(260)
             }
         }
     }

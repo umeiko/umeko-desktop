@@ -22,16 +22,18 @@ def platform_target(system=None, architecture=None):
     return family+'-'+arch if family and arch else ''
 
 
-def select_asset(data, project_url, target, native=False, minimal=False, custom_channel_url=''):
+def select_asset(data, project_url, target, native=False, minimal=False, custom_channel_url='', *, msi=False):
     tag = str(data.get('tag_name') or data.get('version') or '')
     version = tag.removeprefix('v').removesuffix('-minimal')
     if not target: return {}
     if custom_channel_url:
-        extension = '.tar.gz' if target.startswith('linux-') else '.zip'
+        if msi and target != 'windows-x64': return {}
+        extension = '.msi' if msi else '.tar.gz' if target.startswith('linux-') else '.zip'
         matches = []
-        for asset in data.get('assets') or []:
+        for asset in data.get('installers' if msi else 'assets') or []:
             if not isinstance(asset, dict): continue
             name = str(asset.get('name', ''))
+            if name.lower().endswith('.msi') != msi: continue
             if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,199}', name): continue
             asset_platform = str(asset.get('platform', ''))
             asset_version = str(asset.get('version') or version).removeprefix('v').removesuffix('-minimal')

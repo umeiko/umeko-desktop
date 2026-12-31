@@ -2,6 +2,7 @@
 // session lifecycle and retry implementation, with Umeko's in-memory policy.
 export * from "./node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 import { SettingsManager as NativeSettingsManager, resizeImage } from "./node_modules/@earendil-works/pi-coding-agent/dist/index.js";
+import { codeIntelExtension } from "./code-intel.mjs";
 import { createAgentSession as nativeCreateAgentSession } from "./node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 import { DefaultResourceLoader as NativeResourceLoader } from "./node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 import { GATEWAY_HTTP_IDLE_TIMEOUT_MS, NETWORK_RETRY } from "./network-retry.mjs";
@@ -33,9 +34,12 @@ export class DefaultResourceLoader extends NativeResourceLoader {
     // Archive handles are scoped to the parent SessionManager. A child must
     // never inherit the parent's extension or gain a path to its spills.
     const factories = (scoped.extensionFactories || options.extensionFactories || [])
-      .filter(item => item?.name !== "umeko-session-archive");
+      .filter(item => item?.name !== "umeko-session-archive" && item?.name !== "umeko-plan");
     super({ ...options, ...scoped, extensionFactories: [
       ...factories,
+      ...(!remote && !factories.some(item => item.name === "code-intel" || item.name === "remote-workspace")
+        ? [codeIntelExtension(permissionHost()?.getPolicy?.()?.dataDir)] : []),
+      ...(globalThis[Symbol.for("umeko:tool-visibility-host")]?.childPlanExtensions?.(profile) || []),
       ...((profile || !remoteWorkspaceFactory()) &&
           !factories.some(item => item.name === "remote-workspace" || item.name === "umeko-edit") ?
         [{ name: "umeko-edit", hidden: true, replaceable: false,

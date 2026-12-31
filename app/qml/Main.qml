@@ -1019,6 +1019,14 @@ ApplicationWindow {
     Rectangle { anchors.fill: parent; color: "transparent"; border.color: Theme.line; z: 30 }
     WindowResizeHandles { anchors.fill: parent; z: 100; targetWindow: window }
 
+    AppInstallDialog { id: installConfirmation; about: backend.appAbout }
+    Connections {
+        target: backend.appAbout
+        function onConfirmationRequired() {
+            if (window.page !== "settings" || window.settingsTab !== 6) installConfirmation.open()
+        }
+    }
+
     Item {
         id: header
         objectName: "windowTopBar"
@@ -1079,6 +1087,8 @@ ApplicationWindow {
 
         Row {
             id: headerTitleRow
+            clip: true
+            width: Math.max(0, workspacePageTitleText.rightEdge - x)
             x: Math.max(sidebarToggle.x + sidebarToggle.width + 10, sidebar.width + 16)
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
@@ -1201,15 +1211,29 @@ ApplicationWindow {
         ActionButton {
             id: headerUpdateReady
             objectName: "headerUpdateReadyButton"
-            visible: backend.appAbout.download.state === "ready" && !backend.appAbout.notificationDismissed
+            readonly property var about: backend.appAbout
+            readonly property string phase: about.download.state || ""
+            readonly property bool ready: phase === "ready"
+            readonly property bool transferring: phase === "downloading" || phase === "verifying" || phase === "preparing"
+            readonly property bool starting: ready && about.busy && ["preparing", "prepared", "starting"].includes(about.installation.state)
+            visible: ready || transferring || about.release.state === "available"
+            text: starting ? I18n.t(about.installation.message || "正在准备更新…")
+                  : ready ? I18n.t("重启更新")
+                  : phase === "preparing" ? I18n.t("正在准备更新…")
+                  : phase === "verifying" ? I18n.t("正在校验更新包…")
+                  : transferring ? (about.download.progress || 0) + "%"
+                  : about.msiManaged ? I18n.t("查看 MSI 安装包")
+                  : phase === "paused" ? I18n.t("继续下载") : I18n.t("下载更新")
             anchors.right: windowControls.visible ? windowControls.left : parent.right
             anchors.rightMargin: windowControls.visible ? 10 : 14
             anchors.verticalCenter: parent.verticalCenter
-            implicitHeight: Theme.control(26)
+            implicitHeight: Math.min(header.height - 4, Theme.control(26))
             implicitWidth: headerUpdateRow.implicitWidth + 18
-            enabled: !backend.appAbout.busy
-            hint: I18n.t("新版本已就绪，重启即可更新") + (backend.appAbout.release.version ? " (" + backend.appAbout.release.version + ")" : "")
-            Accessible.name: I18n.t("重启更新")
+            enabled: !about.busy && !transferring
+            opacity: 1
+            hint: ready && !starting ? I18n.t("新版本已就绪，重启即可更新") + " " + (about.release.version || "")
+                  : phase === "downloading" ? I18n.t("正在后台下载更新") + " " + text : text
+            Accessible.name: hint
             background: Rectangle {
                 radius: height / 2
                 color: headerUpdateReady.down ? Qt.alpha(Theme.accent, 0.24) : headerUpdateReady.interactionHovered ? Qt.alpha(Theme.accent, 0.18) : Theme.accentBg
@@ -1221,13 +1245,34 @@ ApplicationWindow {
                     id: headerUpdateRow
                     anchors.centerIn: parent
                     spacing: 5
-                    Glyph { name: "refresh"; color: Theme.accent; width: Theme.icon(13); height: width; anchors.verticalCenter: parent.verticalCenter }
-                    Text { font.family: Theme.fontFamily; text: I18n.t("重启更新"); color: Theme.accent; font.pixelSize: Theme.font(11, visible); font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
+                    Glyph {
+                        name: headerUpdateReady.ready ? "refresh" : "download"
+                        color: Theme.accent
+                        width: Theme.icon(13); height: width
+                        anchors.verticalCenter: parent.verticalCenter
+                        RotationAnimator on rotation {
+                            running: headerUpdateReady.starting
+                            from: 0; to: 360; duration: 1000; loops: Animation.Infinite
+                        }
+                    }
+                    Text {
+                        font.family: Theme.fontFamily
+                        text: headerUpdateReady.text
+                        color: Theme.accent
+                        width: Math.min(implicitWidth, header.width * 0.22)
+                        elide: Text.ElideRight
+                        font.pixelSize: Theme.font(11, visible)
+                        font.weight: Font.DemiBold
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
                 }
             }
             onClicked: {
-                if (backend.appAbout.busy || backend.appAbout.download.state !== "ready") return
-                if (!backend.appAbout.restartToUpdate()) appUpdateBadge.openInstallConfirmation()
+                if (ready) {
+                    if (!about.restartToUpdate()) installConfirmation.open()
+                } else {
+                    about.downloadUpdate()
+                }
             }
         }
         SubagentIndicator {
@@ -1457,9 +1502,53 @@ ApplicationWindow {
                 ScrollBar.vertical: SidebarScrollBar {
                     objectName: sessionList.currentMode ? "sidebarScrollBar" : ""
                     reveal: sidebarHover.hovered
+                    onPressedChanged: if (pressed) wheelMotion.stop()
                 }
                 acceptedButtons: Qt.NoButton
                 spacing: 2; clip: true
+                // A wheel "line" here is a session row. Leave pixel scrolling and touch
+                // gestures to ListView so they keep their native movement and momentum.
+                readonly property int sessionRowHeight: 34
+                WheelHandler {
+                    parent: sessionList
+                    target: null
+                    acceptedDevices: PointerDevice.Mouse
+                    onWheel: event => {
+                        const angle = event.angleDelta.y
+                        if (!angle || event.pixelDelta.y || Math.abs(event.angleDelta.x) > Math.abs(angle)) {
+                            wheelMotion.stop()
+                            event.accepted = false
+                            return
+                        }
+                        const lines = Qt.styleHints.wheelScrollLines
+                        const row = sessionList.sessionRowHeight + sessionList.spacing
+                        const page = Math.max(row, sessionList.height - row)
+                        const step = lines < 0 ? page : Math.min(lines * row, page)
+                        const delta = -angle * step / 120
+                        const top = sessionList.originY
+                        const bottom = top + Math.max(0, sessionList.contentHeight - sessionList.height)
+                        const current = sessionList.contentY
+                        // Accumulate fast notches, dropping pending travel on reversal.
+                        const base = wheelMotion.running && (wheelMotion.to - current) * delta > 0
+                            ? wheelMotion.to : current
+                        wheelMotion.stop()
+                        sessionList.cancelFlick()
+                        wheelMotion.to = Math.max(top, Math.min(bottom, base + delta))
+                        if (wheelMotion.to !== current) wheelMotion.start()
+                        event.accepted = true
+                    }
+                }
+                NumberAnimation {
+                    id: wheelMotion
+                    target: sessionList
+                    property: "contentY"
+                    duration: 90
+                    easing.type: Easing.OutCubic
+                }
+                onDraggingChanged: if (dragging) wheelMotion.stop()
+                onCountChanged: wheelMotion.stop()
+                onHeightChanged: wheelMotion.stop()
+                onVisibleChanged: if (!visible) wheelMotion.stop()
                 // The archive switch is shared by both modes. While this list is hidden, keep its
                 // model: assigning another model resets the ListView to the top, which would lose
                 // the scroll position that mode switching keeps.
@@ -1477,7 +1566,7 @@ ApplicationWindow {
                     if (row.kind === "coworkType") return Math.max(32, sidebarContent.rowActionSize + 4)
                     if (row.kind === "label") return 30
                     if (row.studyLabel || row.instanceLabel) return Theme.control(45)
-                    return 34
+                    return sessionRowHeight
                 }
                 function syncSelection() {
                     currentIndex = selectedRow
@@ -1520,7 +1609,7 @@ ApplicationWindow {
                     visible: positioned && sessionList.selectedRow >= 0 && sessionList.selectedRowId !== window.draggedSession?.id && window.page === "chat"
                     z: -1
                     PidYAnimator { id: sidebarMotion; objectName: "sidebarPidMotion"; target: sidebarHighlight }
-                    PidMotion { id: sidebarHeightMotion; targetRect: Qt.rect(0, 0, 1, 34) }
+                    PidMotion { id: sidebarHeightMotion; targetRect: Qt.rect(0, 0, 1, sessionList.sessionRowHeight) }
                 }
 
                 Text { font.family: Theme.fontFamily; visible: sessionList.count === 0 && (!backend.cowork.active || backend.showArchived); x: 17; y: 8; text: backend.showArchived ? I18n.t("暂无归档会话") : I18n.t("暂无项目"); font.pixelSize: Theme.font(11, visible); color: Theme.muted }
@@ -2293,15 +2382,26 @@ ApplicationWindow {
                         Text { objectName: "sidebarSettingsLabel"; font.family: Theme.fontFamily; text: I18n.t("设置"); color: Theme.ink; font.pixelSize: Theme.font(12, visible); Layout.fillWidth: true; elide: Text.ElideRight; Layout.alignment: Qt.AlignVCenter }
                     }
                 }
-                AppUpdateBadge { id: appUpdateBadge; compact: settingsButton.width < 220 || Theme.fontScale > 1.15; anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter }
+                AppUpdateBadge { id: appUpdateBadge; anchors.right: parent.right; anchors.rightMargin: 16; anchors.verticalCenter: parent.verticalCenter }
             }
             }
-            ConversationSearch {
-                id: searchPane; anchors.fill: parent; visible: window.searchVisible
-                onBackRequested: window.closeConversationSearch(false)
-                onDismissRequested: window.closeConversationSearch(false)
-                onNewChatRequested: window.startChat()
-                onResultRequested: row => { window.closeConversationSearch(false); chatCover.begin(); backend.chatSearch.open(row) }
+            Item {
+                objectName: "sidebarSearchPane"
+                anchors.fill: parent; anchors.bottomMargin: searchVersion.height + 12
+                visible: window.searchVisible
+                ConversationSearch {
+                    id: searchPane; anchors.fill: parent
+                    onBackRequested: window.closeConversationSearch(false)
+                    onDismissRequested: window.closeConversationSearch(false)
+                    onNewChatRequested: window.startChat()
+                    onResultRequested: row => { window.closeConversationSearch(false); chatCover.begin(); backend.chatSearch.open(row) }
+                }
+            }
+            AppUpdateBadge {
+                id: searchVersion; objectName: "searchAppVersion"
+                visible: window.searchVisible
+                anchors.left: parent.left; anchors.leftMargin: 26
+                anchors.bottom: parent.bottom; anchors.bottomMargin: 6
             }
         }
     }
@@ -2359,7 +2459,14 @@ ApplicationWindow {
         Rectangle { width: 2; height: parent.height; anchors.horizontalCenter: parent.horizontalCenter; color: parent.containsMouse || parent.pressed ? Theme.accent : "transparent"; opacity: 0.5 }
     }
 
+    AppUpdateBadge {
+        id: collapsedVersion; objectName: "collapsedAppVersion"
+        visible: window.sidebarLayoutCollapsed && !sidebar.visible
+        anchors.left: parent.left; anchors.leftMargin: 12
+        anchors.bottom: parent.bottom; anchors.bottomMargin: 4
+    }
     Item {
+        anchors.bottomMargin: collapsedVersion.visible ? collapsedVersion.height + 8 : 0
         id: mainArea; objectName: "mainArea"
         TapHandler { acceptedButtons: Qt.LeftButton; onPressedChanged: if (pressed && window.searchVisible) window.closeConversationSearch(false) }
         anchors.left: sidebar.right; anchors.right: parent.right; anchors.top: header.bottom; anchors.bottom: parent.bottom

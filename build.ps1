@@ -14,6 +14,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Build dependency installation failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Native notification adapter build failed' }
 & '.venv/Scripts/python.exe' scripts/bundle_node.py
 if ($LASTEXITCODE -ne 0) { throw 'Bundled Node.js preparation failed' }
+& '.venv/Scripts/python.exe' scripts/build-code-intel.py
+if ($LASTEXITCODE -ne 0) { throw 'Code intelligence build failed' }
 & '.venv/Scripts/python.exe' scripts/build-command-host.py
 if ($LASTEXITCODE -ne 0) { throw 'Resident command host build failed' }
 & '.venv/Scripts/python.exe' scripts/build-system-snapshot.py
@@ -73,10 +75,13 @@ if (Test-Path -LiteralPath $gitBashManifest) {
 $generatedRuntimeCache = Join-Path $releaseParent 'coding-1.5.2/node_modules/.cache'
 if (Test-Path -LiteralPath $generatedRuntimeCache) { Remove-Item -LiteralPath $generatedRuntimeCache -Recurse -Force }
 Copy-Item -LiteralPath 'runtime/node' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Recurse -Force
+Copy-Item -LiteralPath 'runtime/tool-failures.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
+Copy-Item -LiteralPath 'runtime/subagent-defaults.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -LiteralPath 'runtime/preview-network.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
+Copy-Item -LiteralPath 'runtime/user-hooks.mjs','runtime/visible-text.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -LiteralPath 'runtime/package-install.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -Path 'runtime/remote-*.mjs','runtime/remote-exec-assets.json' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
-Copy-Item -LiteralPath 'runtime/windows-sandbox.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
+Copy-Item -LiteralPath 'runtime/windows-sandbox.mjs','runtime/session-scratch.mjs' -Destination (Join-Path $buildDestination 'Umeko/_internal/runtime') -Force
 Copy-Item -LiteralPath 'README.md' -Destination (Join-Path $buildDestination 'Umeko/README.md') -Force
 & '.venv/Scripts/python.exe' scripts/package_payload.py --resources (Join-Path $buildDestination 'Umeko/_internal') --report build/payload-optimization.json
 if ($LASTEXITCODE -ne 0) { throw 'Resource optimization failed' }

@@ -1,5 +1,5 @@
 // A per-conversation loadout. Native Pi settings on disk remain unchanged.
-export const CORE_TOOLS = ['read', 'bash', 'powershell', 'edit', 'write', 'grep', 'find', 'ls'];
+export const CORE_TOOLS = ['read', 'bash', 'powershell', 'edit', 'write', 'grep', 'find', 'ls', 'update_plan', 'symbol_outline', 'find_references'];
 export const MINIMAL_TOOLS = ['read', 'bash', 'edit', 'write'];
 // Native read-only recall tools. They intentionally remain outside
 // CORE_TOOLS because the archive service is unavailable in minimal sessions.
@@ -27,7 +27,10 @@ export function pluginSelection(value, source, nativeEnabled = true) {
 }
 export function sourceOf(tool) {
   const source=tool.sourceInfo?.path || tool.source;
-  const wrappedEdit = tool.name === 'edit' && ['<inline:umeko-edit>', '<inline:remote-workspace>'].includes(source);
+  if (['symbol_outline', 'find_references'].includes(tool.name) && source === '<inline:code-intel>') return 'native';
+  if (tool.name === 'update_plan' && source === '<inline:umeko-plan>') return 'native';
+  const wrappedEdit = (tool.name === 'edit' && ['<inline:umeko-edit>', '<inline:remote-workspace>'].includes(source)) ||
+    (tool.name === 'write' && source === '<inline:umeko-edit>');
   if (ARCHIVE_TOOLS.includes(tool.name) && (source === '<inline:umeko-session-archive>' ||
       source === 'native' || source === 'builtin:' + tool.name)) return 'native';
   if (CORE_TOOLS.includes(tool.name) && (wrappedEdit || source==='builtin:'+tool.name || source==='native' || (!source && tool.sourceInfo?.kind==='builtin'))) return 'native';

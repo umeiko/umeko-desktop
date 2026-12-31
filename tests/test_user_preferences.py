@@ -71,15 +71,15 @@ class PreferencesTests(unittest.TestCase):
             self.assertEqual(controller.iconStyle, 'line')
             changes = []
             controller.appearanceChanged.connect(lambda: changes.append(controller.iconStyle))
-            for style in ('color', 'line'):
+            for style in ('color', 'full', 'line'):
                 controller.setIconStyle(style)
                 controller.setIconStyle(style)
                 controller.setIconStyle('invalid')
                 self.assertEqual(controller.iconStyle, style)
                 controller.store.save()
                 self.assertEqual(Store(directory).data['ui']['iconStyle'], style)
-            self.assertEqual(changes, ['color', 'line'])
-            self.assertEqual(controller._appearance_save.start.call_count, 2)
+            self.assertEqual(changes, ['color', 'full', 'line'])
+            self.assertEqual(controller._appearance_save.start.call_count, 3)
             # Existing saved color preference is preserved without forced migration.
             (directory / 'settings.json').write_text(
                 json.dumps({'ui': {'iconStyle': 'color'}, 'server': {'keys': []}}), encoding='utf-8')

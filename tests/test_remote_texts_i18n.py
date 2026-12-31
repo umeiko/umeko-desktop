@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 TEXTS = {
+    '缺少用户名。如果你用 alice 登录，请填写 alice@%1。': 'Username missing. If you sign in as alice, enter alice@%1.',
+    '请把端口号单独填在「端口」栏。': 'Enter the port number separately in the Port field.',
     '该文件不在当前远程项目中：dev-linux:/srv/other/a.txt': 'This file is not in the current remote project: dev-linux:/srv/other/a.txt',
     '附件超过 20 MiB，无法上传到服务器': 'Attachments over 20 MiB cannot be uploaded to the server',
     '图片超过 10 MiB，无法在查看器中预览': 'Images over 10 MiB cannot be previewed in the image viewer',

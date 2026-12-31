@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.impl
 import QtQuick.Layouts
+import "english.js" as English
 
 ApplicationWindow {
     id: window
@@ -18,26 +19,53 @@ ApplicationWindow {
     readonly property bool blocked: state === "blocked"
     readonly property bool canStopBlockers: Boolean(installer.status.canStopBlockers)
     readonly property bool archiveError: Boolean(installer.status.archiveError)
+    // The standalone engine has no main-window backend for the I18n singleton.
+    function translated(value, fallback) {
+        const text = String(value || "")
+        if (!text) return fallback
+        if (!english || !/[\u3400-\u9fff]/.test(text)) return text
+        if (Object.prototype.hasOwnProperty.call(English.strings, text)) return English.strings[text]
+        const unsafe = "更新包包含不安全路径："
+        if (text.startsWith(unsafe)) return English.strings[unsafe] + text.slice(unsafe.length)
+        const recovery = text.match(/^([\s\S]*)；自动恢复失败，旧版本保存在 (.+)：([\s\S]*)$/)
+        if (recovery) return translated(recovery[1], fallback) + " Automatic recovery failed. The previous version is in "
+                + recovery[2] + ": " + translated(recovery[3], "Restore failed.")
+        const busy = text.match(/^安装目录正被这些程序使用：(.+)。请关闭它们后重试。$/)
+        if (busy) return "Close these programs and try again: " + busy[1].split("、").join(", ")
+        const remaining = text.match(/^仍无法停止这些程序：(.+)。请手动关闭它们后重试。$/)
+        if (remaining) return "Could not stop these programs. Close them manually and try again: " + remaining[1].split("、").join(", ")
+        const cancelled = text.match(/^已取消管理员授权。请手动关闭 (.+) 后重试，或再次点击「停止这些程序」。$/)
+        if (cancelled) return "Administrator approval cancelled. Close " + cancelled[1].split("、").join(", ") + " or click Stop these programs again."
+        const stop = text.match(/^未能停止占用程序（(.+)）。请手动关闭后重试。$/)
+        if (stop) return "Could not stop programs (" + translated(stop[1], "unknown error") + "). Close them manually and try again."
+        return fallback
+    }
     readonly property string statusText: {
         switch (state) {
         case "complete": return installer.status.archiveError || installer.status.launchError || (migrating
             ? (english ? "Migration complete" : "迁移完成")
             : installer.autoLaunching
-                ? (english ? "Installed. Reopening Umeko…" : "安装完成，正在重新打开 Umeko…")
+                ? (english ? "Starting the new version…" : "正在启动新版本…")
                 : (english ? "Installed" : "安装完成"))
-        case "blocked":
-        case "error": return installer.status.message || (english ? "Installation failed" : "安装失败")
-        case "stopping": return installer.status.message || (english ? "Stopping programs…" : "正在停止占用程序…")
-        case "waiting": return english ? "Waiting for Umeko…" : "等待退出…"
+        case "blocked": return translated(installer.status.message, english ? "Close programs using the installation folder and try again." : "安装失败")
+        case "error": return translated(installer.status.message, english ? "Installation failed" : "安装失败")
+        case "stopping": return translated(installer.status.message, english ? "Stopping programs…" : "正在停止占用程序…")
+        case "preparing": return english ? "Preparing update…" : "正在准备更新…"
+        case "cleaning": return english ? "Stopping background Umeko processes…" : "正在清理后台 Umeko 及相关进程…"
+        case "waiting": return english ? "Waiting for Umeko to save and exit…" : "正在等待主程序保存并退出…"
         case "scanning": return english ? "Scanning data…" : "正在读取目录…"
         case "copying": return english ? "Copying data…" : "正在迁移数据…"
         case "activating": return english ? "Saving the new location…" : "正在切换目录…"
-        case "verifying": return english ? "Verifying…" : "校验中…"
+        case "verifying": return english ? "Verifying the package…" : "正在校验安装包…"
+        case "extracting": return english ? "Extracting the package…" : "正在解压安装包…"
+        case "installing":
+        case "finishing": return english ? "Installing the new version…" : "正在安装新版本…"
         default: return english ? "Installing…" : "安装中…"
         }
     }
     onClosing: function(close) {
-        close.accepted = settled && installer.prepareClose()
+        close.accepted = state === "cancelled"
+                         || (settled && installer.prepareClose())
         if (blocked) installer.finish()
     }
     component InstallerButton: Button {
@@ -78,7 +106,7 @@ ApplicationWindow {
         Text {
             objectName: "installerStatus"
             text: window.statusText
-            Accessible.name: window.archiveError || installer.status.launchError ? text : installer.status.message || text
+            Accessible.name: window.archiveError || installer.status.launchError ? text : window.translated(installer.status.message, text)
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap; textFormat: Text.PlainText

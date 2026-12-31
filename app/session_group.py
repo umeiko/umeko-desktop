@@ -112,7 +112,7 @@ class SessionGroup(QObject):
 
     def sessions(self):
         meta = self.b.store.data['sessionMeta']
-        terminal = {record.id for record in self.b._pool.records.values() if record.terminal_owned}
+        terminal = {record.id for record in self.b._pool.records.values() if getattr(record, "terminal_owned", False)}
         return {row['id']: row for row in self.b._sessions if self.eligible(row)
                 and row['id'] not in self.b._session_files.pending
                 and row['id'] not in self.b._session_files.deleted
@@ -139,7 +139,7 @@ class SessionGroup(QObject):
 
     def active_for(self, record):
         return bool(record and record.id in self.aliases and not record.global_agent and not record.cowork
-                    and not record.terminal_owned and not self.b.store.data['sessionMeta'].get(record.id, {}).get('pluginSession'))
+                    and not getattr(record, "terminal_owned", False) and not self.b.store.data['sessionMeta'].get(record.id, {}).get('pluginSession'))
 
     def runtime_config(self, record):
         if not self.active_for(record):

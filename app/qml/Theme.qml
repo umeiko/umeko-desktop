@@ -3,7 +3,12 @@ import QtQuick
 import "theme.js" as Colors
 QtObject {
     readonly property real fontScale: backend.fontScale
-    readonly property bool lineIcons: backend.iconStyle === "line"
+    readonly property string iconStyle: backend.iconStyle || "line"
+    readonly property bool lineIcons: iconStyle === "line"
+    readonly property var iconPacks: backend && backend.iconPacks || null
+    readonly property var fullIcons: iconPacks ? iconPacks.full : ({})
+    readonly property var customIcons: iconPacks ? iconPacks.custom : ({})
+    readonly property var activeIcons: iconStyle === "full" ? fullIcons : iconStyle === "custom" ? customIcons : ({})
     readonly property var style: backend.themeStyle || ({})
     readonly property var tokens: (style && style.tokens && typeof style.tokens === "object") ? style.tokens : ({})
     readonly property var variants: (style && style.variants && typeof style.variants === "object") ? style.variants : null

@@ -167,6 +167,8 @@
     .analytics-grid {
       display: grid; grid-template-columns: 1.5fr 1fr; gap: 18px;
     }
+    .analytics-grid > div { min-width: 0; }
+    .alert, .dropzone, .card-desc, #uploadProgressLabel { overflow-wrap: anywhere; }
     .chart-wrap { width: 100%; overflow-x: auto; }
     .bar-row { margin-bottom: 10px; }
     .bar-head { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
@@ -192,6 +194,8 @@
     details summary { cursor: pointer; font-size: 12px; color: var(--muted); user-select: none; }
 
     @media (max-width: 860px) {
+      .copy-box { flex-wrap: wrap; }
+      .copy-box code { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; }
       .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .analytics-grid { grid-template-columns: 1fr; }
     }
@@ -230,7 +234,7 @@
         <div class="logo">U</div>
         <div>
           <h1>Umeko 更新服务器网关</h1>
-          <div class="sub">协议 <span class="mono" id="protoBadge">umeko-update-v1</span> · 支持 ALB 根路径拼接、自动解析 ZIP 与下载统计</div>
+          <div class="sub">协议 <span class="mono" id="protoBadge">umeko-update-v1</span> · 固定下载地址、安装包管理与下载统计</div>
         </div>
       </div>
       <div class="header-actions">
@@ -269,7 +273,7 @@
       <div class="card-header">
         <div>
           <h2 class="card-title">ALB 根路径与客户端分发地址</h2>
-          <p class="card-desc">复制下方地址发送给用户，在 Umeko「设置 → 关于 → 更新通道 → 第三方更新通道」粘贴即可自动检查并更新。</p>
+          <p class="card-desc">在 Umeko「设置 → 关于与更新 → 第三方更新通道」填写通道地址。给用户发安装包时，请复制下方的固定下载地址。</p>
         </div>
         <div class="seg" role="tablist">
           <button id="modeAutoBtn" type="button" class="active">自动探测</button>
@@ -289,7 +293,7 @@
       </div>
 
       <div class="mt-8">
-        <span class="copy-label">第三方更新通道地址（直接发给用户）</span>
+        <span class="copy-label">第三方更新通道地址（客户端设置）</span>
         <div class="copy-box">
           <code id="channelUrlText">—</code>
           <button id="copyChannelBtn" type="button" class="primary sm">复制通道地址</button>
@@ -307,19 +311,40 @@
       </div>
     </div>
 
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">固定下载地址</h2>
+          <p class="card-desc">无需登录。可以分享下载页，或直接分享某个安装包的链接。新版本上传成功后，链接自动指向新包。</p>
+        </div>
+      </div>
+      <span class="copy-label">所有平台的下载页</span>
+      <div class="copy-box">
+        <code id="downloadsUrlText"></code>
+        <a class="btn sm" id="browseDownloads" target="_blank" rel="noopener">打开</a>
+        <button id="copyDownloadsBtn" type="button" class="primary sm">复制下载页</button>
+      </div>
+      <div id="latestLinks"></div>
+    </div>
+
     <!-- Upload Package -->
     <div class="card">
       <div class="card-header">
         <div>
           <h2 class="card-title">上传新版本安装包</h2>
-          <p class="card-desc">上传后自动读取包内 <span class="mono">build-info.json</span> 或文件名解析版本号与平台，计算 SHA-256，并自动替换同平台旧压缩包。</p>
+          <p class="card-desc">Windows 安装版 MSI 和便携版 ZIP 分开上传、独立替换。MSI 请保留发布文件名，或在高级选项中填写版本号。</p>
         </div>
       </div>
 
       <div id="dropzone" class="dropzone">
-        <strong>点击选择或拖拽新版本 .zip / .tar.gz 到此处</strong>
-        <span id="selectedFileText">支持 Windows / macOS (.zip) 与 Linux (.tar.gz)，单文件最大 2 GiB</span>
-        <input id="fileInput" type="file" accept=".zip,.gz,.tar.gz" class="hidden" />
+        <strong>点击选择或拖入一个安装包</strong>
+        <span id="selectedFileText">Windows (.msi / .zip)、macOS (.zip)、Linux (.tar.gz)，单文件最大 2 GiB</span>
+        <input id="fileInput" type="file" accept=".msi,.zip,.gz,.tar.gz" class="hidden" />
+      </div>
+
+      <div class="mt-12">
+        <label class="copy-label" for="expectedHash">预期 SHA-256（可选，建议从发布页复制，校验通过后才替换）</label>
+        <input type="text" id="expectedHash" spellcheck="false" placeholder="粘贴安装包的 SHA-256 或 .sha256 文件内容" />
       </div>
 
       <div class="mt-12">
@@ -365,7 +390,7 @@
       <div class="card-header">
         <div>
           <h2 class="card-title">当前在线安装包</h2>
-          <p class="card-desc">每个平台仅保留最新一份压缩包，旧包在替换时自动清理。</p>
+          <p class="card-desc">每种平台和格式各保留一份。删除后对应的固定下载链接将暂时失效。</p>
         </div>
       </div>
       <div class="table-wrap">
@@ -547,7 +572,8 @@
         $('kpiChecks').textContent = s.total_checks ?? 0;
         $('kpiTodayChecks').textContent = `今日检查 ${s.today_checks ?? 0} 次`;
         $('kpiVersion').textContent = ov.manifest ? ov.manifest.tag_name : '未发布';
-        $('kpiPlatforms').textContent = `已发布 ${(ov.packages || []).length} 个平台`;
+        const pkgs = ov.packages || [];
+        $('kpiPlatforms').textContent = `${new Set(pkgs.map(p => p.platform)).size} 个平台 · ${pkgs.length} 个安装包`;
 
         // ALB URL section
         const settings = ov.settings || {};
@@ -573,6 +599,21 @@
 
         const effectiveUrl = computeEffectiveUrl(ov);
         $('channelUrlText').textContent = effectiveUrl;
+        $('downloadsUrlText').textContent = effectiveUrl + '/downloads/';
+        $('browseDownloads').href = $('downloadsUrlText').textContent;
+        $('latestLinks').innerHTML = pkgs.map(p => {
+          const url = effectiveUrl + p.latest_path;
+          const name = p.format === 'msi' ? 'Windows x64 安装版' :
+            p.platform === 'windows-x64' ? 'Windows x64 便携版' : p.platform;
+          return `<div class="mt-12">
+            <span class="copy-label">${esc(name)} · ${esc(p.format.toUpperCase())} · ${esc(p.tag_name)}</span>
+            <div class="copy-box">
+              <code>${esc(url)}</code>
+              <a class="btn sm" href="${esc(url)}.sha256" target="_blank" rel="noopener">SHA-256</a>
+              <button type="button" class="sm" data-latest="${esc(url)}">复制直链</button>
+            </div>
+          </div>`;
+        }).join('');
         $('manifestUrlText').textContent = effectiveUrl + '/api/v1/latest.json';
         $('manifestPreview').textContent = ov.manifest
           ? JSON.stringify(ov.manifest, null, 2)
@@ -583,14 +624,13 @@
         }
 
         // Packages table
-        const pkgs = ov.packages || [];
         if (!pkgs.length) {
-          $('packagesTbody').innerHTML = '<tr><td colspan="7" class="empty">暂未上传任何安装包，请先在上方上传 .zip 或 .tar.gz</td></tr>';
+          $('packagesTbody').innerHTML = '<tr><td colspan="7" class="empty">暂未上传安装包，支持 .msi、.zip 和 .tar.gz</td></tr>';
         } else {
           $('packagesTbody').innerHTML = pkgs.map((p) => {
             const dlUrl = `${effectiveUrl}/downloads/${encodeURIComponent(p.platform)}/${encodeURIComponent(p.filename)}`;
             return `<tr>
-              <td><span class="badge gray">${esc(p.platform)}</span></td>
+              <td><span class="badge gray">${esc(p.platform)}</span> ${esc(p.format.toUpperCase())}</td>
               <td><span class="badge">${esc(p.tag_name)}</span>${p.commit_sha ? ` <span class="mono" style="color:var(--muted)">${esc(p.commit_sha.slice(0, 7))}</span>` : ''}</td>
               <td class="mono">${esc(p.filename)}</td>
               <td>${formatBytes(p.size)}</td>
@@ -599,7 +639,7 @@
               <td>
                 <div class="row" style="gap:6px;">
                   <a class="btn sm" href="${esc(dlUrl)}" target="_blank" rel="noopener">下载</a>
-                  <button type="button" class="danger sm" data-del="${esc(p.platform)}">删除</button>
+                  <button type="button" class="danger sm" data-del="${esc(p.slot)}" data-file="${esc(p.filename)}">删除</button>
                 </div>
               </td>
             </tr>`;
@@ -773,12 +813,17 @@
       });
 
       $('copyChannelBtn').addEventListener('click', () => copyText($('channelUrlText').textContent, '已复制第三方更新通道地址'));
+      $('copyDownloadsBtn').addEventListener('click', () => copyText($('downloadsUrlText').textContent, '已复制固定下载页地址'));
+      $('latestLinks').addEventListener('click', e => {
+        if (e.target.dataset.latest) copyText(e.target.dataset.latest, '已复制固定下载直链');
+      });
       $('copyManifestBtn').addEventListener('click', () => copyText($('manifestUrlText').textContent, '已复制 Manifest 清单链接'));
       $('toggleManifestBtn').addEventListener('click', () => $('manifestPreview').classList.toggle('hidden'));
 
       // Dropzone & upload
       const dz = $('dropzone');
       const fi = $('fileInput');
+      const fileHint = $('selectedFileText').textContent;
       function pickFile(file) {
         if (!file) return;
         state.selectedFile = file;
@@ -810,6 +855,8 @@
       $('uploadBtn').addEventListener('click', () => {
         const file = state.selectedFile;
         if (!file) return;
+        const checksum = $('expectedHash').value.trim().replace(/^sha256:/i, '').split(/\s+/)[0];
+        if (checksum && !/^[a-f0-9]{64}$/i.test(checksum)) { toast('请输入有效的 SHA-256 校验值'); return; }
         $('uploadBtn').disabled = true;
         $('uploadProgressWrap').classList.remove('hidden');
         $('uploadProgressBar').style.width = '0%';
@@ -822,6 +869,7 @@
         xhr.withCredentials = true;
         xhr.setRequestHeader('Content-Type', 'application/octet-stream');
         xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
+        if (checksum) xhr.setRequestHeader('X-Checksum-SHA256', checksum);
         xhr.setRequestHeader('X-Notes', encodeURIComponent($('releaseNotesInput').value || ''));
         if ($('platformOverride').value) xhr.setRequestHeader('X-Platform', encodeURIComponent($('platformOverride').value));
         if ($('versionOverride').value.trim()) xhr.setRequestHeader('X-Version', encodeURIComponent($('versionOverride').value.trim()));
@@ -851,7 +899,10 @@
             res.classList.remove('hidden');
             state.selectedFile = null;
             fi.value = '';
-            $('selectedFileText').textContent = '支持 Windows / macOS (.zip) 与 Linux (.tar.gz)，单文件最大 2 GiB';
+            $('selectedFileText').textContent = fileHint;
+            $('expectedHash').value = '';
+            $('platformOverride').value = '';
+            $('versionOverride').value = '';
             await loadOverview();
           } catch (err) {
             res.className = 'alert error';
@@ -878,7 +929,7 @@
         if (copyVal) { copyText(copyVal, '已复制 SHA-256'); return; }
         const delPlat = e.target.getAttribute('data-del');
         if (delPlat) {
-          if (!confirm(`确定删除 ${delPlat} 的在线安装包吗？`)) return;
+          if (!confirm(`确定删除 ${e.target.dataset.file} 吗？此格式的固定下载链接将暂时失效。`)) return;
           try {
             await api(`/api/admin/packages/${encodeURIComponent(delPlat)}`, { method: 'DELETE' });
             toast(`已删除 ${delPlat} 安装包`);

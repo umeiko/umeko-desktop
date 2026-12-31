@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QCoreApplication, QObject, Signal
 from app.app_about import AppAbout
@@ -153,6 +155,179 @@ class UpdateSettingsDefaultsTests(unittest.TestCase):
 
 
 class SilentBackgroundUpdateTests(unittest.TestCase):
+    def test_task_started_during_idle_restart_requires_confirmation(self):
+        for confirmed in (False, True):
+            with self.subTest(confirmed=confirmed), tempfile.TemporaryDirectory() as temp:
+                host = FakeHost(Path(temp))
+                host.appAbout = about = AppAbout(host)
+                host.hideForUpdate = Mock()
+                host.persist_shutdown_recovery = Mock()
+                about._release = make_release()
+                about._download = dict(state='ready', path='update.zip', sha256='a' * 64)
+                prompt = Mock()
+                about.confirmationRequired.connect(prompt)
+                updater = about.updater
+                with (patch.object(sys, 'frozen', True, create=True),
+                      patch('app.update.is_msi_install', return_value=False),
+                      patch('app.update.QStandardPaths.writableLocation', return_value=temp),
+                      patch.object(updater, 'run')):
+                    if confirmed:
+                        about.installUpdate(True)
+                    else:
+                        self.assertTrue(about.restartToUpdate())
+                host.busy = True
+                updater.publish(state='starting', busy=True)
+                updater.timer = Mock()
+                updater._installer = child = Mock(pid=42)
+                child.poll.return_value = None
+                updater._ready_since = 0
+                updater.deadline = float('inf')
+                updater.job_file = Path(temp) / 'job'
+                Path(temp, 'job.ready').write_text('{"pid":42}')
+                with (patch('app.update._installer_alive', return_value=True),
+                      patch('app.update.detach_subprocess'),
+                      patch('app.task_recovery.close_controller_with_reason') as close,
+                      patch('app.update.QGuiApplication.instance') as app):
+                    updater.wait_ready()
+                    self.assertEqual(close.called, confirmed)
+                    self.assertEqual(app.return_value.quit.called, confirmed)
+                self.assertEqual(host.hideForUpdate.called, confirmed)
+                self.assertEqual(host.persist_shutdown_recovery.called, confirmed)
+                self.assertEqual(Path(temp, 'job.commit').exists(), confirmed)
+                self.assertEqual(Path(temp, 'job.cancel').exists(), not confirmed)
+                child.terminate.assert_not_called()
+                self.assertEqual(prompt.call_count, int(not confirmed))
+                self.assertFalse(host.toasts)
+                if not confirmed:
+                    self.assertFalse(about.busy)
+
+    def test_migration_owns_confirmation_even_when_tasks_start_after_update_click(self):
+        for abort in (False, True):
+            with self.subTest(abort=abort), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                host = FakeHost(root / 'profile')
+                host.appAbout = about = AppAbout(host)
+                host.hideForUpdate = Mock()
+                host.persist_shutdown_recovery = Mock()
+                prompt = Mock()
+                about.confirmationRequired.connect(prompt)
+                about._download = dict(state='preparing')
+                updater = about.updater
+                from app.pi_runtime import node_executable
+                host.root = Path(__file__).resolve().parents[1]
+                archive = root / 'update.zip'
+                archive.touch()
+                with (patch('app.update.node_executable', return_value=node_executable()),
+                      patch.object(sys, 'frozen', True, create=True),
+                      patch.object(sys, 'platform', 'win32'),
+                      patch('app.update.is_msi_install', return_value=False),
+                      patch('app.update.QStandardPaths.writableLocation', return_value=temp)):
+                    self.assertTrue(updater.prestage(make_release(), dict(path=str(archive), sha256='a' * 64)))
+                    self.assertTrue(updater.process.waitForStarted())
+                with (patch('app.update.subprocess.Popen') as spawn,
+                      patch('app.update.tempfile.mkdtemp', return_value=temp),
+                      patch('app.data_location.validate_destination')):
+                    spawn.return_value.poll.return_value = None
+                    self.assertTrue(updater.migrate(root / 'destination'))
+                self.assertTrue(about.busy)
+                self.assertEqual(about._download['state'], 'ready')
+                self.assertFalse(about.restartToUpdate())
+                updater.install({}, {}, confirmed=False)
+                host.busy = True
+                if abort:
+                    spawn.return_value.poll.return_value = 1
+                    updater.wait_ready()
+                    self.assertFalse(about.busy)
+                else:
+                    updater._ready_since = 0
+                    (root / 'job.json.ready').write_text('{"pid":42}')
+                    with (patch('app.update._installer_alive', return_value=True),
+                          patch('app.update.detach_subprocess'),
+                          patch('app.task_recovery.close_controller_with_reason') as close,
+                          patch('app.update.QGuiApplication.instance')):
+                        updater.wait_ready()
+                        close.assert_called_once()
+                    self.assertTrue((root / 'job.json.commit').exists())
+                    self.assertFalse((root / 'job.json.cancel').exists())
+                prompt.assert_not_called()
+
+    def test_migration_cancels_silent_copy_or_preflight(self):
+        from PySide6.QtCore import QProcess
+        from PySide6.QtTest import QTest
+        for stage in ('process', '_probe'):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                host = FakeHost(root / 'profile')
+                host.root = root / 'app'
+                about = AppAbout(host)
+                about._download = dict(state='preparing')
+                updater = about.updater
+                updater._silent = True
+                updater.job_file = root / 'cache' / 'job.json'
+
+                cache = updater.job_file.parent
+                runtime = cache / 'installer-runtime'
+                runtime.mkdir(parents=True)
+                updater.job_file.write_text('{}')
+                ready = runtime / 'ready'
+                worker = """import os, time
+from pathlib import Path
+with open('held', 'w'):
+    Path('pid').write_text(str(os.getpid()))
+    Path('ready').touch()
+    time.sleep(15)
+"""
+                parent = """import subprocess, sys
+subprocess.run([sys.executable, '-c', sys.argv[1]],
+               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+"""
+
+                class SlowChild(QProcess):
+                    def start(self, program, args):
+                        self.setWorkingDirectory(str(runtime))
+                        super().start(sys.executable, ['-c', parent, worker] if stage == '_probe'
+                                      else ['-c', worker])
+
+                with (patch('app.update.manage_qprocess', side_effect=lambda p: p),
+                      patch('app.update.QProcess', SlowChild)):
+                    if stage == 'process':
+                        updater.run('prepare')
+                    else:
+                        updater._preflight_installer()
+                child = getattr(updater, stage)
+                self.assertTrue(child.waitForStarted())
+                deadline = time.monotonic() + 5
+                while not ready.exists() and time.monotonic() < deadline:
+                    QTest.qWait(10)
+                self.assertTrue(ready.exists())
+                pids = {child.processId(), int((runtime / 'pid').read_text())}
+                self.assertEqual(len(pids), 2 if stage == '_probe' else 1)
+                if os.name == 'nt':
+                    import _winapi
+                    handles = [_winapi.OpenProcess(0x100000, False, pid) for pid in pids]
+                    for handle in handles:
+                        self.addCleanup(_winapi.CloseHandle, handle)
+                with (patch.object(updater, 'launch_installer', return_value=True),
+                      patch('app.update.tempfile.mkdtemp', return_value=temp),
+                      patch('app.data_location.validate_destination')):
+                    self.assertTrue(updater.migrate(root / 'destination'))
+                self.assertIsNone(getattr(updater, stage))
+                self.assertFalse(updater._silent)
+                deadline = time.monotonic() + 5
+                while cache.exists() and time.monotonic() < deadline:
+                    QTest.qWait(10)
+                self.assertFalse(cache.exists())
+                if os.name == 'nt':
+                    for handle in handles:
+                        self.assertEqual(_winapi.WaitForSingleObject(handle, 0), 0)
+                else:
+                    for pid in pids:
+                        with self.assertRaises(ProcessLookupError):
+                            os.kill(pid, 0)
+                self.assertEqual(about._download['state'], 'ready')
+                self.assertEqual(updater.job['operation'], 'data-migration')
+
+
     def test_msi_checks_for_updates_but_never_downloads_the_portable_zip(self):
         with tempfile.TemporaryDirectory() as temp, patch('app.app_about.is_msi_install', return_value=True):
             host = FakeHost(Path(temp))
@@ -303,6 +478,166 @@ class SilentBackgroundUpdateTests(unittest.TestCase):
             about.checkUpdates()
             host.jobDone.emit("app-update-check", {"ok": True, "value": release})
             self.assertEqual(len(host.jobs), 2)
+
+    def test_automatic_login_without_optional_provider_helpers(self):
+        from app.provider_plugins import ProviderPlugins
+
+        class Host(FakeHost):
+            changed = Signal()
+
+        with tempfile.TemporaryDirectory() as temp:
+            host = Host(Path(temp))
+            plugins = ProviderPlugins(host)
+            host.store.data['providers'] = [dict(api='plugin', id='asr')]
+            plugins.busy.add('asr')
+            plugins._login_cancels['asr'] = object()
+            plugins.leases['asr'] = 1
+            for cloning in (None, SimpleNamespace()):
+                with self.subTest(cloning=cloning):
+                    host.voiceCloning = cloning
+                    self.assertFalse(plugins.blocks_update('asr'))
+            plugins.leases['asr'] += 1
+            self.assertTrue(plugins.blocks_update('asr'))
+
+    def test_partial_local_capabilities_preserve_user_work(self):
+        from app.local_capabilities import LocalCapabilities
+
+        class Assets:
+            blocks_update = LocalCapabilities.blocks_update
+            automatic_login_account = LocalCapabilities.automatic_login_account
+
+        with tempfile.TemporaryDirectory() as temp:
+            host = FakeHost(Path(temp))
+            about = AppAbout(host)
+            host._provider_plugins = SimpleNamespace()
+            partial = LocalCapabilities.__new__(LocalCapabilities)
+            QObject.__init__(partial, host)
+            for assets in (Assets(), partial):
+                with self.subTest(kind=type(assets).__name__):
+                    host._local_capabilities = assets
+                    self.assertFalse(assets.blocks_update())
+                    self.assertFalse(about.hasActiveTasks)
+                    if assets is partial:
+                        self.assertEqual(assets.activeAsset, '')
+                        self.assertEqual(assets.activeOperation, '')
+                        assets._pending = ('job', 'ocr', 'download')
+                    else:
+                        assets.busy = True
+                    self.assertTrue(assets.blocks_update())
+                    self.assertTrue(about.hasActiveTasks)
+
+    def test_startup_asset_scan_and_speculative_download_are_not_user_work(self):
+        from app.local_capabilities import LocalCapabilities
+
+        class Assets:
+            busy = True
+            migration = {}
+            blocks_update = LocalCapabilities.blocks_update
+            _pending_login = False
+            _download_queue = {}
+            _pending_automatic = False
+            activeOperation = 'refresh'
+            activeAsset = ''
+
+        with tempfile.TemporaryDirectory() as temp:
+            host = FakeHost(Path(temp))
+            about = AppAbout(host)
+            about._download = {'state': 'ready'}
+            assets = host._local_capabilities = Assets()
+            with patch.object(about.updater, 'install') as install:
+                self.assertFalse(about.hasActiveTasks)
+                assets.activeOperation = 'download'
+                assets.activeAsset = 'remote-engine-linux-x64'
+                assets._pending_automatic = True
+                self.assertFalse(about.hasActiveTasks)
+                self.assertTrue(about.restartToUpdate())
+                install.assert_called_once()
+                assets._download_queue = {'ocr': 'download'}
+                self.assertTrue(about.hasActiveTasks)
+                assets._download_queue = {}
+                assets._pending_automatic = False
+                for operation in ('download', 'installProvider', 'moveRoot', 'update'):
+                    assets.activeOperation = operation
+                    self.assertTrue(about.hasActiveTasks)
+                    self.assertFalse(about.restartToUpdate())
+                install.assert_called_once()
+
+    def test_startup_deployment_and_maintenance_preserve_user_work(self):
+        from app.local_capabilities import LocalCapabilities
+        from app.provider_plugins import ProviderPlugins
+
+        class Host(FakeHost):
+            changed = Signal()
+
+            def _models_busy(self, provider_id):
+                return provider_id in self.model_tasks
+
+        with tempfile.TemporaryDirectory() as temp:
+            host = Host(Path(temp))
+            host.model_tasks = set()
+            assets = host._local_capabilities = LocalCapabilities(host)
+            plugins = host._provider_plugins = ProviderPlugins(host)
+            about = AppAbout(host)
+            about._download = {'state': 'ready'}
+
+            def check(blocked):
+                self.assertEqual(about.hasActiveTasks, blocked)
+                with patch.object(about.updater, 'install') as install:
+                    self.assertEqual(about.restartToUpdate(), not blocked)
+                    self.assertEqual(install.call_count, int(not blocked))
+
+            for operation, asset in [('refresh', ''), ('checkQuoteMem', ''), ('cleanupQuoteMem', ''),
+                                     ('update', 'quotemem'), ('download', 'remote-engine-linux-x64'),
+                                     ('installProvider', 'speech-input')]:
+                with self.subTest(operation=operation):
+                    assets._pending = ('job', asset, operation)
+                    assets._pending_automatic = operation != 'refresh'
+                    self.assertTrue(assets.busy)
+                    self.assertFalse(assets.blocks_update())
+                    check(False)
+
+            assets._pending_login = ('job', 'asr', {'capability': 'speech-input'})
+            account = dict(api='plugin', pluginId='haidass-asr', pluginVersion='0.1.2')
+            host.store.data['providers'] = [dict(account, id='asr'), dict(account, id='other')]
+            plugins.busy.add('asr')
+            plugins._login_cancels['asr'] = object()
+            plugins.leases['asr'] = 1
+            self.assertEqual(plugins.busyPackages, ['haidass-asr/0.1.2'])
+            self.assertFalse(assets.blocks_update())
+            check(False)
+            for work, key in ((plugins.busy, 'other'), (host.model_tasks, 'asr')):
+                work.add(key)
+                check(True)
+                work.remove(key)
+            plugins.leases['asr'] = 2
+            check(True)
+            plugins.leases['asr'] = 1
+            for action in ('download', 'remove'):
+                assets._download_queue = {'ocr': action}
+                self.assertTrue(assets.blocks_update())
+                check(True)
+            assets._download_queue.clear()
+            assets._migration = {'state': 'waiting'}
+            self.assertTrue(assets.blocks_update())
+            check(True)
+            assets._migration.clear()
+            assets._pending_automatic = False
+            self.assertTrue(assets.blocks_update())
+            check(True)
+            assets._pending_login = None
+            plugins.busy.clear()
+            plugins.leases.clear()
+            assets._pending = None
+            assets._migration = {'state': 'waiting-cleanup'}
+            self.assertFalse(assets.busy)
+            check(True)
+            assets._migration.clear()
+            for action in ('download', 'import', 'installProvider', 'uninstallProvider', 'deploy',
+                           'update', 'remove', 'moveRoot', 'checkQuoteMem'):
+                with self.subTest(manual=action):
+                    assets._pending = ('job', 'speech-input', action)
+                    self.assertTrue(assets.blocks_update())
+                    check(True)
 
     def test_restart_to_update_skips_confirmation_when_idle_and_requires_confirm_when_busy(self):
         with tempfile.TemporaryDirectory() as temp:

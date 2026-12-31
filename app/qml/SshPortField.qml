@@ -5,18 +5,11 @@ import QtQuick.Layouts
 TextField {
     id: field
     required property string hostText
-    readonly property var parts: hostText.trim().split(":")
-    readonly property string host: parts[0]
-    readonly property string inlinePort: parts[1] || ""
-    readonly property string portText: text.trim() || inlinePort
-    readonly property bool conflict: !!inlinePort && !!text.trim() && Number(inlinePort) !== Number(text.trim())
-    readonly property bool valid: !conflict && parts.length <= 2
-        && (parts.length === 1 || /^[0-9]{1,5}$/.test(inlinePort))
-        && (!portText || (/^[0-9]{1,5}$/.test(portText) && Number(portText) >= 1 && Number(portText) <= 65535))
-    readonly property string errorText: valid ? "" : conflict
-        ? I18n.t("主机地址与端口栏的端口号不一致") : I18n.t("请输入 1 到 65535 之间的整数端口号")
+    readonly property string portText: text.trim()
+    readonly property bool valid: !portText || (/^[0-9]{1,5}$/.test(portText) && Number(portText) >= 1 && Number(portText) <= 65535)
+    readonly property string errorText: valid ? "" : I18n.t("请输入 1 到 65535 之间的整数端口号")
     // A blank field leaves Port to OpenSSH, including Host and Include rules.
-    readonly property string endpoint: !host || !valid ? "" : host + (portText ? ":" + Number(portText) : "")
+    readonly property string endpoint: !hostText || !valid ? "" : hostText + (portText ? ":" + Number(portText) : "")
 
     Layout.preferredWidth: Math.max(Theme.control(110), leftPadding + metrics.advanceWidth("00000") + rightPadding + 4)
     implicitHeight: Theme.control(36)
@@ -28,9 +21,9 @@ TextField {
     color: Theme.ink
     placeholderTextColor: Theme.muted
     placeholderText: {
-        const alias = host.split("@").pop().toLowerCase()
+        const alias = hostText.split("@").pop().toLowerCase()
         const config = (backend.sshConfigHosts || []).find(row => String(row.alias).toLowerCase() === alias)
-        return (valid && inlinePort) || String((config && config.port) || 22)
+        return String((config && config.port) || 22)
     }
     selectByMouse: true
     inputMethodHints: Qt.ImhDigitsOnly

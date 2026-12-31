@@ -12,7 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Whole discovery modules only; every exception needs a one-line resource reason.
 # Fix shared resources in fixtures before adding an exception here.
-SERIAL_MODULES = {}
+SERIAL_MODULES = {
+    'test_terminal_hooks': 'Run the live Pi host separately from runtime bundle writers',
+}
 
 
 def load_module(name, pattern, filters):

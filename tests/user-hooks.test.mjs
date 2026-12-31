@@ -47,6 +47,9 @@ test('no hooks in unattended, group, terminal, remote or side sessions', () => {
   assert.ok(eligibleForHooks({userHooks:{},cowork:{}}));
   for (const field of ['globalCoordinator','externalPi','terminalOwned','pluginSessionPolicy','sessionGroup','imChannel','remoteWorkspace'])
     assert.ok(!eligibleForHooks({userHooks:{}, [field]:true}));
+  const terminal = {terminalOwned:true, userHooks:{terminal:true}};
+  assert.ok(eligibleForHooks(terminal));
+  assert.ok(!eligibleForHooks({...terminal, remoteWorkspace:{}}));
   assert.ok(!eligibleForHooks({userHooks:{}}, true));
   assert.ok(!eligibleForHooks({userHooks:{},agent:{safeMode:true}}));
 });
@@ -270,6 +273,7 @@ test('Pi desktop bridge runs all seven events, revalidates a rewrite and limits 
   assert.equal(calls.length,3,JSON.stringify(events.filter(e => e.type === 'hook_runs' || e.type === 'notice')));
   assert.match(JSON.stringify(calls[0].messages),/new question/);
   assert.match(JSON.stringify(calls[1].messages),/rewritten file/);
+  assert.ok(events.some(e => e.type === 'notice' && e.source === 'user_hook' && /after reading/.test(e.message)));
   assert.match(JSON.stringify(calls[1].messages),/after reading/);
   assert.match(JSON.stringify(calls[2].messages),/retry-once/);
   const compact = await command({type:'compact'});

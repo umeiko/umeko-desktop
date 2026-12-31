@@ -10,7 +10,8 @@ from .model_groups import GROUP_PROVIDER, configured_members
 from .model_capabilities import normalize_model
 from .model_reasoning import normalize_reasoning
 from .plugin_sessions import apply_session_policy
-from .provider_models import fetch_model_windows
+from .provider_models import catalog_limits, fetch_model_windows
+from .model_context import record_limits, runtime_caps
 from .thinking_formats import FORMAT_OPTIONS, valid_format
 
 
@@ -61,7 +62,7 @@ class ReasoningDiscovery(QObject):
                 if kind == 'catalog':
                     keys = {(snapshot['id'], upstream) for upstream in snapshot['_reasoning_targets']}
                     with self.c.gateway.reasoning_activity.probe(keys):
-                        result = {'windows': fetch_model_windows(snapshot, copy.deepcopy(self.c.store.data.get('requestHeaders')))}
+                        result = {'windows': fetch_model_windows(snapshot, snapshot.get('_requestHeaders'))}
                 else:
                     result = self.c.gateway.detect_reasoning(alias, snapshot['id'],
                               advertised_levels=next((row.get('reasoningDetection', {}).get('levels')
@@ -76,7 +77,7 @@ class ReasoningDiscovery(QObject):
 
     @staticmethod
     def connection(provider):
-        return {key: provider.get(key) for key in ('api', 'baseUrl', 'key', 'wireApi', 'proxy', 'pluginId', 'pluginVersion')}
+        return {key: provider.get(key) for key in ('api', 'baseUrl', 'key', 'wireApi', 'proxy', 'pluginId', 'pluginVersion', 'accountLabel', 'contextRevision')}
 
     def model(self, provider_id, alias):
         provider = self.c.gateway.provider(provider_id)
@@ -162,6 +163,7 @@ class ReasoningDiscovery(QObject):
         snapshot = copy.deepcopy(provider)
         if key[0] == 'catalog':
             snapshot['_reasoning_targets'] = list(self.jobs[key][1])
+            snapshot['_requestHeaders'] = copy.deepcopy(self.c.store.data.get('requestHeaders'))
         return snapshot
 
     def sync_active(self):
@@ -213,7 +215,7 @@ class ReasoningDiscovery(QObject):
             self.tasks.put(task)
         return True
 
-    def refresh(self, provider_id, only=None, force=True):
+    def refresh(self, provider_id, only=None, force=True, context=False):
         provider = self.c.gateway.provider(provider_id)
         if self.closed or not provider:
             return False
@@ -221,14 +223,15 @@ class ReasoningDiscovery(QObject):
         for row in candidates:
             row.update(normalize_reasoning(row))
         catalog = provider['api'] in ('openai', 'anthropic')
-        rows = [row for row in candidates if (force and catalog)
+        rows = [row for row in candidates if ((force or context) and catalog)
                 or any(state != 'manual' and (force or state == 'unknown') for state in self.states(row).values())]
         if not rows:
             return True
-        if catalog and (force or any(self.state(row, 'levels') == 'unknown' for row in rows)):
+        if catalog and (force or context or any(self.state(row, 'levels') == 'unknown' for row in rows)):
             submitted = self._submit('catalog', provider, targets=[row['upstream'] for row in rows])
             for row in rows:
-                self._mark_probing(row)
+                if force or "unknown" in self.states(row).values():
+                    self._mark_probing(row)
         else:
             submitted = False
             for row in rows:
@@ -263,40 +266,49 @@ class ReasoningDiscovery(QObject):
         self.jobs.pop(key)
         if not provider:
             return
-        if self.connection(provider) != self.connection(snapshot):
+        if (self.connection(provider) != self.connection(snapshot) or
+                ('_requestHeaders' in snapshot and snapshot['_requestHeaders'] != self.c.store.data.get('requestHeaders'))):
             for row in provider['models']:
                 for field in ('reasoningDetection', 'reasoningFormatDetection'):
                     if row.get(field, {}).get('state') == 'probing':
                         row[field]['state'] = 'unknown'
             self._discovery_updated()
-            self.refresh(provider['id'], only=upstream if kind == 'probe' else None, force=False)
+            self.refresh(provider['id'], only=upstream if kind == 'probe' else None, force=False, context=kind == 'catalog')
             return
         if kind == 'catalog':
             windows = result.get('windows', {})
             levels = getattr(windows, 'reasoning', {})
-            context_changed = False
+            changed = []
+            discovery = getattr(self.c, '_context_discovery', None)
             for row in provider['models']:
                 if row['upstream'] not in job[1]:
                     continue
                 row.update(normalize_reasoning(row))
-                old_context = (row.get('contextWindow'), row.get('providerContextWindow'))
-                if row['upstream'] in windows:
-                    row.pop('providerContextWindow', None)
-                    if windows[row['upstream']] is not None:
-                        row['providerContextWindow'] = windows[row['upstream']]
+                old_context = (row.get('contextWindow'), runtime_caps(row) if 'contextWindow' in row else {})
+                limits = catalog_limits(windows, row['upstream'])
+                record_limits(row, limits, 'catalog')
+                if discovery:
+                    discovery.catalog(provider, row, limits, 'windows' in result)
                 row.update(normalize_model(row))
-                context_changed |= old_context != (row.get('contextWindow'), row.get('providerContextWindow'))
+                if old_context != (row['contextWindow'], runtime_caps(row)):
+                    changed.append(row)
                 if row['upstream'] in levels:
                     found = levels[row['upstream']]
                     row['reasoningDetection'] = {'state': 'known', 'source': 'metadata',
                                                  'levels': list(found), 'verified': False}
                     if row['reasoningLevelsAuto']:
                         row['reasoningLevels'] = list(found)
-                if row.get('reasoningFormatAuto', True) or (row['reasoningLevelsAuto'] and row['upstream'] not in levels):
+                if (self.state(row, 'format') in ('unknown', 'probing') or
+                        (self.state(row, 'levels') in ('unknown', 'probing') and row['upstream'] not in levels)):
                     self._enqueue_probe(provider, row)
-            if context_changed:
+            if discovery:
+                discovery.changed.emit()
+            if changed:
                 self.notify(save=True)
-                self.c._restart_pi()
+                if discovery:
+                    discovery.invalidate(provider, changed)
+                else:
+                    self.c._restart_pi()
                 self.c.changed.emit()
             else:
                 self._discovery_updated()

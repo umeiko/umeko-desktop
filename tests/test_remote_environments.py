@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from app.remote_environments import RemoteEnvironments
+from app.remote_environments import RemoteEnvironments, ssh_address_error
 
 
 class RemoteEnvironmentSettingsTest(unittest.TestCase):
@@ -12,6 +12,14 @@ class RemoteEnvironmentSettingsTest(unittest.TestCase):
         self.changed = Mock()
         self.store = SimpleNamespace(data={}, save=self.save)
         self.registry = RemoteEnvironments(self.store, self.changed)
+
+    def test_manual_address_requires_a_login_and_ipv4_without_a_port(self):
+        for address in ('root@10.0.0.1', '_dev.user-1@192.168.1.10', 'alice@127.0.0.1'):
+            self.assertEqual(ssh_address_error(address), '', address)
+        for address in ('', 'dev', '10.0.0.1', '@10.0.0.1', 'a@@10.0.0.1', 'a@',
+                        '-dev@10.0.0.1', 'a b@10.0.0.1', 'a' * 65 + '@10.0.0.1', 'a@host', 'a@10.0.0.256',
+                        'a@10.0.01.1', 'a@10.0.0', 'a@10.0.0.1:22', 'a@::1'):
+            self.assertTrue(ssh_address_error(address), address)
 
     def test_registration_and_live_reconnect_state(self):
         environment = self.registry.add('build', 'ssh-build', 'linux')

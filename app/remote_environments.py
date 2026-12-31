@@ -1,15 +1,45 @@
 """Saved SSH environment names and transient connection state for the desktop."""
 import re
+from ipaddress import AddressValueError, IPv4Address
 
 
 _NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')
-_HOST = re.compile(r'(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}(?::(?P<port>[1-9][0-9]{0,4}))?')
+_USER = r'[A-Za-z0-9_][A-Za-z0-9._-]{0,63}'
+_HOST = re.compile(r'(?:' + _USER + r'@)?[A-Za-z0-9][A-Za-z0-9._-]{0,252}(?::(?P<port>[1-9][0-9]{0,4}))?')
 _STATES = {'disconnected', 'connecting', 'connected', 'reconnecting', 'error'}
 
 
 def valid_ssh_target(host):
     match = _HOST.fullmatch(host)
     return bool(match and (not match['port'] or int(match['port']) <= 65535))
+
+
+def _is_ipv4(value):
+    try:
+        IPv4Address(value)
+    except AddressValueError:
+        return False
+    return True
+
+
+def ssh_address_error(address):
+    """Return a translatable error template for manual entry; %1 denotes the bare IP."""
+    user, separator, ip = address.partition('@')
+    if not separator and _is_ipv4(address):
+        return '缺少用户名。如果你用 alice 登录，请填写 alice@%1。'
+    if not separator or '@' in ip:
+        return '请按「用户名@IP 地址」填写，例如 alice@192.168.1.10。'
+    if not user:
+        return '请在 @ 前填写远程机器的登录用户名。'
+    if len(user) > 64:
+        return '用户名不能超过 64 个字符。'
+    if not re.fullmatch(_USER, user):
+        return '用户名只能包含英文字母、数字、下划线、点和短横线，且不能以点或短横线开头。'
+    if '.' in ip and ':' in ip:
+        return '请把端口号单独填在「端口」栏。'
+    if not _is_ipv4(ip):
+        return '请在 @ 后填写有效的 IPv4 地址，例如 192.168.1.10。'
+    return ''
 
 
 def network_config(store):

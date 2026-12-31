@@ -13,10 +13,12 @@ from contextlib import ExitStack
 import json
 import ntpath
 import os
+import re
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 
@@ -42,6 +44,11 @@ def _normalized_path(path: str) -> str:
         path = "\\\\" + path[8:]
     elif path.startswith("\\\\?\\") or path.startswith("\\??\\"):
         path = path[4:]
+    if os.name == "nt" and path:
+        try:
+            path = os.path.realpath(path)
+        except OSError:
+            path = ntpath.abspath(path)
     return ntpath.normcase(ntpath.normpath(path))
 
 
@@ -50,6 +57,10 @@ def _within_directory(path: str, directory: str) -> bool:
         return False
     candidate = _normalized_path(path)
     root = _normalized_path(directory)
+    return _under_root(candidate, root)
+
+
+def _under_root(candidate, root):
     return candidate == root or candidate.startswith(root.rstrip("\\") + "\\")
 
 
@@ -108,6 +119,50 @@ class _ShellExecuteInfoW(ctypes.Structure):
     ]
 
 
+_OWNED_IMAGES = {
+    "umeko.exe", "umeko-command-host.exe", "umeko-transcript-worker.exe",
+    "umeko-local-capabilities.exe", "umeko-cua.exe",
+}
+
+
+_SCRIPT_HOSTS = re.compile(
+    r"(?:node(?:js)?|pythonw?[\d.]*|pyw?|javaw?|pwsh|powershell(?:_ise)?|cmd|bash|sh|dash|zsh|ksh|fish|"
+    r"cscript|wscript|perl|ruby|php|lua|dotnet|deno|bun)(?:\.exe)?"
+)
+_EXTERNAL_APPS = {name + ".exe" for name in (
+    "chrome", "msedge", "firefox", "brave", "opera", "safari", "explorer", "code",
+    "notepad", "winword", "excel", "powerpnt", "wps", "open", "rundll32",
+)}
+
+
+def _safe_root(directory):
+    if not directory or not ntpath.isabs(directory):
+        return False
+    root = _normalized_path(directory)
+    drive, tail = ntpath.splitdrive(root)
+    system = os.environ.get("SystemRoot", "C:\\Windows")
+    if any(root == _normalized_path(os.environ[key])
+           for key in ("ProgramFiles", "ProgramFiles(x86)", "ProgramData") if os.environ.get(key)):
+        return False
+    return bool(drive and tail.strip("\\") and not _within_directory(root, system)
+                and not _within_directory(system, root))
+
+
+def _descendants(roots, parents, created, excluded, workers):
+    found = set(roots) - excluded
+    children = {}
+    for pid, parent in parents.items():
+        if pid in created and parent in created and created[pid] >= created[parent]:
+            children.setdefault(parent, []).append(pid)
+    pending = list(found)
+    while pending:
+        for child in children.get(pending.pop(), ()):
+            if child in workers and child not in found and child not in excluded:
+                found.add(child)
+                pending.append(child)
+    return found
+
+
 class WindowsAPI:
     def __init__(self):
         if os.name != "nt":
@@ -117,6 +172,8 @@ class WindowsAPI:
         self.ntdll = ctypes.WinDLL("ntdll")
         self.pointer_size = ctypes.sizeof(ctypes.c_void_p)
         self._bind("OpenProcess", [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE)
+        self._bind("GetProcessId", [wintypes.HANDLE], wintypes.DWORD)
+        self._bind("GetProcessTimes", [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4, wintypes.BOOL)
         self._bind("CloseHandle", [wintypes.HANDLE], wintypes.BOOL)
         self._bind("TerminateProcess", [wintypes.HANDLE, wintypes.UINT], wintypes.BOOL)
         self._bind("WaitForSingleObject", [wintypes.HANDLE, wintypes.DWORD], wintypes.DWORD)
@@ -140,7 +197,12 @@ class WindowsAPI:
         function.restype = result
 
     def open_parent(self, pid: int):
-        handle = self.kernel32.OpenProcess(SYNCHRONIZE, False, pid)
+        handle = self.kernel32.OpenProcess(
+            SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, False, pid)
+        if not handle and ctypes.get_last_error() == ERROR_ACCESS_DENIED:
+            handle = self.kernel32.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle and ctypes.get_last_error() == ERROR_ACCESS_DENIED:
+                handle = self.kernel32.OpenProcess(SYNCHRONIZE, False, pid)
         if handle:
             return handle
         error = ctypes.get_last_error()
@@ -191,7 +253,7 @@ class WindowsAPI:
         except OSError:
             return False
 
-    def _excluded_pids(self, extra_pids=()) -> set[int]:
+    def _excluded_pids(self, extra_pids=(), *, parents=None) -> set[int]:
         excluded = {0, 4, os.getpid()}
         for pid in extra_pids or ():
             try:
@@ -200,10 +262,11 @@ class WindowsAPI:
                 continue
             if value > 0:
                 excluded.add(value)
-        try:
-            parents = {pid: ppid for pid, ppid, _ in self._process_records()}
-        except OSError:
-            return excluded
+        if parents is None:
+            try:
+                parents = {pid: ppid for pid, ppid, _ in self._process_records()}
+            except OSError:
+                return excluded
         frontier = list(excluded)
         while frontier:
             current = frontier.pop()
@@ -212,6 +275,40 @@ class WindowsAPI:
                 excluded.add(parent)
                 frontier.append(parent)
         return excluded
+
+    def _installer_excluded_pids(self, exclude_pids=(), *, parents=None, installer_pid=None,
+                                 parent_pid=None, parent_handle=None, parent_start=None, install_directory=None):
+        if parents is None:
+            parents = {pid: ppid for pid, ppid, _ in self._process_records()}
+        protected = {0, 4, os.getpid(), *exclude_pids}
+        runtime = {installer_pid} if installer_pid and installer_pid > 4 else set()
+        protected.update(runtime)
+        excluded = self._excluded_pids(protected, parents=parents)
+        # A candidate stays protected until this helper can verify it.
+        if parent_pid and (parent_start is not None or (runtime and parents.get(installer_pid) == parent_pid)):
+            excluded.add(parent_pid)
+        if (runtime and parent_pid and parent_pid > 4 and parent_pid not in protected
+                and parents.get(installer_pid) == parent_pid and parent_handle):
+            installer_handle = None
+            try:
+                image = self._image_path(parent_handle)
+                started = self._created(parent_handle)
+                installer_handle = self.open_parent(installer_pid)
+                if (installer_handle and self.kernel32.GetProcessId(parent_handle) == parent_pid
+                        and 0 < started <= self._created(installer_handle)
+                        and (parent_start is None or started == parent_start)
+                        and (ntpath.basename(image).casefold() == "umeko.exe"
+                             or _within_directory(image, install_directory))):
+                    excluded.discard(parent_pid)
+            except OSError:
+                pass
+            finally:
+                self.close(installer_handle)
+        while True:
+            more = {pid for pid, ppid in parents.items() if ppid in runtime} - runtime
+            if not more:
+                return excluded | runtime
+            runtime.update(more)
 
     def _image_path(self, handle) -> str:
         buffer = ctypes.create_unicode_buffer(32768)
@@ -253,6 +350,144 @@ class WindowsAPI:
         if not peb:
             return ""
         return _read_current_directory(lambda address, size: self._read_memory(handle, address, size), peb, pointer_size)
+
+    def _direct_script(self, handle):
+        # ProcessCommandLineInformation returns a local UNICODE_STRING.
+        size = wintypes.ULONG()
+        query = self.ntdll.NtQueryInformationProcess
+        query(handle, 60, None, 0, ctypes.byref(size))
+        if not 0 < size.value <= 131072:
+            return ""
+        data = ctypes.create_string_buffer(size.value)
+        if query(handle, 60, data, len(data), ctypes.byref(size)) < 0:
+            return ""
+        offset = 2 * self.pointer_size
+        length = ctypes.c_ushort.from_buffer(data).value
+        if not length or length % 2 or offset + length > len(data):
+            return ""
+        command = ctypes.wstring_at(ctypes.addressof(data) + offset, length // 2)
+        parse = self.shell32.CommandLineToArgvW
+        parse.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+        parse.restype = ctypes.POINTER(wintypes.LPWSTR)
+        count = ctypes.c_int()
+        argv = parse(command, ctypes.byref(count))
+        if not argv:
+            return ""
+        try:
+            script = argv[1] if count.value > 1 else ""
+            return _normalized_path(script) if ntpath.isabs(script) and ntpath.splitdrive(script)[0] else ""
+        finally:
+            self.kernel32.LocalFree(ctypes.cast(argv, ctypes.c_void_p))
+
+    def _created(self, handle):
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not self.kernel32.GetProcessTimes(handle, *map(ctypes.byref, times)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+
+    def stop_umeko_processes(self, install_directory, *, parent_pid=None, parent_handle=None,
+                             profile_dir=None, installer_pid=None, exclude_pids=(), exclude_dirs=(),
+                             match_names=True, managed_processes=()):
+        """Automatic pass. Never use cwd, request elevation or terminate by an unverified PID."""
+        if not _safe_root(install_directory):
+            raise ValueError("Invalid application directory")
+        roots = [install_directory]
+        if _safe_root(profile_dir) and os.path.isdir(profile_dir):
+            roots.extend(ntpath.join(profile_dir, sub) for sub in
+                         ("local-capabilities", "desktop-plugins", "provider-plugins"))
+        roots = [_normalized_path(root) for root in roots if _safe_root(root)]
+        exclude_dirs = [_normalized_path(d) for d in exclude_dirs if d]
+        snapshot = wintypes.FILETIME()
+        self.kernel32.GetSystemTimeAsFileTime(ctypes.byref(snapshot))
+        snapshot_time = (snapshot.dwHighDateTime << 32) | snapshot.dwLowDateTime
+        parents = {pid: ppid for pid, ppid, _ in self._process_records()}
+        excluded = self._installer_excluded_pids(
+            exclude_pids, parents=parents, installer_pid=installer_pid,
+            parent_pid=parent_pid, parent_handle=parent_handle, install_directory=install_directory)
+        live = parent_handle and self.wait(parent_handle, 0) == "timeout"
+        created, targets = {}, set()
+        owners, bundled_hosts = set(), set()
+        registered = {row["pid"]: row for row in managed_processes
+                      if isinstance(row, dict) and type(row.get("pid")) is int}
+        excluded.update(pid for pid in parents if pid <= 4)
+        # A gracefully exited launcher can leave external children behind.
+        # Its pinned handle still gives us its creation time.
+        if parent_handle and parent_pid and parent_pid > 4 and parent_pid not in excluded:
+            try:
+                image = self._image_path(parent_handle)
+                if (self.kernel32.GetProcessId(parent_handle) == parent_pid
+                        and ntpath.basename(image).casefold() not in _EXTERNAL_APPS
+                        and not any(_within_directory(image, d) for d in exclude_dirs)):
+                    created[parent_pid] = self._created(parent_handle)
+                    targets.add(parent_pid)
+                    owners.add(parent_pid)
+            except OSError:
+                pass
+        with ExitStack() as stack:
+            for pid in parents:
+                if pid in excluded or pid == parent_pid:
+                    continue
+                handle = self.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+                if not handle:
+                    continue
+                try:
+                    image = _normalized_path(self._image_path(handle))
+                    started = self._created(handle)
+                    if started > snapshot_time:
+                        continue  # PID was recycled since the topology snapshot.
+                    created[pid] = started
+                    name = ntpath.basename(image).casefold()
+                    host = _SCRIPT_HOSTS.fullmatch(name)
+                    script = self._direct_script(handle) if host else ""
+                except OSError:
+                    continue
+                finally:
+                    self.close(handle)
+
+                def matches(directory):
+                    return _under_root(image, directory) or _under_root(script, directory)
+
+                if name in _EXTERNAL_APPS or any(map(matches, exclude_dirs)):
+                    excluded.add(pid)
+                    continue
+                record = registered.get(pid)
+                managed = (record and record.get("start") == str(started)
+                           and isinstance(record.get("image"), str)
+                           and _normalized_path(record["image"]) == image)
+                if host and any(_under_root(image, root) for root in roots):
+                    bundled_hosts.add(pid)
+                bundled = any(_under_root(script if host else image, root) for root in roots)
+                dedicated = match_names and name in _OWNED_IMAGES
+                if managed or bundled or dedicated:
+                    targets.add(pid)
+                    if name in _OWNED_IMAGES:
+                        owners.add(pid)
+            # Only verified Umeko launchers can claim bundled interpreter chains.
+            targets.update(_descendants(owners, parents, created, excluded, bundled_hosts))
+            external = {pid for pid, ppid in parents.items() if ppid in targets
+                        and pid not in targets and pid in created and created[pid] >= created[ppid]}
+            excluded.update(_descendants(external | (excluded & created.keys()), parents, created, set(), created))
+            handles = []
+            for pid in targets - excluded:
+                if pid == parent_pid:
+                    if not live:
+                        continue
+                    handle = parent_handle
+                else:
+                    handle = self.kernel32.OpenProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE | PROCESS_TERMINATE, False, pid)
+                    if not handle:
+                        continue
+                    stack.callback(self.close, handle)
+                try:
+                    if self._created(handle) == created[pid] and self.kernel32.TerminateProcess(handle, 1):
+                        handles.append(handle)
+                except OSError:
+                    continue
+            deadline = time.monotonic() + 1.5
+            for handle in handles:
+                self.wait(handle, max(0, int((deadline - time.monotonic()) * 1000)))
+        return excluded
 
     def blocker_processes(self, install_directory: str, exclude_pids=()) -> list[tuple[int, str]]:
         excluded = {0, 4} | {int(pid) for pid in exclude_pids if int(pid) > 0}
@@ -336,17 +571,18 @@ class WindowsAPI:
             "accessDenied": access_denied,
         }
 
-    def _elevated_stop_command(self, install_directory: str, result_file: str, excluded: set[int]) -> tuple[str, str]:
+    def _elevated_stop_command(self, install_directory: str, result_file: str, excluded: set[int], launcher=()) -> tuple[str, str]:
         exclude_csv = ",".join(str(pid) for pid in sorted(excluded) if pid > 4)
         if getattr(sys, "frozen", False):
             args = ["--update-process-helper", "--stop-blockers", install_directory, result_file, exclude_csv]
         else:
             args = [os.path.abspath(__file__), "--stop-blockers", install_directory, result_file, exclude_csv]
+        args.extend(map(str, launcher))
         return sys.executable, subprocess.list2cmdline(args)
 
-    def _run_elevated_stop_blockers(self, install_directory: str, excluded: set[int], timeout_ms: int = 60000) -> dict:
+    def _run_elevated_stop_blockers(self, install_directory: str, excluded: set[int], timeout_ms: int = 60000, *, launcher=()) -> dict:
         result_file = os.path.join(tempfile.gettempdir(), f"umeko-stop-blockers-{uuid.uuid4().hex}.json")
-        executable, parameters = self._elevated_stop_command(install_directory, result_file, excluded)
+        executable, parameters = self._elevated_stop_command(install_directory, result_file, excluded, launcher)
         info = _ShellExecuteInfoW()
         info.cbSize = ctypes.sizeof(_ShellExecuteInfoW)
         info.fMask = SEE_MASK_NOCLOSEPROCESS
@@ -381,21 +617,57 @@ class WindowsAPI:
             except OSError:
                 pass
 
-    def stop_blockers(self, install_directory: str, *, elevate: bool = True, exclude_pids=()) -> dict:
-        excluded = self._excluded_pids(exclude_pids)
+    def stop_blockers(self, install_directory: str, *, elevate: bool = True, exclude_pids=(),
+                      installer_pid=None, parent_pid=None, parent_handle=None, parent_start=None) -> dict:
+        parents = {pid: ppid for pid, ppid, _ in self._process_records()} if installer_pid else None
+        candidate = (installer_pid and parent_pid and parent_handle and parent_pid > 4
+                     and parents.get(installer_pid) == parent_pid
+                     and parent_pid != os.getpid() and self.wait(parent_handle, 0) == "timeout")
+        permanent = set(exclude_pids)
+        if candidate:
+            permanent.discard(parent_pid)
+        excluded = self._installer_excluded_pids(
+            permanent, parents=parents, installer_pid=installer_pid, parent_pid=parent_pid,
+            parent_handle=parent_handle, parent_start=parent_start, install_directory=install_directory)
+        if parent_pid and installer_pid and not candidate:
+            excluded.add(parent_pid)
+        # An elevated launcher may live outside the directory and have no
+        # cwd lock. Use its verified handle rather than reopening by PID.
+        stopped_launcher = failed_launcher = None
+        if not elevate and candidate and parent_pid not in excluded and parent_start is not None:
+            excluded.add(parent_pid)
+            name = ntpath.basename(self._image_path(parent_handle))
+            if self.kernel32.TerminateProcess(parent_handle, 1) and self.wait(parent_handle, 5000) == "exited":
+                stopped_launcher = name
+            else:
+                failed_launcher = name
         first = self.terminate_blockers(install_directory, exclude_pids=excluded)
+        if stopped_launcher and stopped_launcher not in first["stopped"]:
+            first["stopped"].append(stopped_launcher)
+        if failed_launcher:
+            first["failed"].append(failed_launcher)
+            first["remaining"].append(failed_launcher)
         needs_elevation = (
             elevate
             and not self.is_elevated()
             and (
-                first["accessDenied"]
+                (candidate and parent_pid in excluded)
+                or first["accessDenied"]
                 or bool(first["remaining"])
                 or (not first["stopped"] and not first["remaining"])
             )
         )
         if not needs_elevation:
             return {**first, "elevated": self.is_elevated(), "cancelled": False}
-        elevated = self._run_elevated_stop_blockers(install_directory, excluded)
+        launcher = ()
+        if candidate:
+            try:
+                start = self._created(parent_handle)
+            except OSError:
+                start = 0  # SYNCHRONIZE only. Verify against the installer creation time after UAC.
+            launcher = (installer_pid, parent_pid, start)
+            excluded.discard(parent_pid)
+        elevated = self._run_elevated_stop_blockers(install_directory, excluded, launcher=launcher)
         if elevated.get("cancelled"):
             return {**first, "elevated": False, "cancelled": True}
         merged_stopped = {name.casefold(): name for name in first["stopped"]}
@@ -462,15 +734,30 @@ def main(argv=None) -> int:
     if arguments and arguments[0] == "--stop-blockers":
         result_file = arguments[2] if len(arguments) >= 3 else ""
         try:
-            if len(arguments) not in (3, 4):
+            if len(arguments) not in (3, 4, 7):
                 raise ValueError("Expected installation directory and result file")
             install_directory = arguments[1]
-            exclude_raw = arguments[3] if len(arguments) == 4 else ""
+            exclude_raw = arguments[3] if len(arguments) >= 4 else ""
             if not ntpath.isabs(install_directory) or not ntpath.isabs(result_file):
                 raise ValueError("Paths must be absolute")
             exclude_pids = [int(item) for item in exclude_raw.split(",") if item.strip().isdigit()]
             api = WindowsAPI()
-            outcome = api.stop_blockers(install_directory, elevate=False, exclude_pids=exclude_pids)
+            launcher = {}
+            if len(arguments) == 7:
+                installer, parent, start = map(int, arguments[4:])
+                parent_handle = api.open_parent(parent)
+                if not start and parent_handle:
+                    try:
+                        start = api._created(parent_handle)
+                    except OSError:
+                        pass  # Zero cannot validate against a real creation time.
+                launcher = dict(installer_pid=installer, parent_pid=parent,
+                                parent_handle=parent_handle, parent_start=start)
+            try:
+                outcome = api.stop_blockers(install_directory, elevate=False, exclude_pids=exclude_pids, **launcher)
+            finally:
+                if parent_handle:
+                    api.close(parent_handle)
             with open(result_file, "w", encoding="utf-8") as stream:
                 json.dump(outcome, stream, ensure_ascii=True)
             return 0
@@ -486,6 +773,9 @@ def main(argv=None) -> int:
     try:
         if output is None:
             output = streams.enter_context(_open_inherited_stream(-11, "w"))
+        elif hasattr(output, "reconfigure"):
+            # Node speaks UTF-8 even when Windows redirected stdio uses CP936.
+            output.reconfigure(encoding="utf-8", newline="\n")
         if len(arguments) != 2:
             raise ValueError("Expected parent PID and installation directory")
         pid = int(arguments[0])
@@ -499,7 +789,11 @@ def main(argv=None) -> int:
         input_stream = sys.stdin
         if input_stream is None:
             input_stream = streams.enter_context(_open_inherited_stream(-10, "r"))
+        elif hasattr(input_stream, "reconfigure"):
+            input_stream.reconfigure(encoding="utf-8", newline="\n")
         _emit({"state": "ready"}, output)
+        protected = set()
+        launcher = {}
         for line in input_stream:
             command = json.loads(line)
             if command.get("command") == "wait":
@@ -507,11 +801,25 @@ def main(argv=None) -> int:
                 if isinstance(timeout, bool) or not isinstance(timeout, int) or not 0 <= timeout < 0xFFFFFFFF:
                     raise ValueError("Invalid wait timeout")
                 _emit({"state": api.wait(parent_handle, timeout)}, output)
+            elif command.get("command") == "stop-umeko":
+                launcher = dict(installer_pid=command.get("installerPid"), parent_pid=pid, parent_handle=parent_handle)
+                # Manual lock handling excludes the installer, not external apps
+                # protected only during automatic cleanup.
+                protected = api._installer_excluded_pids(
+                    command.get("excludePids", ()), install_directory=install_directory, **launcher)
+                api.stop_umeko_processes(
+                    install_directory, **launcher, profile_dir=command.get("profileDir"),
+                    exclude_pids=command.get("excludePids", ()), exclude_dirs=command.get("excludeDirs", ()),
+                    match_names=command.get("matchNames", True),
+                    managed_processes=command.get("managedProcesses", ()))
+                _emit({"state": "cleaned", "exited": api.wait(parent_handle, 0) == "exited"}, output)
             elif command.get("command") == "blockers":
-                _emit({"state": "blockers", "names": api.blockers(install_directory)}, output)
+                exclusions = {"exclude_pids": protected} if protected else {}
+                _emit({"state": "blockers", "names": api.blockers(install_directory, **exclusions)}, output)
             elif command.get("command") == "stop_blockers":
                 elevate = bool(command.get("elevate", True))
-                outcome = api.stop_blockers(install_directory, elevate=elevate)
+                exclusions = {"exclude_pids": protected} if protected else {}
+                outcome = api.stop_blockers(install_directory, elevate=elevate, **exclusions, **launcher)
                 _emit({"state": "stopped", **outcome}, output)
             else:
                 raise ValueError("Unknown Windows helper command")

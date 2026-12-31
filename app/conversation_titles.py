@@ -119,7 +119,7 @@ def _hard_excluded(record, metadata=None):
         or record.global_agent
         or record.agent_task_id
         or record.im_channel
-        or record.terminal_owned
+        or getattr(record, "terminal_owned", False)
         or getattr(record, 'cowork_builder', '')
         or getattr(record, 'history_only', False)
         or getattr(record, 'external_pi', False)

@@ -485,13 +485,15 @@ class ReasoningAutoControllerTests(unittest.TestCase):
         self.assertEqual(controller.reasoningSettings['reasoningFormat'], 'chat-template')
         self.assertEqual(len(self.calls), 1)
 
-    def test_manual_reasoning_force_refresh_updates_context_and_restarts_only_on_change(self):
+    def test_manual_reasoning_force_refresh_invalidates_only_changed_model(self):
         controller = self.controller([{'reasoningLevels': ['manual-z', 'manual-a'],
                                        'reasoningFormat': 'qwen', 'reasoningFormatAuto': False}])
         self.app.processEvents()
         self.catalog['model'] = 64000
         restarts = []
-        with patch.object(controller, '_restart_pi', new=lambda: restarts.append(True)):
+        with patch.object(controller._context_discovery, 'invalidate',
+                          new=lambda p, rows: restarts.extend((p['id'], m['alias']) for m in rows)), \
+                patch.object(controller, '_restart_pi', side_effect=AssertionError('unrelated Pi restart')):
             controller.refreshProviderModels('fixture')
             self.until(lambda: len(self.catalog_calls) == 1 and not controller._reasoning_discovery.jobs)
             row = self.row(controller)
@@ -502,11 +504,11 @@ class ReasoningAutoControllerTests(unittest.TestCase):
             self.assertFalse(row['reasoningLevelsAuto'])
             self.assertFalse(row['reasoningFormatAuto'])
             self.assertEqual(self.calls, [])
-            self.assertEqual(restarts, [True])
+            self.assertEqual(restarts, [('fixture', 'model')])
             # An unchanged catalog is a separate refresh outcome: it must not restart Pi.
             controller.refreshProviderModels('fixture')
             self.until(lambda: len(self.catalog_calls) == 2 and not controller._reasoning_discovery.jobs)
-            self.assertEqual(restarts, [True])
+            self.assertEqual(restarts, [('fixture', 'model')])
             self.assertEqual(self.calls, [])
 
     def test_effort_clamp_reaches_live_session_before_manual_or_rejection_probe_finishes(self):

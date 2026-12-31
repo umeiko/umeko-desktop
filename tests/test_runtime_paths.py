@@ -217,6 +217,7 @@ class RuntimeReaderTests(unittest.TestCase):
                 'node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js',
                 'node_modules/@earendil-works/pi-mcp/dist/output-limit.js',
                 'node_modules/@gotgenes/pi-subagents/src/session/builtin-extensions.ts',
+                'node_modules/@gotgenes/pi-subagents/src/config/agent-types.ts',
             ):
                 adapter = release / relative
                 adapter.parent.mkdir(parents=True, exist_ok=True)
@@ -282,9 +283,11 @@ class RuntimePathTests(unittest.TestCase):
         retry.write_text("const errorMessage = message.errorMessage;")
         (release_io / "manifest.json").write_text(json.dumps({"package":PACKAGE, "projection":2}))
         source_io.mkdir(parents=True)
-        for name in ("compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "context-tokens.mjs", "session-archive-files.mjs", "session-archive-index.mjs", "tool-spill.mjs", "session-archive.mjs", "session-fork.mjs", "tool-visibility.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "batch.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
+        for name in ("compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "context-tokens.mjs", "session-archive-files.mjs", "session-archive-index.mjs", "tool-spill.mjs", "tool-failures.mjs", "session-archive.mjs", "session-fork.mjs", "tool-visibility.mjs", "bridge.mjs", "package-install.mjs", "update-engine.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "batch.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "subagent-defaults.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
             (source_io / name).write_text("fixture")
         (source_io / "computer-use.mjs").write_text("fixture")
+        (source_io / "code-intel.mjs").write_text("code navigation")
+        (source_io / "visible-text.mjs").write_text("visible text")
         (source_io / "user-hooks.mjs").write_text("hook adapter")
         (source_io / "browser-use.mjs").write_text("fixture")
         (source_io / "session-capabilities.mjs").write_text("fixture")
@@ -315,12 +318,15 @@ class RuntimePathTests(unittest.TestCase):
             verify_runtime(filesystem_path(release), source / "bridge.mjs")
         self.assertEqual(run.call_args.args[0][1], str(release / "bridge.mjs"))
         self.assertEqual((release_io / "umeko-docs/guide.md").read_text(), "deep docs")
+        self.assertEqual((release_io / "visible-text.mjs").read_text(), "visible text")
         self.assertEqual((release_io / "user-hooks.mjs").read_text(), "hook adapter")
         self.assertEqual((release_io / "umeko-docs/hooks.md").read_text(), "hook guide")
         self.assertEqual((release_io / "umeko-docs/hooks.schema.json").read_text(), "{}")
         self.assertEqual((release_io / "async-compaction.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "tool-visibility.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "computer-use.mjs").read_text(), "fixture")
+        self.assertEqual((release_io / "code-intel.mjs").read_text(), "code navigation")
+        self.assertEqual((release_io / "subagent-defaults.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "browser-use.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "session-capabilities.mjs").read_text(), "fixture")
         self.assertEqual((release_io / "session-files.mjs").read_text(), "session metadata reader")

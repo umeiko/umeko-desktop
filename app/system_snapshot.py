@@ -41,7 +41,7 @@ def session_kind(record):
         return "cowork"
     if record.prewarming or record.speculative:
         return "prewarmed"
-    if record.terminal_owned:
+    if getattr(record, "terminal_owned", False):
         return "terminal"
     return "chat"
 

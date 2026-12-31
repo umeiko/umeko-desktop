@@ -9,7 +9,7 @@ from unittest.mock import patch
 from PySide6.QtCore import QCoreApplication
 
 from app.controller import Controller
-from app.cowork_sharing import MAX_SIZE
+from app.cowork_sharing import MAX_SIZE, PORTABLE_TOOLS
 from app.storage import Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +17,9 @@ EXAMPLE = ROOT / 'examples/coworkers/weekly.coworker.json'
 
 
 class CoworkSharingTests(unittest.TestCase):
+    def test_code_navigation_is_portable(self):
+        self.assertTrue({'symbol_outline', 'find_references'} <= PORTABLE_TOOLS)
+
     def setUp(self):
         self.app = QCoreApplication.instance() or QCoreApplication([])
         temp = tempfile.TemporaryDirectory()
@@ -76,6 +79,7 @@ class CoworkSharingTests(unittest.TestCase):
         self.assertEqual(info['requirements'], ['local_plugin', 'mcp__notes__list'])
         self.assertTrue(self.share.exportFile(self.path.as_uri()))
         text = self.path.read_text(encoding='utf-8')
+        self.assertIn('update_plan', json.loads(text)['role']['tools'])
         for value in (original, 'toolOwners', 'private-model', 'PRIVATE_TOKEN', 'plugin.js', str(self.base)):
             self.assertNotIn(value, text)
         self.assertEqual(self.preview()['name'], '周报 (2)')

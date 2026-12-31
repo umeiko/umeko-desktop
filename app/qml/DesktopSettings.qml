@@ -902,8 +902,7 @@ Column {
                     remoteSettingsSection.addingRemote = false
                     remoteSettingsSection.addReqId = ""
                     if (result.ok) {
-                        remoteHostInput.currentIndex = 0
-                        remoteHostInput.editText = ""
+                        remoteHostInput.clear()
                         remotePortInput.clear()
                         remoteSettingsSection.remoteActionMessage = ""
                     } else {
@@ -953,70 +952,17 @@ Column {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                ComboBox {
+                SshAddressField {
                     id: remoteHostInput
                     objectName: "remoteEnvironmentHostInput"
-                    Layout.fillWidth: true
-                    implicitHeight: Theme.control(36)
-                    editable: true
-                    model: [""].concat((backend && backend.sshConfigHosts ? backend.sshConfigHosts : []).map(item => item.alias))
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(13)
-                    palette.text: Theme.ink; palette.buttonText: Theme.ink; palette.base: Theme.surface
-                    palette.window: Theme.surface; palette.highlight: Theme.accentBg; palette.highlightedText: Theme.ink
-                    Accessible.name: I18n.t("主机别名、IP 或 user@host")
-                    delegate: ItemDelegate {
-                        id: remoteHostDelegate
-                        required property string modelData
-                        required property int index
-                        width: remoteHostInput.width - 10
-                        height: Math.max(Theme.control(32), remoteHostDelegate.font.pixelSize + 14)
-                        font: remoteHostInput.font
-                        text: modelData || I18n.t("OpenSSH 主机别名")
-                        highlighted: remoteHostInput.highlightedIndex === index
-                        contentItem: Text {
-                            text: remoteHostDelegate.text
-                            textFormat: Text.PlainText
-                            color: remoteHostDelegate.modelData ? Theme.ink : Theme.muted
-                            font: remoteHostDelegate.font
-                            verticalAlignment: Text.AlignVCenter
-                            elide: Text.ElideRight
-                        }
-                        background: Rectangle { radius: 5; color: remoteHostDelegate.highlighted ? Theme.accentBg : "transparent" }
-                    }
-                    popup: Popup {
-                        y: remoteHostInput.height + 4; width: remoteHostInput.width; padding: 5
-                        implicitHeight: Math.min(280, remoteHostList.contentHeight + 10)
-                        background: Rectangle { radius: 8; color: Theme.surface; border.color: Theme.line }
-                        contentItem: ListView {
-                            id: remoteHostList
-                            clip: true
-                            boundsBehavior: Flickable.StopAtBounds
-                            implicitHeight: contentHeight
-                            model: remoteHostInput.popup.visible ? remoteHostInput.delegateModel : null
-                            currentIndex: remoteHostInput.highlightedIndex
-                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                        }
-                    }
-                    background: Rectangle { radius: 8; color: Theme.surface; border.color: remoteHostInput.activeFocus ? Theme.accent : Theme.line }
-                    contentItem: TextField {
-                        text: remoteHostInput.editable ? remoteHostInput.editText : remoteHostInput.displayText
-                        placeholderText: I18n.t("主机别名、IP 或 user@host")
-                        placeholderTextColor: Theme.muted
-                        font: remoteHostInput.font
-                        color: Theme.ink
-                        verticalAlignment: Text.AlignVCenter
-                        leftPadding: 10; rightPadding: 28
-                        selectByMouse: true
-                        background: Item {}
-                        onTextEdited: remoteHostInput.editText = text
-                    }
-                    indicator: Glyph { name: "chevron-down"; width: Theme.icon(13); height: width; x: parent.width - width - 10; y: (parent.height - height) / 2; color: Theme.muted }
+                    enabled: !remoteSettingsSection.addingRemote
+                    onTextEdited: remoteSettingsSection.remoteActionMessage = ""
+                    onAccepted: if (remoteAddButton.enabled) remoteAddButton.clicked()
                 }
                 SshPortField {
                     id: remotePortInput
                     objectName: "remoteEnvironmentPortInput"
-                    hostText: remoteHostInput.editText
+                    hostText: remoteHostInput.address
                     enabled: !remoteSettingsSection.addingRemote
                     onTextEdited: remoteSettingsSection.remoteActionMessage = ""
                     onAccepted: if (remoteAddButton.enabled) remoteAddButton.clicked()
@@ -1062,7 +1008,7 @@ Column {
                 objectName: "remoteEnvironmentActionError"
                 Layout.fillWidth: true
                 visible: text.length > 0
-                text: remotePortInput.errorText || remoteSettingsSection.remoteActionMessage
+                text: remoteHostInput.errorText || remotePortInput.errorText || remoteSettingsSection.remoteActionMessage
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
                 color: Theme.danger
@@ -1071,7 +1017,7 @@ Column {
             }
             Text {
                 Layout.fillWidth: true
-                text: I18n.t("让 Agent 用 OpenSSH 主机别名添加远程环境，或测试现有连接。")
+                text: I18n.t("请按「用户名@IP 地址」填写，使用你登录远程机器时的用户名。")
                 color: Theme.muted
                 wrapMode: Text.Wrap
                 font.family: Theme.fontFamily

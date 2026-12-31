@@ -108,7 +108,27 @@ try:
     port = find('remoteEnvironmentPortInput')
     add = find('remoteEnvironmentAddButton')
     assert port.isVisible() and port.property('placeholderText') == '22'
-    host.setProperty('editText', 'dev@127.0.0.1')
+    # Direct calls must also fail before auto-detection, explicit save or authenticated retry.
+    rejected = {}
+    def remember_result(req_id, result):
+        rejected[req_id] = result
+    backend.remoteAddHostFinished.connect(remember_result)
+    with patch.object(backend, '_start_remote_op') as probe:
+        invalid_ids = [
+            backend.addRemoteEnvironment('', '127.0.0.1', ''),
+            backend.addRemoteEnvironment('', '127.0.0.1:2222', 'linux'),
+            backend.addRemoteEnvironmentWithAuth('', 'dev@host', '', {'mode': 'key'}),
+        ]
+        probe.assert_not_called()
+        wait(lambda: all(key in rejected for key in invalid_ids), 'Missing SSH validation result')
+        assert all(not rejected[key]['ok'] for key in invalid_ids) and not backend.remoteEnvironments
+        assert 'alice@127.0.0.1' in rejected[invalid_ids[1]]['error']
+    backend.remoteAddHostFinished.disconnect(remember_result)
+    for invalid in ('127.0.0.1', 'dev@localhost', 'dev@127.0.0.256', 'dev@127.0.0.1:2222'):
+        host.setProperty('text', invalid)
+        assert not add.isEnabled() and find('remoteEnvironmentActionError').isVisible()
+        assert not port.property('endpoint')
+    host.setProperty('text', 'dev@127.0.0.1')
     port.setProperty('text', '65536')
     assert not add.isEnabled() and find('remoteEnvironmentActionError').isVisible()
     port.setProperty('text', '2222')
@@ -118,7 +138,7 @@ try:
     wait(lambda: bool(backend.remoteEnvironments), 'Remote environment was not added')
     saved = Store(store.directory).data['remoteEnvironments'][0]
     assert saved['host'] == 'dev@127.0.0.1:2222' and saved['platform'] == 'linux'
-    assert not port.property('text') and not host.property('editText')
+    assert not port.property('text') and not host.property('text')
     backend.removeRemoteEnvironment(saved['name'])
     click('desktopCoworkEnabled')
     assert not find('openCoworkButton').isVisible()

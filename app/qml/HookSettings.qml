@@ -6,174 +6,605 @@ Column {
     id: root
     objectName: "hookSettings"
     width: parent ? parent.width : 0
-    spacing: 16
+    spacing: Theme.space(16)
     property var view: ({hooks: [], files: []})
     property var pendingHook: null
-    property var pendingSwitch: null
-    property string notice: ""
+    property string error: ""
+    property bool sourcesExpanded: false
+    readonly property bool sourceError: view.files.some(file => !!file.error)
+    readonly property bool compact: width < Theme.control(580)
+    readonly property var triggers: [
+        { event: "SessionStart", label: I18n.t("会话开始时"), icon: "chat" },
+        { event: "UserPromptSubmit", label: I18n.t("提交消息时"), icon: "send" },
+        { event: "PreToolUse", label: I18n.t("工具调用前"), icon: "terminal" },
+        { event: "PostToolUse", label: I18n.t("工具调用后"), icon: "check" },
+        { event: "Stop", label: I18n.t("回复结束时"), icon: "tool-reply" },
+        { event: "PreCompact", label: I18n.t("上下文压缩前"), icon: "layers" },
+        { event: "SessionEnd", label: I18n.t("会话结束时"), icon: "archive" }
+    ]
 
+    function eventLabel(event) {
+        return triggers.find(item => item.event === event)?.label || event
+    }
+    function sourceLabel(source) {
+        if (source === "workspace") return I18n.t("当前工作区")
+        if (source === "user") return I18n.t("个人配置")
+        return source.replace(/^widget:/, "Widget · ").replace(/^pi:/, "Pi · ")
+    }
+    function shellLabel(hook) {
+        return hook.shell === "powershell" ? "PowerShell" : "Bash"
+    }
     function timeoutLabel(hook) {
-        if (hook && typeof hook.timeout === "number") return String(hook.timeout) + "s"
-        if (hook && hook.event === "UserPromptSubmit") return "30s"
-        if (hook && hook.event === "SessionEnd") return "1.5s"
+        if (typeof hook.timeout === "number") return String(hook.timeout) + "s"
+        if (hook.event === "UserPromptSubmit") return "30s"
+        if (hook.event === "SessionEnd") return "1.5s"
         return "60s"
     }
-
     function refresh() {
-        if (typeof backend !== "undefined" && backend.hooksView) {
-            const result = backend.hooksView()
-            if (result) view = result
-        }
+        error = ""
+        view = backend.hooksView()
+        if (sourceError) sourcesExpanded = true
     }
-    function manage(action, hook, control) {
-        if (typeof backend === "undefined" || !backend.manageHook) return
-        const source = hook ? String(hook.source || "") : ""
-        const identifier = hook ? String(hook.id || "") : ""
-        const digest = hook ? String(hook.digest || "") : ""
-        const message = backend.manageHook(String(action || ""), source, identifier, digest)
-        notice = message || (action === "remove" ? I18n.t("钩子已删除") : I18n.t("钩子设置已更新"))
-        if (control && action === "enable" && message) control.checked = false
-        refresh()
+    function manage(action, hook) {
+        const result = backend.manageHook(action, hook?.source || "", hook?.id || "", hook?.digest || "")
+        if (action !== "open") refresh()
+        error = result
     }
-    function requestEnable(hook, control) {
+    function requestEnable(hook) {
         pendingHook = hook
-        pendingSwitch = control
         approvalDialog.open()
     }
     Component.onCompleted: refresh()
 
-    SectionCard {
+    component LabelText: Text {
+        textFormat: Text.PlainText
+        color: Theme.ink
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.font(12, visible)
+        wrapMode: Text.Wrap
+        Layout.fillWidth: true
+    }
+    component Caption: LabelText {
+        font.pixelSize: Theme.font(11, visible)
+    }
+    component HookHelp: HelpButton {
+        Accessible.description: help
+        focusPolicy: Qt.StrongFocus
+        // Keep Escape local to the open help bubble instead of leaving Settings.
+        Keys.onShortcutOverride: event => {
+            if (pinned && event.key === Qt.Key_Escape) event.accepted = true
+        }
+        Keys.onEscapePressed: event => {
+            if (pinned) clicked()
+            else event.accepted = false
+        }
+    }
+    component Rule: Rectangle {
         width: parent.width
-        ColumnLayout {
-            width: parent.width
-            spacing: 10
-            RowLayout {
-                Layout.fillWidth: true
-                SettingsIcon { name: "settings" }
+        height: 1
+        color: Qt.alpha(Theme.ink, 0.12)
+    }
+    component SolidAction: ActionButton {
+        id: button
+        primary: !destructive
+        implicitHeight: Theme.control(34)
+        textColor: destructive ? Theme.danger : Theme.bg
+        glyphColor: textColor
+        background: Rectangle {
+            radius: Theme.control(6)
+            color: button.destructive ? Qt.alpha(Theme.danger, 0.1) : Theme.ink
+            opacity: button.down ? 0.74 : button.hovered ? 0.88 : 1
+        }
+    }
+    RowLayout {
+        width: parent.width
+        spacing: Theme.space(6)
+        LabelText {
+            objectName: "eventHooksTitle"
+            Layout.fillWidth: false
+            text: I18n.t("事件钩子")
+            font.pixelSize: Theme.font(18, visible)
+            font.weight: Font.DemiBold
+        }
+        HookHelp {
+            objectName: "eventHooksHelp"
+            Accessible.name: I18n.t("事件钩子")
+            help: I18n.t("在会话开始、调用工具或回复结束时，自动运行你审核过的命令。")
+                  + "\n\n" + I18n.t("比如，编辑文件后自动格式化代码。你也可以在对话中让助手起草钩子。")
+                  + "\n\n" + I18n.t("钩子在工作区执行。助手只能起草或修改停用的钩子，启用前请检查来源、完整命令和脚本。")
+        }
+        Item { Layout.fillWidth: true }
+        ActionButton {
+            objectName: "disableAllHooksButton"
+            text: I18n.t("全部禁用")
+            visible: !!root.view.hasApprovals
+            quiet: true
+            destructive: true
+            onClicked: { root.pendingHook = null; confirmDialog.open() }
+        }
+        ActionButton {
+            objectName: "refreshHooksButton"
+            glyph: "refresh"
+            quiet: true
+            glyphColor: Theme.ink
+            hint: I18n.t("刷新钩子")
+            Accessible.name: hint
+            onClicked: root.refresh()
+        }
+        ActionButton {
+            objectName: "hookSourcesButton"
+            visible: !!root.view.files.length
+            glyph: "file-json"
+            text: root.compact ? "" : I18n.t("配置来源")
+            quiet: true
+            textColor: root.sourceError ? Theme.danger : Theme.ink
+            glyphColor: textColor
+            hint: root.sourceError ? I18n.t("配置读取失败，请检查下方文件") : root.compact ? I18n.t("配置来源") : ""
+            Accessible.name: I18n.t("配置来源")
+            checkable: true
+            checked: root.sourcesExpanded
+            onClicked: root.sourcesExpanded = checked
+            background: Rectangle {
+                radius: Theme.control(6)
+                color: Qt.alpha(Theme.ink, parent.checked ? 0.08 : parent.hovered ? 0.05 : 0)
+            }
+        }
+        SolidAction {
+            objectName: "addHookButton"
+            glyph: "plus"
+            text: I18n.t("新建钩子")
+            onClicked: draftDialog.open()
+        }
+    }
+    LabelText {
+        objectName: "hookNotice"
+        width: parent.width
+        visible: !!text
+        text: root.error
+        color: Theme.danger
+    }
+    Column {
+        width: parent.width
+        visible: root.sourcesExpanded
+        Rule {}
+        Repeater {
+            model: root.view.files
+            delegate: RowLayout {
+                required property var modelData
+                width: root.width
+                spacing: Theme.space(8)
                 ColumnLayout {
                     Layout.fillWidth: true
-                    Text { objectName: "eventHooksTitle"; text: I18n.t("事件钩子"); textFormat: Text.PlainText; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(15, visible); font.weight: Font.DemiBold }
-                    Text { objectName: "eventHooksDescription"; Layout.fillWidth: true; text: I18n.t("在工具调用、回复收尾和会话生命周期中运行你审核过的命令"); textFormat: Text.PlainText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap }
-                }
-                ActionButton { objectName: "refreshHooksButton"; glyph: "refresh"; text: I18n.t("刷新钩子"); quiet: true; onClicked: root.refresh() }
-                ActionButton { objectName: "disableAllHooksButton"; glyph: "stop"; text: I18n.t("全部禁用"); quiet: true; enabled: true; onClicked: root.manage("disableAll", null) }
-            }
-            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
-            Text { objectName: "eventHooksSafetyLabel"; Layout.fillWidth: true; text: I18n.t("安全提示：模型只能起草或修改停用的钩子。启用前请逐条检查完整命令、脚本和来源，钩子会在你的工作区中执行。"); textFormat: Text.PlainText; color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap }
-            Text { objectName: "hookNotice"; Layout.fillWidth: true; visible: root.notice.length > 0; text: root.notice; textFormat: Text.PlainText; color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap }
-        }
-    }
-
-    SectionCard {
-        width: parent.width
-        visible: root.view.files && root.view.files.length > 0
-        ColumnLayout {
-            width: parent.width
-            Text { text: I18n.t("配置来源"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible); font.weight: Font.DemiBold }
-            Repeater {
-                model: root.view.files || []
-                delegate: RowLayout {
-                    required property var modelData
-                    Layout.fillWidth: true
-                    Text { Layout.fillWidth: true; text: String(modelData.source || ""); textFormat: Text.PlainText; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); elide: Text.ElideMiddle }
-                    ColumnLayout {
-                        Layout.preferredWidth: 260
-                        Text { Layout.fillWidth: true; text: String(modelData.path || ""); textFormat: Text.PlainText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); elide: Text.ElideMiddle; visible: !!modelData.path }
-                        Text { objectName: "hookSourceError_" + String(modelData.source || ""); Layout.fillWidth: true; text: String(modelData.error || ""); textFormat: Text.PlainText; color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); wrapMode: Text.Wrap; visible: !!modelData.error }
+                    Layout.margins: Theme.space(12)
+                    LabelText { text: root.sourceLabel(modelData.source); font.weight: Font.DemiBold }
+                    LabelText {
+                        text: modelData.path || ""
+                        elide: Text.ElideMiddle
+                        wrapMode: Text.NoWrap
+                        HoverHandler { id: pathHover }
+                        HoverTip { active: pathHover.hovered && parent.truncated; text: parent.text }
                     }
-                    ActionButton { visible: !!modelData.path; glyph: "external-link"; quiet: true; hint: I18n.t("打开配置文件"); onClicked: root.manage("open", modelData) }
+                    LabelText {
+                        objectName: "hookSourceError_" + modelData.source
+                        text: modelData.error || ""
+                        color: Theme.danger
+                        visible: !!text
+                    }
+                }
+                ActionButton {
+                    glyph: "copy"
+                    quiet: true
+                    hint: I18n.t("复制路径")
+                    Accessible.name: hint
+                    onClicked: backend.copy(modelData.path)
+                }
+                ActionButton {
+                    glyph: "external-link"
+                    quiet: true
+                    text: root.compact ? "" : I18n.t("打开配置")
+                    hint: I18n.t("打开配置文件")
+                    Accessible.name: hint
+                    onClicked: root.manage("open", modelData)
                 }
             }
         }
     }
 
-    Text { objectName: "hooksEmptyState"; width: parent.width; visible: !root.view.hooks || root.view.hooks.length === 0; text: I18n.t("暂无事件钩子。可以让模型用 umeko_desktop 起草，审核后再启用。"); textFormat: Text.PlainText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); wrapMode: Text.Wrap; horizontalAlignment: Text.AlignHCenter; topPadding: 18; bottomPadding: 18 }
-
-    Repeater {
-        model: root.view.hooks || []
-        delegate: SectionCard {
-            required property var modelData
-            width: root.width
-            objectName: "hookCard_" + modelData.id
-            ColumnLayout {
-                width: parent.width
-                spacing: 9
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 8
-                    Text { text: String(modelData.id || I18n.t("未命名钩子")); textFormat: Text.PlainText; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible); font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true }
-                    Text { text: String(modelData.event || ""); textFormat: Text.PlainText; color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible) }
-                    Text { text: String(modelData.source || ""); textFormat: Text.PlainText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); elide: Text.ElideMiddle; Layout.maximumWidth: 220 }
-                    Switch { id: enabledSwitch; objectName: "hookEnabled_" + String(modelData.id || ""); checked: !!modelData.enabled; onToggled: checked ? root.requestEnable(modelData, enabledSwitch) : root.manage("disable", modelData, enabledSwitch) }
+    Column {
+        width: parent.width
+        Rule {}
+        Repeater {
+            model: root.triggers
+            delegate: Column {
+                id: eventGroup
+                required property var modelData
+                required property int index
+                width: root.width
+                AbstractButton {
+                    id: quickAdd
+                    objectName: "newHook_" + eventGroup.modelData.event
+                    width: parent.width
+                    height: Theme.control(58)
+                    horizontalPadding: Theme.space(12)
+                    hoverEnabled: true
+                    text: eventGroup.modelData.label
+                    Accessible.name: I18n.t("新建钩子") + " · " + text
+                    onClicked: {
+                        trigger.currentIndex = eventGroup.index
+                        draftDialog.open()
+                    }
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    background: Rectangle {
+                        color: Qt.alpha(Theme.ink, quickAdd.down ? 0.08 : quickAdd.hovered || quickAdd.visualFocus ? 0.04 : 0)
+                    }
+                    contentItem: RowLayout {
+                        spacing: Theme.space(14)
+                        Glyph {
+                            name: eventGroup.modelData.icon
+                            color: Theme.ink
+                            width: Theme.icon(18); height: width
+                        }
+                        LabelText {
+                            text: quickAdd.text
+                            font.pixelSize: Theme.font(13, visible)
+                            font.weight: Font.Medium
+                        }
+                        LabelText {
+                            Layout.fillWidth: false
+                            visible: quickAdd.hovered || quickAdd.visualFocus
+                            text: I18n.t("新建钩子")
+                        }
+                        Glyph { name: "plus"; width: Theme.icon(16); height: width; color: Theme.ink }
+                    }
                 }
-                RowLayout {
-                    Layout.fillWidth: true; spacing: 14
-                    Text { text: I18n.t("类型") + "  " + String(modelData.type || "command"); textFormat: Text.PlainText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible) }
-                    Text { text: I18n.t("Shell") + "  " + String(modelData.shell || "bash"); textFormat: Text.PlainText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible) }
-                    Text { objectName: "hookTimeout_" + String(modelData.id || ""); text: I18n.t("超时") + "  " + root.timeoutLabel(modelData); textFormat: Text.PlainText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible) }
-                    Text { Layout.fillWidth: true; text: modelData.lastRun ? (I18n.t("最近运行") + "  " + String(modelData.lastRun.message || modelData.lastRun.status || "")) : ""; textFormat: Text.PlainText; color: modelData.lastRun && ["error", "failed"].includes(modelData.lastRun.status) ? Theme.danger : Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); elide: Text.ElideRight }
+                Repeater {
+                    model: root.view.hooks.filter(hook => hook.event === eventGroup.modelData.event)
+                    delegate: HookRow {}
                 }
-                Text { Layout.fillWidth: true; text: I18n.t("工作区") + "  " + String(modelData.workspace || ""); textFormat: Text.PlainText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); elide: Text.ElideMiddle }
-                Text { Layout.fillWidth: true; text: I18n.t("命令"); textFormat: Text.PlainText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible) }
-                Rectangle { Layout.fillWidth: true; implicitHeight: commandText.implicitHeight + 16; color: Theme.dark ? Qt.rgba(0,0,0,0.22) : Qt.rgba(0,0,0,0.045); radius: 6
-                    Text { id: commandText; anchors { left: parent.left; right: parent.right; top: parent.top; margins: 8 } text: String(modelData.command || ""); color: Theme.ink; font.family: Theme.monoFont; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap; textFormat: Text.PlainText }
-                }
-                Text { Layout.fillWidth: true; visible: !!(modelData.tool || modelData.path || modelData.subagents); text: I18n.t("匹配") + "  " + (modelData.tool ? I18n.t("工具") + ": " + String(modelData.tool) + "  " : "") + (modelData.path ? I18n.t("路径") + ": " + String(modelData.path) + "  " : "") + (modelData.subagents ? I18n.t("包含子智能体") : ""); textFormat: Text.PlainText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); wrapMode: Text.Wrap }
-                Text { Layout.fillWidth: true; visible: !!(modelData.scripts && modelData.scripts.length); text: I18n.t("声明脚本") + "  " + (modelData.scripts || []).map(item => String(item)).join("\n"); textFormat: Text.PlainText; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); wrapMode: Text.Wrap }
-                RowLayout {
-                    Layout.fillWidth: true
-                    Item { Layout.fillWidth: true }
-                    ActionButton { text: I18n.t("打开配置"); glyph: "external-link"; quiet: true; onClicked: root.manage("open", modelData) }
-                    ActionButton { objectName: "removeHook_" + String(modelData.id || ""); visible: ["user", "workspace"].includes(modelData.source); text: I18n.t("删除"); glyph: "trash"; destructive: true; quiet: true; onClicked: root.manage("remove", modelData) }
-                }
+                Rule {}
             }
         }
     }
 
-    Dialog {
-        id: approvalDialog
-        objectName: "hookApprovalDialog"
+    component HookDetails: ColumnLayout {
+        required property var hook
+        spacing: Theme.space(8)
+        Repeater {
+            model: !hook ? [] : [
+                [I18n.t("来源"), root.sourceLabel(hook.source) + "  /  " + hook.id],
+                [I18n.t("工作区"), hook.workspace],
+                [I18n.t("事件"), root.eventLabel(hook.event) + "  (" + hook.event + ")"],
+                ["Shell", root.shellLabel(hook) + "   ·   " + I18n.t("超时") + " " + root.timeoutLabel(hook)],
+                [I18n.t("工具"), hook.tool],
+                [I18n.t("路径"), hook.path],
+                [I18n.t("匹配"), hook.subagents ? I18n.t("包含子智能体") : ""],
+                [I18n.t("声明脚本"), hook.scripts?.join("\n")]
+            ].filter(row => !!row[1])
+            delegate: RowLayout {
+                required property var modelData
+                Layout.fillWidth: true
+                Caption {
+                    Layout.alignment: Qt.AlignTop
+                    Layout.fillWidth: false
+                    Layout.preferredWidth: Theme.control(88)
+                    text: modelData[0]
+                }
+                LabelText { text: modelData[1] }
+            }
+        }
+        Caption { text: I18n.t("命令") }
+        LabelText {
+            padding: Theme.space(12)
+            text: hook?.command || ""
+            font.family: Theme.monoFont
+            Rectangle {
+                z: -1
+                anchors.fill: parent
+                color: Theme.hover
+                radius: Theme.controlRadius
+            }
+        }
+    }
+
+    component HookRow: Column {
+        id: row
+        required property var modelData
+        property bool expanded: false
+        readonly property var hook: modelData
+        objectName: "hookCard_" + hook.id
+        width: root.width
+        leftPadding: Theme.space(root.compact ? 12 : 44)
+        bottomPadding: Theme.space(12)
+        spacing: Theme.space(8)
+        RowLayout {
+            width: parent.width - parent.leftPadding
+            spacing: Theme.space(10)
+            Rectangle {
+                implicitWidth: Theme.icon(7); implicitHeight: implicitWidth
+                radius: width / 2
+                color: row.hook.enabled ? Theme.success : "transparent"
+                border.color: row.hook.enabled ? Theme.success : Theme.iconMuted
+                Accessible.name: row.hook.enabled ? I18n.t("已启用") : I18n.t("未启用")
+            }
+            LabelText {
+                text: row.hook.id
+                font.weight: Font.DemiBold
+                font.pixelSize: Theme.font(13, visible)
+                elide: Text.ElideRight
+                wrapMode: Text.NoWrap
+            }
+            LabelText {
+                objectName: "hookTimeout_" + row.hook.id
+                visible: !root.compact
+                Layout.fillWidth: false
+                Layout.maximumWidth: row.width * 0.38
+                text: [root.sourceLabel(row.hook.source), root.shellLabel(row.hook), root.timeoutLabel(row.hook)].join("  ·  ")
+                elide: Text.ElideMiddle
+                wrapMode: Text.NoWrap
+            }
+            ActionButton {
+                objectName: "hookEnabled_" + row.hook.id
+                text: row.hook.enabled ? I18n.t("禁用") : I18n.t("审核并启用")
+                onClicked: row.hook.enabled ? root.manage("disable", row.hook) : root.requestEnable(row.hook)
+            }
+            ActionButton {
+                objectName: "hookDetails_" + row.hook.id
+                glyph: row.expanded ? "chevron-down" : "chevron-right"
+                hint: row.expanded ? I18n.t("收起详情") : I18n.t("查看详情")
+                Accessible.name: hint
+                quiet: true
+                onClicked: row.expanded = !row.expanded
+            }
+        }
+        LabelText {
+            width: parent.width - parent.leftPadding
+            visible: !!row.hook.lastRun
+            text: I18n.t("最近运行") + "  " + (row.hook.lastRun?.message || row.hook.lastRun?.status || "")
+            color: ["error", "failed"].includes(row.hook.lastRun?.status) ? Theme.danger : Theme.ink
+            elide: Text.ElideRight
+            maximumLineCount: row.expanded ? 100 : 1
+        }
+        Loader {
+            width: parent.width - parent.leftPadding
+            active: row.expanded
+            visible: active
+            sourceComponent: HookDetails { hook: row.hook }
+        }
+        RowLayout {
+            width: parent.width - parent.leftPadding
+            visible: row.expanded
+            ActionButton {
+                text: I18n.t("打开配置")
+                glyph: "external-link"
+                quiet: true
+                onClicked: root.manage("open", row.hook)
+            }
+            Item { Layout.fillWidth: true }
+            ActionButton {
+                visible: ["user", "workspace"].includes(row.hook.source)
+                objectName: "hookRemove_" + row.hook.id
+                glyph: "trash"
+                text: I18n.t("删除")
+                destructive: true
+                quiet: true
+                onClicked: { root.pendingHook = row.hook; confirmDialog.open() }
+            }
+        }
+    }
+
+    component HookDialog: Dialog {
+        id: popup
+        property string helpText: ""
+        property string actionText
+        property bool destructive: false
+        property bool canSubmit: true
+        signal submit()
         modal: true
         focus: true
-        width: Math.min(Theme.control(720), root.width - 24)
-        height: Math.min(Theme.control(600), Overlay.overlay ? Overlay.overlay.height - 48 : Theme.control(600))
+        closePolicy: Popup.CloseOnEscape
         anchors.centerIn: Overlay.overlay
-        title: I18n.t("审核并启用事件钩子")
-        standardButtons: Dialog.Cancel | Dialog.Ok
-        onAccepted: { if (root.pendingHook) root.manage("enable", root.pendingHook, root.pendingSwitch); root.pendingHook = null; root.pendingSwitch = null }
-        onRejected: {
-            if (root.pendingSwitch) root.pendingSwitch.checked = false
-            root.pendingHook = null
-            root.pendingSwitch = null
+        width: Math.min(Theme.control(540), Overlay.overlay.width - 36)
+        height: Math.min(implicitHeight, Overlay.overlay.height - 48)
+        padding: Theme.space(24)
+        verticalPadding: Theme.space(16)
+        background: Rectangle { color: Theme.surface; border.color: Theme.line; radius: Theme.cardRadius }
+        Overlay.modal: Rectangle { color: "#57000000" }
+        header: RowLayout {
+            LabelText {
+                Layout.fillWidth: false
+                Layout.leftMargin: popup.padding
+                Layout.topMargin: popup.padding
+                text: popup.title
+                font.pixelSize: Theme.font(17, visible)
+                font.weight: Font.DemiBold
+            }
+            HookHelp {
+                Layout.topMargin: popup.padding
+                visible: !!popup.helpText
+                Accessible.name: popup.title
+                help: popup.helpText
+            }
+            Item { Layout.fillWidth: true }
         }
-        contentItem: ColumnLayout {
-            spacing: 10
-            Text { Layout.fillWidth: true; text: I18n.t("启用后会执行以下完整命令。请确认来源、工作区、Shell 和声明脚本均可信。"); textFormat: Text.PlainText; color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap }
-            ScrollView {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                ColumnLayout {
-                    width: parent.width
-                    Text {
-                        Layout.fillWidth: true
-                        text: root.pendingHook ? [
-                            I18n.t("来源") + "  " + root.pendingHook.source + " / " + root.pendingHook.id,
-                            I18n.t("工作区") + "  " + root.pendingHook.workspace,
-                            I18n.t("事件") + "  " + root.pendingHook.event,
-                            I18n.t("Shell") + "  " + root.pendingHook.shell,
-                            I18n.t("超时") + "  " + root.timeoutLabel(root.pendingHook),
-                            root.pendingHook.tool ? I18n.t("工具") + "  " + root.pendingHook.tool : "",
-                            root.pendingHook.path ? I18n.t("路径") + "  " + root.pendingHook.path : "",
-                            root.pendingHook.subagents ? I18n.t("包含子智能体") : ""
-                        ].filter(Boolean).join("\n") : ""
-                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
-                        wrapMode: Text.Wrap; textFormat: Text.PlainText
-                    }
-                    Rectangle { Layout.fillWidth: true; implicitHeight: approvalCommand.implicitHeight + 16; color: Theme.dark ? Qt.rgba(0,0,0,0.26) : Qt.rgba(0,0,0,0.05); radius: 6
-                        Text { id: approvalCommand; anchors { left: parent.left; right: parent.right; top: parent.top; margins: 8 } text: root.pendingHook ? String(root.pendingHook.command || "") + ((root.pendingHook.scripts || []).length ? "\n\n" + I18n.t("声明脚本") + "\n" + (root.pendingHook.scripts || []).map(item => String(item)).join("\n") : "") : ""; color: Theme.ink; font.family: Theme.monoFont; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap; textFormat: Text.PlainText }
+        footer: RowLayout {
+            spacing: Theme.space(8)
+            Item { Layout.fillWidth: true }
+            ActionButton {
+                text: I18n.t("取消")
+                quiet: true
+                Layout.bottomMargin: popup.padding
+                onClicked: popup.reject()
+            }
+            SolidAction {
+                objectName: popup.objectName + "Submit"
+                text: popup.actionText
+                destructive: popup.destructive
+                enabled: popup.canSubmit
+                Layout.rightMargin: popup.padding
+                Layout.bottomMargin: popup.padding
+                onClicked: popup.submit()
+            }
+        }
+    }
+
+    HookDialog {
+        id: draftDialog
+        objectName: "hookDraftDialog"
+        title: I18n.t("新建钩子")
+        actionText: I18n.t("保存草稿")
+        helpText: I18n.t("新建的钩子默认停用，审核并启用后才会运行。")
+        readonly property string selectedEvent: root.triggers[trigger.currentIndex]?.event || ""
+        readonly property bool toolEvent: ["PreToolUse", "PostToolUse"].includes(selectedEvent)
+        readonly property string source: scope.currentIndex === 0 ? "workspace" : "user"
+        readonly property string validation: {
+            const name = identifier.text.trim()
+            if (!name) return ""
+            if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) return I18n.t("标识只能使用英文字母、数字、下划线和短横线，最多 64 个字符。")
+            if (root.view.hooks.some(hook => hook.source === source && hook.id === name))
+                return I18n.t("此配置中已有同名钩子，请换一个标识。")
+            return ""
+        }
+        canSubmit: !!selectedEvent && !validation && !!identifier.text.trim() && !!command.text.trim()
+        onOpened: identifier.forceActiveFocus()
+        onClosed: {
+            identifier.clear()
+            command.clear()
+            matcher.clear()
+            trigger.currentIndex = 0
+            scope.currentIndex = 0
+            shell.currentIndex = 0
+            draftError.text = ""
+        }
+        onSubmit: {
+            const config = { id: identifier.text.trim(), event: selectedEvent,
+                             type: "command", shell: shell.currentIndex === 0 ? "bash" : "powershell",
+                             command: command.text }
+            if (toolEvent && matcher.text.trim()) config.tool = matcher.text.trim()
+            draftError.text = backend.createHook(source, config)
+            if (!draftError.text) {
+                accept()
+                root.refresh()
+            }
+        }
+        contentItem: ScrollView {
+            id: draftScroll
+            clip: true
+            contentWidth: availableWidth
+            ColumnLayout {
+                width: draftScroll.availableWidth
+                spacing: Theme.space(8)
+                RowLayout {
+                    LabelText { text: I18n.t("钩子标识"); Layout.fillWidth: false }
+                    HookHelp {
+                        Accessible.name: I18n.t("钩子标识")
+                        help: I18n.t("标识只能使用英文字母、数字、下划线和短横线，最多 64 个字符。") + "\n" + I18n.t("例如 check-project")
                     }
                 }
+                InputField {
+                    id: identifier
+                    objectName: "hookDraftId"
+                    Layout.fillWidth: true
+                }
+                Caption { text: draftDialog.validation; color: Theme.danger; visible: !!text }
+                GridLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.space(6)
+                    columns: 2
+                    uniformCellWidths: true
+                    columnSpacing: Theme.space(14)
+                    rowSpacing: Theme.space(8)
+                    LabelText { text: I18n.t("触发时机") }
+                    LabelText { text: I18n.t("保存位置") }
+                    Picker { id: trigger; objectName: "hookDraftTrigger"; Layout.fillWidth: true; model: root.triggers.map(item => item.label) }
+                    Picker { id: scope; Layout.fillWidth: true; model: [I18n.t("当前工作区"), I18n.t("个人配置")] }
+                }
+                RowLayout {
+                    visible: draftDialog.toolEvent
+                    LabelText { text: I18n.t("工具名称匹配（可选）"); Layout.fillWidth: false }
+                    HookHelp {
+                        Accessible.name: I18n.t("工具名称匹配（可选）")
+                        help: I18n.t("正则表达式，例如 ^(edit|write)$，留空匹配所有工具")
+                    }
+                }
+                InputField {
+                    id: matcher
+                    objectName: "hookDraftTool"
+                    visible: draftDialog.toolEvent
+                    Layout.fillWidth: true
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.space(6)
+                    LabelText { text: I18n.t("命令") }
+                    Picker { id: shell; Layout.preferredWidth: Theme.control(144); model: ["Bash", "PowerShell"] }
+                }
+                ScrollView {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Theme.control(105)
+                    clip: true
+                    TextArea {
+                        id: command
+                        objectName: "hookDraftCommand"
+                        textFormat: TextEdit.PlainText
+                        selectByMouse: true
+                        wrapMode: TextEdit.Wrap
+                        font.family: Theme.monoFont
+                        font.pixelSize: Theme.font(12, visible)
+                        color: Theme.ink
+                        padding: Theme.space(12)
+                        background: Rectangle {
+                            color: Theme.surface
+                            radius: Theme.controlRadius
+                            border.color: command.activeFocus ? Theme.accent : Theme.line
+                        }
+                    }
+                }
+                Caption { id: draftError; objectName: "hookDraftError"; visible: !!text; color: Theme.danger }
             }
+        }
+    }
+
+    HookDialog {
+        id: approvalDialog
+        objectName: "hookApprovalDialog"
+        title: I18n.t("审核并启用事件钩子")
+        actionText: I18n.t("确认启用")
+        canSubmit: !!root.pendingHook
+        onSubmit: accept()
+        onAccepted: root.manage("enable", root.pendingHook)
+        onClosed: root.pendingHook = null
+        contentItem: ScrollView {
+            id: reviewScroll
+            contentWidth: availableWidth
+            clip: true
+            ColumnLayout {
+                width: reviewScroll.availableWidth
+                spacing: Theme.space(14)
+                LabelText {
+                    text: I18n.t("启用后会执行以下完整命令。请确认来源、工作区、Shell 和声明脚本均可信。")
+                    color: Theme.danger
+                }
+                Loader {
+                    Layout.fillWidth: true
+                    active: !!root.pendingHook && approvalDialog.visible
+                    sourceComponent: HookDetails { hook: root.pendingHook }
+                }
+            }
+        }
+    }
+    HookDialog {
+        id: confirmDialog
+        objectName: "hookConfirmDialog"
+        title: root.pendingHook ? I18n.t("删除钩子") : I18n.t("禁用所有工作区的钩子")
+        actionText: root.pendingHook ? I18n.t("删除") : I18n.t("全部禁用")
+        destructive: true
+        onSubmit: accept()
+        onAccepted: root.manage(root.pendingHook ? "remove" : "disableAll", root.pendingHook)
+        onClosed: root.pendingHook = null
+        contentItem: LabelText {
+            text: root.pendingHook
+                  ? I18n.t("将从配置文件中删除此钩子，无法撤销。") + "\n\n" + root.sourceLabel(root.pendingHook.source) + "  /  " + root.pendingHook.id
+                  : I18n.t("所有工作区的钩子都将停用。配置文件会保留，再次启用时需要重新审核。")
         }
     }
 }

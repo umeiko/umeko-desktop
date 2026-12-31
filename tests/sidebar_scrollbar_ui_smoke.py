@@ -136,6 +136,34 @@ try:
     assert thumb.y() <= 2, (thumb.y(), bar.property("position"))
     capture("sidebar-scrollbar-long")
 
+    # Rapid notches accumulate, reversing drops the pending travel.
+    center = scene(listing, listing.width() / 2, listing.height() / 2)
+    def notch(delta):
+        event = QWheelEvent(QPointF(center), QPointF(window.mapToGlobal(center)), QPoint(), QPoint(0, delta),
+                            Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+        event.setTimestamp(int(time.monotonic() * 1000))
+        QCoreApplication.sendEvent(window, event)
+
+    row = listing.property('sessionRowHeight') + listing.property('spacing')
+    lines = app.styleHints().wheelScrollLines()
+    step = lines * row if lines >= 0 else listing.height() - row
+    start = listing.property('contentY')
+    if 0 < step < (listing.property('contentHeight') - listing.height()) / 3:
+        notch(-120)
+        QTest.qWait(160)
+        assert abs(listing.property('contentY') - start - step) < 2
+        notch(-120)
+        notch(-120)
+        QTest.qWait(160)
+        assert abs(listing.property('contentY') - start - 3 * step) < 2
+        notch(-120)
+        notch(120)
+        QTest.qWait(160)
+        assert abs(listing.property('contentY') - start - 2 * step) < 2
+        notch(1200)
+        QTest.qWait(160)
+        assert listing.property('atYBeginning') and thumb.y() <= 2
+
     # Dragging the handle to the bottom must reach the last project.
     bottom = listing.property("contentHeight") - listing.height()
     drag_scrollbar(bar, thumb, bar.mapToScene(QPointF(bar.width() / 2, bar.height() - 1)).y())

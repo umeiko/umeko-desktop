@@ -4,6 +4,7 @@ import QtQuick.Layouts
 GridLayout {
     id: root
     required property string prefix
+    property string providerId
     required property var row
     property bool embeddingOnly: false
     signal fieldEdited(string name, var value)
@@ -31,6 +32,7 @@ GridLayout {
             Layout.minimumWidth: Theme.control(156)
             Layout.maximumWidth: Theme.control(190)
             modelName: root.row.upstream
+            providerId: root.row.upstream.trim() === root.row.savedUpstream ? root.providerId : ""
             customText: root.row.contextWindowText
             automatic: root.row.contextWindowAuto
             providerTokens: root.row.upstream.trim() === root.row.savedUpstream ? root.row.providerContextWindow : 0

@@ -12,6 +12,7 @@ ColumnLayout {
     property bool compact: false
     // Saved provider used to show detection results in the gear dialog.
     property string providerId: ""
+    property bool savedRoute: true
     property string api: ""
     property string baseUrl: ""
     property string apiKey: ""
@@ -54,6 +55,7 @@ ColumnLayout {
                 fetchedModels.append({
                     upstream: id,
                     contextWindow: Number(m.contextWindow || 0),
+                    providerContextWindow: Number(m.providerContextWindow || 0),
                     vision: m.vision === true,
                     audioInput: m.audioInput === true,
                     videoInput: m.videoInput === true,
@@ -87,11 +89,11 @@ ColumnLayout {
             if (!item.checked || existing.has(item.upstream)) continue
             entries.append({
                 upstream: item.upstream,
-                savedUpstream: "",
+                savedUpstream: item.upstream,
                 alias: "",
                 contextWindowText: item.contextWindow > 0 ? String(item.contextWindow) : "",
-                contextWindowAuto: item.contextWindow <= 0,
-                providerContextWindow: item.contextWindow > 0 ? item.contextWindow : 0,
+                contextWindowAuto: true,
+                providerContextWindow: item.providerContextWindow,
                 visionValue: item.vision,
                 visionAuto: true,
                 audioInputValue: item.audioInput,
@@ -384,6 +386,7 @@ ColumnLayout {
                 ModelOptions {
                     visible: !root.compact
                     prefix: root.fixedModels ? "plugin" : "provider"
+                    providerId: root.savedRoute ? root.providerId : ""
                     row: modelRow
                     onFieldEdited: (name, value) => entries.setProperty(modelRow.index, name, value)
                 }

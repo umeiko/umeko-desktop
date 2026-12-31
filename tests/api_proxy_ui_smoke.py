@@ -127,6 +127,13 @@ try:
     mapping = item("mappingContext_0_input")
     mapping.setProperty("text", "256K")
     QMetaObject.invokeMethod(mapping, "textEdited")
+    # A real rejection may arrive while this mapping is still a draft.
+    backend.contextDiscovery.observe(backend.gateway.provider("fixture"), "fixture", {"window": 65536})
+    QTest.qWait(100)
+    backend.changed.emit()
+    QTest.qWait(100)
+    assert item("mappingContext_0").property("exceeds")
+    assert item("mappingContext_0_input").property("text") == "256K"
     click("mappingModelHidden_0")
     assert item("mappingModelId_0").isVisible() and item("mappingModelId_1") is None
     click("backToMappingProviders"); click("mappingProvider_other")
@@ -201,6 +208,7 @@ try:
     assert not backend.config["server"]["lan"]
     click("saveMappingsButton")
     assert backend.config["providers"][0]["models"][0]["contextWindow"] == 262144
+    assert backend.contextDiscovery.info("fixture", "fixture")["automatic"] == 65536
     assert backend.config["providers"][0]["models"][0]["hidden"]
     assert backend.config["selectedModel"] == "second-alias"
     assert "fixture" not in {row["id"] for row in backend.gateway.models()}

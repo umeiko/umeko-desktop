@@ -60,10 +60,10 @@ def capture_workflows(backend, window, workspace, local, capture, find, wait_for
     settings(11)
     scroll_settings_to('remoteWorkspaceEnvironmentSettings', margin=155)
     host = find('remoteEnvironmentHostInput')
-    # Unsubmitted documentation hostname. Never import SSH aliases or connect.
-    host.setProperty('editText', 'dev@build.example.org')
+    # Unsubmitted documentation address. Never import SSH aliases or connect.
+    host.setProperty('text', 'alice@192.0.2.10')
     capture('remote')
-    host.setProperty('editText', '')
+    host.setProperty('text', '')
     manager = backend.localCapabilities
     window.openLocalCapabilities('')
     wait_for(lambda: window.property('localCapabilitiesVisible') and manager.displayAssets,

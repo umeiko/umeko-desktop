@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
+import signal
 import sys
 import time
 import uuid
@@ -25,16 +27,127 @@ from .subagent_admission import SubagentAdmission
 from .batch import Batch
 
 
+_DEFAULTS = {
+    'SystemDrive': 'C:', 'SystemRoot': r'%SystemDrive%\Windows', 'WINDIR': '%SystemRoot%',
+    'ComSpec': r'%SystemRoot%\System32\cmd.exe', 'ProgramData': r'%SystemDrive%\ProgramData',
+    'USERPROFILE': r'%SystemDrive%\Users\Default', 'LOCALAPPDATA': r'%USERPROFILE%\AppData\Local',
+    'APPDATA': r'%USERPROFILE%\AppData\Roaming', 'TEMP': r'%LOCALAPPDATA%\Temp', 'TMP': '%TEMP%',
+}
+_CORE = {name.upper(): name for name in _DEFAULTS}
+_PATH_KEYS = set('PATH PATHEXT PSMODULEPATH PUBLIC ALLUSERSPROFILE COMMONPROGRAMFILES PROGRAMFILES '
+                 'PROGRAMFILES(X86) COMMONPROGRAMFILES(X86) HOMEPATH HOMEDRIVE'.split())
+_REFERENCE = re.compile(r'%([^%]+)%')
+_PRIVATE = re.compile(r'(?:API_KEY|TOKEN|PASSWORD|SECRET|_AK|_SK|_SECRET_KEY)$', re.I)
+
+
+def windows_environment(values, expandable=(), *, full=True, parent=None, resolved_base=()):
+    """Repair core paths before expanding typed registry values and known path keys."""
+    if parent is None:
+        parent = os.environ
+    base = {key.upper(): value for key, value in parent.items()}
+    rows = {key.upper(): (key, value) for key, value in values.items()}
+    merged = base | {key: value for key, (_, value) in rows.items()}
+    resolving = set()
+
+    remaining = 0
+
+    def inherited(key):
+        value = base.get(key, '')
+        if key not in resolved_base and _REFERENCE.search(value):
+            # Keep the override on the recursion stack while resolving its parent.
+            value = resolve((key,), value)
+            if _REFERENCE.search(value):
+                raise ValueError
+        if not value or len(value) > 32767:
+            raise ValueError
+        return value
+
+    def resolve(key, raw):
+        nonlocal remaining
+        remaining -= 1
+        if remaining < 0:
+            raise ValueError
+        if key in resolving or len(resolving) >= 16 or len(raw) > 32767:
+            raise ValueError
+        resolving.add(key)
+        try:
+            size = len(raw)
+
+            def replace(match):
+                nonlocal size
+                ref = match[1].upper()
+                if _PRIVATE.search(ref) or ref not in merged:
+                    return match[0]
+                if ref == key or (ref in resolved_base and ref not in rows):
+                    value = inherited(ref)
+                else:
+                    value = resolve(ref, merged[ref])
+                size += len(value) - len(match[0])
+                if size > 32767:
+                    raise ValueError
+                return value
+
+            return _REFERENCE.sub(replace, raw)
+        finally:
+            resolving.remove(key)
+
+    def expand(key, raw):
+        nonlocal remaining
+        remaining = 32767
+        try:
+            return resolve(key, raw)
+        except ValueError:
+            try:
+                resolving.add(key)
+                return inherited(key)
+            except ValueError:
+                return raw
+            finally:
+                resolving.discard(key)
+
+    short = {}
+    for key, name in _CORE.items():
+        pattern = (r'^[A-Za-z]:\Z' if key == 'SYSTEMDRIVE' else
+                   r'^(?:[A-Za-z]:[\\/]|\\\\[^\\/?:*"><|\r\n]+\\[^\\/?:*"><|\r\n]+(?:[\\/].*)?\Z)')
+        # Build a bounded chain independent of oversized profile and root paths.
+        short[key] = _REFERENCE.sub(lambda m: short[m[1].upper()], _DEFAULTS[name])
+        for raw in (merged.get(key, ''), base.get(key, ''), _DEFAULTS[name]):
+            value = expand(key, raw)
+            if re.match(pattern, value) and not _REFERENCE.search(value) and len(value) <= 32767:
+                merged[key] = value
+                break
+        else:
+            merged[key] = short[key]
+        if key == 'SYSTEMDRIVE':
+            short[key] = merged[key]
+        if full:
+            rows.setdefault(key, (name, merged.get(key, short[key])))
+
+    allowed = _PATH_KEYS.union(key.upper() for key in expandable)
+    return {_CORE.get(key, name): (expand(key, raw) if key not in _CORE and key in allowed
+                                   and not _PRIVATE.search(key) else merged[key])
+            for key, (name, raw) in rows.items()}
+
+
+def windows_process_environment(environment):
+    values = windows_environment({key: environment.value(key) for key in environment.keys()})
+    result = QProcessEnvironment()
+    for key, value in values.items():
+        result.insert(key, value)
+    return result
+
+
 def windows_registry_environment():
     """Mirror .NET Machine then User, retaining both PATH segments."""
     import winreg
 
-    values = {}
-    paths = []
+    layers = []
     try:
         for hive, key in ((winreg.HKEY_LOCAL_MACHINE,
                            r'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'),
                           (winreg.HKEY_CURRENT_USER, 'Environment')):
+            values, expandable = {}, set()
+            layers.append((values, expandable))
             with winreg.OpenKey(hive, key) as handle:
                 for i in range(winreg.QueryInfoKey(handle)[1]):
                     name, value, kind = winreg.EnumValue(handle, i)
@@ -43,14 +156,23 @@ def windows_registry_environment():
                             or name.upper().endswith(('API_KEY', 'ACCESS_TOKEN', '_AK', '_SK', '_SECRET_KEY', '_SECURITY_TOKEN'))):
                         continue
                     if kind == winreg.REG_EXPAND_SZ:
-                        value = winreg.ExpandEnvironmentStrings(value)
-                    if name.lower() == 'path':
-                        paths.append(value)
-                    else:
-                        values[name.lower()] = (name, value)
+                        expandable.add(name.upper())
+                    folded = name.upper()
+                    values[folded] = ('Path' if folded == 'PATH' else name, value)
     except OSError:
         return None  # Allow the bridge to use its original probe.
-    return dict(values.values(), Path=';'.join(paths))
+    (machine, machine_types), (user, user_types) = layers
+    # Machine folders can depend on user-only paths such as USERPROFILE.
+    context = dict(os.environ)
+    context.update({k: v for k, (_, v) in user.items() if k in _CORE and k not in machine})
+    resolved = windows_environment(dict(machine.values()), machine_types, parent=context, full=False)
+    prior = dict(os.environ)
+    prior.update({k.upper(): v for k, v in resolved.items()})
+    if resolved.get('Path') and 'PATH' in user and not re.search(r'%PATH%', user['PATH'][1], re.I):
+        user['PATH'] = ('Path', '%PATH%;' + user['PATH'][1])
+    overrides = windows_environment(dict(user.values()), user_types, parent=prior, full=False,
+                                    resolved_base=machine)
+    return {k: v for k, v in resolved.items() if k.upper() not in user} | overrides
 
 
 def clean_blocked_tools(value):
@@ -97,6 +219,8 @@ def can_receive_during_turn(record):
 class SessionState:
     search_leaf: str = ""
     terminal_owned: bool = False
+    terminal_hooks: bool = False
+    active_hook_owner: object | None = None
     acp_session: bool = False
     terminal_clients: int = 0
     global_agent: str = ""
@@ -185,6 +309,8 @@ class SessionState:
     stop_detail: str = ""
     stop_token: str = ""
     terminal_completion: int = 0
+    terminal_acp_owner: object | None = None
+    terminal_assistant_error: str | None = None
     stop_requested_at: float = 0.0
     prompt_after_stop: tuple[str, bool] | tuple[str, bool, dict] | None = None
     pending_prompts: list = field(default_factory=list)
@@ -297,6 +423,16 @@ class _Activation:
     queued: list[bytes] = field(default_factory=list)
 
 
+@dataclass
+class _ColdStart:
+    timer: QTimer
+    restart: tuple
+    retried: bool
+    pid: int = 0
+    timed_out: bool = False
+    job: object = None
+
+
 class PiSessionPool(QObject):
     event = Signal(object, object)
     batchReply = Signal(object, object, object)
@@ -305,6 +441,7 @@ class PiSessionPool(QObject):
     idleViewExpired = Signal(object)
     IDLE_TIMEOUT_MS = 30_000
     BACKGROUND_IDLE_MS = 8_000
+    WORKER_READY_TIMEOUT_MS = 60_000
     STANDBY_TIMEOUT_MS = 75_000
     _blank_process = None
 
@@ -317,6 +454,7 @@ class PiSessionPool(QObject):
         self.current = None
         self._warm_previous = None
         self.retiring = set()
+        self._starting = {}
         self._idle_timers = {}
         self.has_pending_input = None
         self.closing = False
@@ -438,7 +576,7 @@ class PiSessionPool(QObject):
 
     def _idle_candidate(self, record):
         return (not self.closing and shiboken6.isValid(self) and record is not None and record is not self.current
-                and not (record.global_agent or record.im_channel or record.terminal_owned)
+                and not (record.global_agent or record.im_channel or getattr(record, "terminal_owned", False))
                 and not record.id.startswith('pending-')
                 and (record.transcript is not None or (record.process is not None and bool(record.file))))
 
@@ -482,7 +620,7 @@ class PiSessionPool(QObject):
         if getattr(record, 'data_grant', None) or getattr(record, 'data_lease', None):
             return False
         if (not self.closing and self.records.get(record.key) is record and record is not self.current
-                and record.process and record.ready and not record.terminal_owned and not record.im_channel
+                and record.process and record.ready and not getattr(record, "terminal_owned", False) and not record.im_channel
                 and not record.agent_task_id and not record.acp_session and not self._eviction_blocked(record)):
             self.retire(record)
             return True
@@ -609,7 +747,8 @@ class PiSessionPool(QObject):
             host = QProcess(self)
             host_environment = QProcessEnvironment()
             if os.name == "nt":
-                host_environment.insert("SystemRoot", os.environ.get("SystemRoot", r"C:\Windows"))
+                root = windows_environment({'SystemRoot': os.environ.get('SystemRoot', '')})
+                host_environment.insert("SystemRoot", root.get('SystemRoot', r'C:\Windows'))
             host_environment.insert("UMEKO_COMMAND_HOST_AUTH", self._command_host_auth)
             host.setProcessEnvironment(host_environment)
             host.setStandardOutputFile(QProcess.nullDevice())
@@ -652,7 +791,8 @@ class PiSessionPool(QObject):
         environment = QProcessEnvironment.systemEnvironment()
         for key in environment.keys():
             if (key.upper() in ("NODE_OPTIONS", "NODE_PATH", "NODE_COMPILE_CACHE", "PI_OFFLINE",
-                                "UMEKO_PI_OUTPUT_DIR", "UMEKO_PI_OUTPUT_WAKE", "PI_SESSION_ID", "PI_SESSION_FILE")
+                                "UMEKO_PI_OUTPUT_DIR", "UMEKO_PI_OUTPUT_WAKE", "UMEKO_SCRATCH_DIR",
+                                "PI_SESSION_ID", "PI_SESSION_FILE")
                     or key.upper().startswith("UMEKO_COMMAND_HOST")
                     or key.upper().endswith(("API_KEY", "ACCESS_TOKEN", "_AK", "_SK", "_SECRET_KEY", "_SECURITY_TOKEN"))):
                 environment.remove(key)
@@ -662,12 +802,17 @@ class PiSessionPool(QObject):
             environment.insert(key, value)
         environment.insert("PATH", os.path.dirname(program) + os.pathsep + environment.value("PATH"))
         if os.name == "nt":
+            environment = windows_process_environment(environment)
             frozen = getattr(sys, "frozen", False)
             # Avoid the extra venv redirector process for the command host.
             executable = sys.executable if frozen else getattr(sys, "_base_executable", sys.executable)
             environment.insert("UMEKO_BASH_JOB_HOST", executable)
             if not frozen:
                 environment.insert("UMEKO_BASH_JOB_SCRIPT", str(Path(__file__).resolve().parents[1] / "main.py"))
+        bundle = getattr(sys, "_MEIPASS", None)
+        native_root = Path(bundle) if bundle else Path(__file__).resolve().parents[1] / "build"
+        helper = "umeko-code-intel.exe" if os.name == "nt" else "umeko-code-intel"
+        environment.insert("UMEKO_CODE_INTEL", str(native_root / "code-intel" / helper))
         self._configure_command_host(environment)
         return environment
 
@@ -707,6 +852,8 @@ class PiSessionPool(QObject):
                      "LANG", "TZ", "NODE_DISABLE_COMPILE_CACHE"):
             if name in os.environ:
                 environment.insert(name, os.environ[name])
+        if os.name == 'nt':
+            environment = windows_process_environment(environment)
         self._configure_process(process, program, bridge, environment, output, data_dir, standby=True)
         self._standby = _Standby(key, process, output)
         PiSessionPool._blank_process = ref(process)
@@ -782,11 +929,90 @@ class PiSessionPool(QObject):
         program, bridge, payload, spool_events = claim.restart
         self.start(record, program, bridge, payload, spool_events=spool_events, _retry=claim.queued)
 
-    def start(self, record, program, bridge, payload, *, spool_events=False, _retry=None):
+    def _cancel_start(self, process):
+        start = self._starting.pop(process, None)
+        if start:
+            start.timer.stop()
+            start.timer.deleteLater()
+        return start
+
+    @staticmethod
+    def _kill_start_group(start):
+        if start.job:
+            try:
+                start.job.terminate()
+            except OSError:
+                start.job.close()
+        elif os.name != "nt":
+            # CreateNewSession makes the worker PID its PGID. Descendants can
+            # outlive the leader, so use the saved ID even after finished.
+            pgid = start.pid
+            if pgid <= 0 or pgid == os.getpgrp():
+                return
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            start.pid = 0
+
+    def _watch_start(self, record, process, restart, retried):
+        from .windows_job import DedicatedJob
+
+        timer = QTimer(process)
+        timer.setSingleShot(True)
+        timer.setTimerType(QtCore.Qt.PreciseTimer)
+        start = self._starting[process] = _ColdStart(timer, restart, retried)
+        if os.name != "nt":
+            process.setUnixProcessParameters(QProcess.UnixProcessFlag.CreateNewSession)
+
+        def started():
+            if self.closing or record.process is not process or self._starting.get(process) is not start:
+                process.kill()
+                return
+            start.pid = process.processId()
+            if os.name == "nt":
+                # Assign before writing the first command. The shared desktop
+                # job cannot terminate one worker independently of its peers.
+                try:
+                    job = DedicatedJob()
+                    process.finished.connect(job.close)
+                    if job.assign_pid(start.pid):
+                        start.job = job
+                        return
+                except OSError:
+                    pass
+                process.kill()
+
+        def expired():
+            if (self.closing or record.process is not process or self._starting.get(process) is not start
+                    or process.state() == QProcess.NotRunning):
+                return
+            # The wake notification and timer may be queued in either order.
+            # Only drain this worker, including ready behind a full dispatch batch.
+            output = self._spools.get(process)
+            while output is not None:
+                # A pending batch skips the file read, so check disk once it drains.
+                had_pending = bool(output.pending)
+                self._read_spool(output, process)
+                if (record.ready or self.closing or record.process is not process
+                        or self._starting.get(process) is not start or process.state() == QProcess.NotRunning
+                        or output.read_failed or self._spools.get(process) is not output):
+                    return
+                if not had_pending and not output.pending and not output.may_have_more:
+                    break
+            start.timed_out = True
+            self._kill_start_group(start)
+            process.kill()  # Restart only from finished, after the old worker exits.
+
+        process.started.connect(started, QtCore.Qt.SingleShotConnection)
+        timer.timeout.connect(expired)
+        timer.start(self.WORKER_READY_TIMEOUT_MS)
+
+    def start(self, record, program, bridge, payload, *, spool_events=False, _retry=None, _retried=False):
         from .windows_job import manage_qprocess
         agent = payload.get("agent") or {}
         environment = self._launch_environment(program, agent)
-        blank = None if _retry is not None else self._claim_standby(
+        blank = None if _retried or _retry is not None else self._claim_standby(
             record, self._launch_key(program, bridge, agent, spool_events))
         if blank:
             process, output = blank.process, blank.output
@@ -806,6 +1032,7 @@ class PiSessionPool(QObject):
             process = manage_qprocess(QProcess(self))
             self._configure_process(process, program, bridge, environment, output,
                                     None if record.external_pi else payload.get("dataDir"))
+            self._watch_start(record, process, (program, bridge, payload, spool_events, _retry), _retried)
             if agent.get("automaticWorktrees"):
                 process.setWorkingDirectory(payload.get("workspace") or payload["defaultCwd"])
         record.process, record.buffer, record.ready = process, b"", False
@@ -906,6 +1133,10 @@ class PiSessionPool(QObject):
                 continue
             if not isinstance(event, dict):
                 continue
+            if (start := self._starting.get(process)) and start.timed_out:
+                return
+            if event.get("type") == "ready":
+                self._cancel_start(process)
             if event.get('type') in ('widget_catalog', 'background_job_output'):
                 self._catalog_reply(record, event)
             elif event.get('type') == 'batch-request':
@@ -1003,6 +1234,9 @@ class PiSessionPool(QObject):
             return
         if error == QProcess.WriteError:
             self._break_admission(process)
+        if error == QProcess.FailedToStart:
+            self._cancel_start(process)
+            self._batches.pop(process, None)
         if record.process is process and error == QProcess.FailedToStart:
             self.subagent_admission.owner_exited(process)
             self._admission_broken.discard(process)
@@ -1020,6 +1254,22 @@ class PiSessionPool(QObject):
             return
         self.subagent_admission.owner_exited(process)
         self._admission_broken.discard(process)
+        start = self._starting.get(process)
+        if start:
+            start.timer.stop()
+            if os.name != "nt":
+                self._kill_start_group(start)
+            if start.timed_out:
+                self._cancel_start(process)
+                if (not start.retried and not self.closing and record.process is process
+                        and not record.cancelled and not is_stopping(record)):
+                    self._cleanup_spool(process)
+                    process.deleteLater()
+                    program, bridge, payload, spool, queued = start.restart
+                    self.start(record, program, bridge, payload, spool_events=spool, _retry=queued, _retried=True)
+                else:
+                    self._finish_record(record, process, "Pi 内核启动超时，未能就绪，请重试。")
+                return
         output = self._spools.get(process)
         if output and record.process is process and not self.closing and not output.read_failed:
             # The OS child has exited. Deliver the tail across timer ticks
@@ -1034,6 +1284,9 @@ class PiSessionPool(QObject):
 
     def _finish_record(self, record, process, message=""):
         from .database import release
+        start = self._cancel_start(process)
+        if start and start.retried and not message:
+            message = "Pi 内核启动失败，就绪前已退出。"
         if record.retiring_process is process:
             record.retiring_process = None
         if record.process is process:
@@ -1076,7 +1329,10 @@ class PiSessionPool(QObject):
             return
         self._cancel_catalogs(record)
         self.subagent_admission.remove_waiters(process)
-        if isinstance(process, QProcess) and process in self._activations:
+        if isinstance(process, QProcess) and (start := self._cancel_start(process)):
+            self._kill_start_group(start)
+            process.kill()
+        elif isinstance(process, QProcess) and process in self._activations:
             self._activations.pop(process).timer.stop()
             process.kill()
         else:
@@ -1208,11 +1464,18 @@ class PiSessionPool(QObject):
         for record in self.records.values():
             self._cancel_catalogs(record)
         processes = set(self.retiring)
+        for process in tuple(self._starting):
+            start = self._cancel_start(process)
+            self._kill_start_group(start)
+            process.kill()
+            processes.add(process)
         if self._standby:
             processes.add(self._standby.process)
             self.discard_standby()
         for record in self.records.values():
             if record.process:
+                if isinstance(record.process, QProcess) and record.process in processes:
+                    continue
                 if isinstance(record.process, QProcess) and record.process in self._activations:
                     record.process.kill()
                 else:

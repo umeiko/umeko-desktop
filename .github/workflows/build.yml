@@ -98,12 +98,13 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
+            build/code-intel/target
             build/command-host/target
             build/pet-speech/target
             build/pet-soul/target
             build/umeko-core/target
             build/transcript-worker/target
-          key: cargo-runtime-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/command-host/Cargo.*', 'native/pet-speech/Cargo.*', 'native/pet-soul/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
+          key: cargo-runtime-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/code-intel/Cargo.*', 'native/command-host/Cargo.*', 'native/pet-speech/Cargo.*', 'native/pet-soul/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
           restore-keys: |
             cargo-runtime-v2-${{ runner.os }}-${{ runner.arch }}-
 
@@ -117,6 +118,9 @@ jobs:
         run: |
           cargo test --locked --manifest-path native/command-host/Cargo.toml --target-dir build/command-host/target
           python3 scripts/build-command-host.py
+          cargo test --locked --manifest-path native/code-intel/Cargo.toml --target-dir build/code-intel/target
+          python3 scripts/build-code-intel.py
+          node --test tests/code-intel.test.mjs
           cargo test --locked --manifest-path native/pet-speech/Cargo.toml --target-dir build/pet-speech/target
           cargo test --locked --manifest-path native/pet-soul/Cargo.toml --target-dir build/pet-soul/target
           cargo test --locked --manifest-path native/umeko-core/Cargo.toml --target-dir build/umeko-core/target
@@ -138,6 +142,7 @@ jobs:
           node --test \
             tests/quotemem.test.mjs \
             runtime/test-edit-tool.mjs \
+            tests/write-tool.test.mjs \
             tests/edit-bridge.test.mjs \
             tests/read-tool.test.mjs \
             tests/async-compaction.test.mjs \
@@ -149,12 +154,15 @@ jobs:
             tests/external-pi-bridge.test.mjs \
             tests/completion-and-always-send-bridge.test.mjs \
             tests/pre-first-token-stop.test.mjs \
+            tests/empty-stop-continuation.test.mjs \
             tests/cowork-subagents.test.mjs \
             tests/cowork-web-network.test.mjs \
             tests/study-pdf.test.mjs \
             tests/http-retry-boundary.test.mjs \
+            tests/stream-continuation.test.mjs \
             tests/side-chat-bridge.test.mjs \
             tests/system-prompt.test.mjs \
+            tests/session-scratch.test.mjs \
             tests/session-files.test.mjs \
             tests/context-tokens.test.mjs \
             tests/session-archive-foundation.test.mjs \
@@ -258,13 +266,14 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
+            build/code-intel/target
             build/command-host/target
             build/local-capabilities/target
             build/pet-speech/target
             build/pet-soul/target
             build/umeko-core/target
             build/transcript-worker/target
-          key: cargo-desktop-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/command-host/Cargo.*', 'native/local-capabilities/Cargo.*', 'native/pet-speech/Cargo.*', 'native/pet-soul/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
+          key: cargo-desktop-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/code-intel/Cargo.*', 'native/command-host/Cargo.*', 'native/local-capabilities/Cargo.*', 'native/pet-speech/Cargo.*', 'native/pet-soul/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
           restore-keys: |
             cargo-desktop-v2-${{ runner.os }}-${{ runner.arch }}-
 
@@ -284,6 +293,7 @@ jobs:
         run: |
           bash setup.sh
           .venv/bin/python scripts/build-command-host.py
+          .venv/bin/python scripts/build-code-intel.py
           .venv/bin/python scripts/build-transcript-worker.py
           .venv/bin/python scripts/package-codearts-provider.py
           .venv/bin/python -m pip install unittest-parallel==1.8.6
@@ -332,13 +342,14 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
+            build/code-intel/target
             build/command-host/target
             build/local-capabilities/target
             build/pet-speech/target
             build/pet-soul/target
             build/umeko-core/target
             build/transcript-worker/target
-          key: cargo-desktop-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/command-host/Cargo.*', 'native/local-capabilities/Cargo.*', 'native/pet-speech/Cargo.*', 'native/pet-soul/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
+          key: cargo-desktop-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/code-intel/Cargo.*', 'native/command-host/Cargo.*', 'native/local-capabilities/Cargo.*', 'native/pet-speech/Cargo.*', 'native/pet-soul/Cargo.*', 'native/umeko-core/Cargo.*', 'native/transcript-worker/Cargo.*') }}
           restore-keys: |
             cargo-desktop-v2-${{ runner.os }}-${{ runner.arch }}-
 
@@ -358,6 +369,7 @@ jobs:
         run: |
           bash setup.sh
           .venv/bin/python scripts/build-command-host.py
+          .venv/bin/python scripts/build-code-intel.py
           .venv/bin/python scripts/build-transcript-worker.py
           .venv/bin/python scripts/package-codearts-provider.py
 
@@ -425,6 +437,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
+            build/code-intel/target
             build/command-host/target
             build/system-snapshot/target
             build/local-capabilities/target
@@ -439,6 +452,9 @@ jobs:
       - name: Set up Windows
         shell: pwsh
         run: ./setup.ps1
+      - name: Build code intelligence
+        run: "& '.venv/Scripts/python.exe' scripts/build-code-intel.py"
+
       - name: Build resident command host
         shell: pwsh
         run: "& '.venv/Scripts/python.exe' scripts/build-command-host.py"
@@ -558,6 +574,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
+            build/code-intel/target
             build/command-host/target
             build/system-snapshot/target
             build/local-capabilities/target
@@ -609,6 +626,13 @@ jobs:
           cargo test --locked --manifest-path native/command-host/Cargo.toml --target-dir build/command-host/target
           python scripts/build-command-host.py
           node --test tests/native-command-host.test.mjs
+
+      - name: Code intelligence
+        shell: bash
+        run: |
+          cargo test --locked --manifest-path native/code-intel/Cargo.toml --target-dir build/code-intel/target
+          python scripts/build-code-intel.py
+          node --test tests/code-intel.test.mjs
 
       - name: System snapshot collector
         shell: bash

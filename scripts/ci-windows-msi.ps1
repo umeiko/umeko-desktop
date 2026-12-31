@@ -29,6 +29,14 @@ try {
     foreach ($path in @("$root\Umeko.exe", "$root\Umeko-cli.exe", "$root\umeko-msi.txt", $shortcut)) {
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing installed file $path" }
     }
+    # Exercise repair with the same MSI on the disposable runner before launching.
+    $marker = Join-Path $root 'umeko-msi.txt'
+    $expectedMarker = (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
+    Remove-Item -LiteralPath $marker
+    Invoke-UmekoMsi '/fp' "$work\repair.log"
+    if ((Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash -ne $expectedMarker) {
+        throw 'MSI repair did not restore the original installation marker'
+    }
     $env:UMEKO_DATA_DIR = "$work\profile"
     $env:PI_CODING_AGENT_DIR = "$work\agent"
     $env:QT_QPA_PLATFORM = 'offscreen'

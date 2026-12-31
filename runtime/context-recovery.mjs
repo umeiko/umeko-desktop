@@ -1,3 +1,5 @@
+import { isVisibleText } from "./visible-text.mjs";
+
 // Rebuild the active projection without replaying a failed prompt or executing tools.
 // All preparation and validation happen in the target Pi process, before the
 // append-only checkpoint. The original branch stays available to the archive.
@@ -8,11 +10,38 @@ const byteSize = text => Buffer.byteLength(text, "utf8");
 
 export function reportedLimit(message) {
   const text = String(message?.errorMessage || "").slice(0,4096);
-  if (!overflow.test(text) || /tokens per minute|rate_limit_exceeded|HTTP (?:401|403|429)/i.test(text)) return 0;
-  const limits = new Set([...text.matchAll(/(?:max(?:imum)? (?:model )?context (?:length|window|size)(?: is| of|:)?\s*|\b\d[\d,]* tokens?\s*>\s*(?=[\d,]+ maximum)|上下文(?:长度|窗口)?(?:上限|最大值)(?:为|是|[:：])?\s*|最多\s*)(\d{1,3}(?:,\d{3})+|\d{4,8})(?=\s*(?:tokens?\b|maximum\b|个令牌|[。.,，]|$))/gi)]
-    .map(m=>Number(m[1].replaceAll(",",""))));
+  if (/tokens per minute|rate[ _-]?limit|\btpm\b|quota|billing|HTTP\s*(?!400|422|433|200)\d{3}/i.test(text)) return 0;
+  const limits = new Set();
+  const number = /(\d{1,3}(?:,\d{3})+|\d{4,8})(?![\dA-Za-z]|\.\d|\s*(?:bytes?|[kmg]\b))/;
+  const labels = [
+    /(?:\bmax(?:imum)?[ _-](?:model[ _-])?context[ _-](?:length|window|size)|\bmax_model_len|上下文(?:长度|窗口)?(?:上限|最大值)|最大上下文(?:长度|窗口)?)/,
+    /(?:\bmax(?:imum)?[ _-](?:input|prompt)[ _-](?:tokens?|length)|\binputTokenLimit|\binput token limit|最大输入(?:长度|令牌数)?|输入(?:长度)?上限)/,
+    /(?:prompt|input)(?: is)? too long.{0,90}?\b\d[\d,]* tokens?\s*>\s*(?=[\d,]+ (?:tokens? )?maximum)/,
+    /input token count\s*\([\d,]+\)\s*exceeds the maximum number of tokens allowed\s*\(/,
+  ];
+  for (const label of labels) {
+    const pattern = new RegExp(label.source + /(?: is| of|为|是)?\s*[:=：]?\s*/.source + number.source, "gi");
+    for (const match of text.matchAll(pattern)) limits.add(Number(match[1].replaceAll(",","")));
+  }
   const [value] = limits;
   return limits.size===1 && value>=1024 && value<=16777216 ? value : 0;
+}
+
+// Pi triggers at contextWindow - reserveTokens. An independent input limit
+// already excludes generated tokens, so only reserve the difference once.
+export function applyInputLimits(settings, models) {
+  const modelOverrides = {};
+  for (const row of models) {
+    if (!(row.contextInputLimit > 0)) continue;
+    const model = {provider:"umeko", id:row.id};
+    const {reserveTokens, keepRecentTokens} = settings.getCompactionSettings(model);
+    const reserve = Math.min(reserveTokens, Math.floor(row.contextTotalLimit / 4));
+    const budget = Math.min(row.contextInputLimit, row.contextTotalLimit ? row.contextTotalLimit - reserve : Infinity);
+    modelOverrides["umeko/" + row.id] = {
+      reserveTokens: row.contextWindow - budget, keepRecentTokens: Math.min(keepRecentTokens, Math.floor(budget / 2))
+    };
+  }
+  if (Object.keys(modelOverrides).length) settings.applyOverrides({compaction:{modelOverrides}});
 }
 
 function visibleText(message) {
@@ -20,7 +49,7 @@ function visibleText(message) {
   if (message.role==="assistant" && ["error","aborted"].includes(message.stopReason)) return "";
   if (typeof message.content==="string") return message.content;
   return (message.content || []).map(part=>{
-    if (part.type==="text") return part.text;
+    if (isVisibleText(part)) return part.text;
     if (part.type==="toolCall") return "[tool: "+part.name+"]";
     if (part.type==="image") return "[image retained in original session]";
     return "";
@@ -75,6 +104,11 @@ export function applyRecoveryBudget(session, route) {
   const entry=session.sessionManager.getBranch().findLast(e=>e.type==="compaction" &&
     e.details?.recovery?.model===model.id && e.details.recovery.provider===route?.providerID);
   const limit=entry?.details?.recovery?.window;
+  applyTurnLimit(session,limit);
+}
+
+export function applyTurnLimit(session, limit) {
+  const model=session.model;
   if (!Number.isSafeInteger(limit) || limit<1024) return;
   const window=Math.min(model.contextWindow,limit);
   // Clone instead of mutating the shared model registry.

@@ -23,7 +23,13 @@ Linux 需要桌面的 Qt 平台依赖与可用的密钥环。中文输入问题�
 
 ## 在应用中更新 {#update-inside-the-app}
 
-Windows MSI 版会提示新版本。请从发布页下载新的 MSI，退出 Umeko 后运行安装包。原有设置和会话保存在安装目录之外。以下步骤适用于 Windows 便携版、macOS 和 Linux。
+**Windows MSI 安装版**会提示新版本。退出 Umeko 后运行新版 MSI，Windows Installer 会识别并升级同系列的旧安装。原有设置和会话保存在安装目录之外。MSI 不接管已经解压的 ZIP 目录。
+
+如果安装文件丢失或损坏，在 Windows「控制面板 → 程序和功能」中选择 Umeko，查看是否有「修复」。也可以退出 Umeko，用管理员终端执行 `msiexec /fa "原安装包的完整路径.msi"`，请使用安装时的同一份 MSI。修复会重新安装程序文件，无法恢复删除的聊天记录。
+
+使用单位部署的[更新网关](https://github.com/umeiko/umeko-desktop/tree/main/update-gateway)时，在「第三方更新通道」填写管理员提供的根地址。在根地址后加 `/downloads/` 即可打开下载页。Windows 固定直链分别为 `/downloads/windows-x64/latest.msi` 和 `/downloads/windows-x64/latest.zip`。
+
+**Windows 便携版、macOS 和 Linux** 可按以下步骤更新。
 
 1. 在 **设置 → 关于与更新** 检查稳定版本并下载。下载器使用系统代理，并校验包大小与 SHA-256。
 2. 校验成功后点击 **安装新版本**，确认 **停止并安装**。此时所有 Agent 停止，主窗口关闭，由独立安装器接手。

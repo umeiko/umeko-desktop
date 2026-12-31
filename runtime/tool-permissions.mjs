@@ -558,6 +558,12 @@ export function createToolCheck({getPolicy,classify=classifyCommand,pi}) {
          return {block:true,reason:'This tool is outside the desktop plugin session profile.'};
        const denied = privateDataBlock(policy,name,event.input,ctx.cwd);
        if (denied) return denied;
+       if (name === 'update_plan') {
+         const tool = pi.getAllTools().find(row => row.name === event.toolName);
+         if (tool?.sourceInfo?.path === '<inline:umeko-plan>' && tool.annotations?.readOnlyHint === true)
+           return undefined;
+         return {block:true,reason:'This plan tool is not registered by Umeko.'};
+       }
        // Archive tools are read-only, but only the bridge-owned extension may
        // use their names. This prevents a third-party tool from bypassing ask
        // mode merely by claiming readOnlyHint.
@@ -569,6 +575,12 @@ export function createToolCheck({getPolicy,classify=classifyCommand,pi}) {
        // The internal Database tools are already scoped by the host's
        // ConversationGrants and should never display a second approval prompt.
        if(name.startsWith('mcp__umeko_database__')) return undefined;
+       if (['symbol_outline','find_references'].includes(name)) {
+         const tool = pi.getAllTools().find(row => row.name === name);
+         if (tool?.sourceInfo?.path !== '<inline:code-intel>' || !tool.annotations?.readOnlyHint)
+           return {block:true,reason:'This code navigation tool is not registered by Umeko.'};
+         return undefined;
+       }
        if(['read','grep','find','ls'].includes(name))return undefined;
        // Product configuration tools retain their own operation dispatch.
        if(name==='umeko_desktop'||name==='super_agent'||name==='pi'||name==='pi_commands')return undefined;

@@ -394,7 +394,7 @@ class Store:
             ui['language'] = os.environ.get('UMEKO_LANGUAGE') or ('zh' if system_language.lower().startswith('zh') else 'en')
             if ui['language'] not in ('zh', 'en'): ui['language'] = 'en'
         old_ui = saved.get('ui') if isinstance(saved.get('ui'), dict) else {}
-        if ui.get('iconStyle') not in ('color', 'line'):
+        if ui.get('iconStyle') not in ('color', 'line', 'full', 'custom'):
             ui['iconStyle'] = DEFAULTS['ui']['iconStyle']
         scale = old_ui.get('fontScale', saved.get('fontScale', ui.get('fontScale', 1.)))
         ui['fontScale'] = max(.3, min(2., float(scale))) if type(scale) in (int, float) and math.isfinite(scale) else 1.

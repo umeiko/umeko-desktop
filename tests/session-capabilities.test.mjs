@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CORE_TOOLS,MINIMAL_TOOLS,capabilityProfile,toolSelection,pluginSelection,excludedSessionTools,controlledExtensions,collectToolCatalog} from '../runtime/session-capabilities.mjs';
-test('full preserves normal configured capabilities, standard has eight tools, minimal has four',()=>{
+test('full preserves normal configured capabilities, standard has ten tools, minimal has four',()=>{
   for(const preset of ['full','standard','minimal']) {
     const profile={preset}, core=CORE_TOOLS.filter(name=>toolSelection(profile,{name,source:'native'}));
     assert.deepEqual(core,preset==='minimal'?MINIMAL_TOOLS.filter(n=>CORE_TOOLS.includes(n)).sort((a,b)=>CORE_TOOLS.indexOf(a)-CORE_TOOLS.indexOf(b)):CORE_TOOLS);

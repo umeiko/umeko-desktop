@@ -60,6 +60,10 @@ class UserHooks:
                 self._approvals = {}
 
     @property
+    def has_approvals(self):
+        return bool(self._approvals)
+
+    @property
     def executable(self):
         bundle = getattr(sys, "_MEIPASS", None)
         root = Path(bundle) if bundle else Path(self.backend.root) / "build"

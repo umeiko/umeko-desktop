@@ -1,10 +1,11 @@
 import {constants} from 'node:fs';
-import {access, readFile, writeFile} from 'node:fs/promises';
+import {access, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {diffChars} from 'diff';
 import {decodeEditableText} from './editable-text.mjs';
 
 const pi = import.meta.resolve('@earendil-works/pi-coding-agent');
 const {createEditToolDefinition: createBaseEdit} = await import(new URL('./core/tools/edit.js', pi));
+const {createWriteToolDefinition} = await import(new URL('./core/tools/write.js', pi));
 const {normalizeToLF, normalizeForFuzzyMatch, applyReplacementsToOriginal, generateEditDiff} =
   await import(new URL('./core/tools/edit-diff.js', pi));
 const {resolveToCwd} = await import(new URL('./core/tools/path-utils.js', pi));
@@ -284,6 +285,41 @@ export function createEditToolDefinition(cwd, {operations = defaultOperations} =
   };
 }
 
-export function editToolExtension(pi) {
-  pi.registerTool(createEditToolDefinition(process.cwd()));
+// Pi resolves the workspace path and serializes this entire operation with edit.
+async function writeText(target, content, signal, {readExisting = readFile, acp}) {
+  signal?.throwIfAborted();
+  let bytes;
+  try {
+    bytes = await readExisting(target);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  signal?.throwIfAborted();
+  let output = content;
+  if (bytes) {
+    const file = decodeEditableText(bytes, target, acp);
+    signal?.throwIfAborted();
+    // Use the first original line ending, including lone CR. Without one keep incoming endings.
+    const eol = file.text.match(/\r\n?|\n/)?.[0];
+    const body = content.replace(/^\ufeff/, '');
+    output = file.encode(eol ? normalizeToLF(body).replaceAll('\n', eol) : body);
+  }
+  signal?.throwIfAborted();
+  await writeFile(target, output);
+}
+
+export function editToolExtension(pi, options = {}) {
+  const cwd = process.cwd();
+  pi.registerTool(createEditToolDefinition(cwd));
+  pi.registerTool({
+    ...createWriteToolDefinition(cwd),
+    execute(id, input, signal, update, ctx) {
+      // Pi's operations interface omits the signal. Bind it per invocation, even while queued.
+      const tool = createWriteToolDefinition(cwd, {operations: {
+        mkdir: dir => mkdir(dir, {recursive: true}),
+        writeFile: (target, content) => writeText(target, content, signal, options),
+      }});
+      return tool.execute(id, input, signal, update, ctx);
+    },
+  });
 }

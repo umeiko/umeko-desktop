@@ -35,6 +35,7 @@ _PATCHED_RUNTIME_TARGETS = (
     "node_modules/@earendil-works/pi-mcp/dist/output-limit.js",
     "node_modules/@gotgenes/pi-subagents/src/lifecycle/subagent.ts",
     "node_modules/@gotgenes/pi-subagents/src/session/builtin-extensions.ts",
+    "node_modules/@gotgenes/pi-subagents/src/config/agent-types.ts",
 )
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 CATALOG = '''// Umeko provider policy. Native coding-agent implementation is unchanged.
@@ -357,6 +358,7 @@ def patch_shell_environment(release: Path, bridge_source: Path):
     if not path.is_file():
         return
     copy_runtime_file(bridge_source.parent / 'shell-snapshot.mjs', release / 'shell-snapshot.mjs')
+    copy_runtime_file(bridge_source.parent / 'session-scratch.mjs', release / 'session-scratch.mjs')
     text = path.read_text(encoding="utf-8")
     hook = 'const snapshotEnv = globalThis[Symbol.for("umeko:shell-environment")];'
     if hook in text:
@@ -399,6 +401,41 @@ def patch_command_sessions(release: Path, bridge_source: Path):
     for original, replacement in replacements.items():
         if text.count(original) != 1:
             raise RuntimeError("Pi shell tool interface changed; update command session adapter")
+        text = text.replace(original, replacement)
+    path.write_text(text, encoding="utf-8")
+
+
+def patch_command_waits(release: Path):
+    path = release / "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/bash.js"
+    if not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8")
+    # Local PowerShell supplies its own operations even when using the same host.
+    powershell = path.with_name("powershell.js")
+    shell = powershell.read_text(encoding="utf-8")
+    anchor = "        supportsOutputEncoding: process.platform"
+    if "supportsCommandWait:" not in shell:
+        if shell.count(anchor) != 1:
+            raise RuntimeError("Pi PowerShell operations changed; update command wait options")
+        powershell.write_text(shell.replace(anchor, '        supportsCommandWait: !options?.operations,\n' + anchor),
+                              encoding="utf-8")
+    if "silentTimeoutMs: Type.Optional" in text:
+        return
+    replacements = {
+        '        parameters: options?.supportsOutputEncoding ?':
+            '        parameters: options?.operations && !options.supportsCommandWait ? bashSchema : Type.Object({\n'
+            '            yieldMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 60000, description: "Foreground wait in ms before background handoff (default 25000). Does not extend timeout." })),\n'
+            '            silentTimeoutMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 86400000, description: "Hand off the running command and warn after no stdout or stderr for this many ms (default 25000, 0 disables). Does not stop execution." })),\n'
+            '            ...(options?.supportsOutputEncoding ?',
+        '        }) : bashSchema,': '        }) : bashSchema).properties,\n        }),',
+        'command, timeout, output_encoding': 'command, timeout, output_encoding, yieldMs, silentTimeoutMs',
+        'toolCallId: _toolCallId,': 'toolCallId: _toolCallId, yieldMs, silentTimeoutMs,',
+        'toolCallId, outputEncoding }) =>': 'toolCallId, outputEncoding, yieldMs, silentTimeoutMs }) =>',
+        'toolCallId, outputEncoding });': 'toolCallId, outputEncoding, yieldMs, silentTimeoutMs });',
+    }
+    for original, replacement in replacements.items():
+        if text.count(original) != 1:
+            raise RuntimeError("Pi shell interface changed; update command wait options")
         text = text.replace(original, replacement)
     path.write_text(text, encoding="utf-8")
 
@@ -827,6 +864,12 @@ def patch_child_mcp(release: Path):
             const connection = options.acquireConnection?.(connectionOptions, create) ?? create(connectionOptions);
             server.connection = connection;''',
         }),
+        # Both the bundled and Jiti loaders use this fallback for agents without
+        # an explicit tool list. Leave restricted agent definitions intact.
+        (modules / '@gotgenes/pi-subagents/src/config/agent-types.ts', {
+            'export const BUILTIN_TOOL_NAMES: string[] = ["read",':
+            'export const BUILTIN_TOOL_NAMES: string[] = ["update_plan", "read",',
+        }),
         (builtins, {
             '    factory,\n    builtin: true,': '''    factory: name === "mcp" ? selectMcpFactory(toolNames) ?? factory : factory,
     builtin: true,''',
@@ -1144,6 +1187,7 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
     patch_shell_environment(release, bridge_source)
     patch_command_sessions(release, bridge_source)
     patch_powershell_output_encoding(release)
+    patch_command_waits(release)
     patch_powershell_formatted_output(release)
     patch_powershell_text_files(release, bridge_source)
     patch_windows_shell_selection(release)
@@ -1154,8 +1198,9 @@ def verify_runtime(release: Path, bridge_source: Path, *, skip_if_verified: bool
     if os.name == 'nt':
         copy_runtime_file(bridge_source.parent / 'powershell-script.mjs', release / 'powershell-script.mjs')
         patch_powershell_script_transport(release)
-    for name in ("compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "context-tokens.mjs", "tool-visibility.mjs", "session-capabilities.mjs", "bridge.mjs", "session-archive-files.mjs", "session-archive-index.mjs", "tool-spill.mjs", "session-archive.mjs", "session-fork.mjs", "desktop-output.mjs", "package-install.mjs", "update-engine.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "batch.mjs", "subagent-admission.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
+    for name in ("compaction-policy.mjs", "context-recovery.mjs", "async-compaction.mjs", "context-tokens.mjs", "tool-visibility.mjs", "session-capabilities.mjs", "bridge.mjs", "session-archive-files.mjs", "session-archive-index.mjs", "tool-spill.mjs", "tool-failures.mjs", "session-archive.mjs", "session-fork.mjs", "desktop-output.mjs", "package-install.mjs", "update-engine.mjs", "pet-catalog.mjs", "provider-policy.mjs", "resources.mjs", "chatbox.mjs", "network-retry.mjs", "pi-commands.mjs", "umeko-control.mjs", "umeko-documents.mjs", "widget-messages.mjs", "tool-permissions.mjs", "background-jobs.mjs", "process-guard.mjs", "subagents.mjs", "batch.mjs", "subagent-admission.mjs", "code-intel.mjs", "subagent-sdk.mjs", "subagent-settings.mjs", "subagent-defaults.mjs", "input-queue.mjs", "recent-images.mjs", "auxiliary-vision.mjs", "rpc-ui.mjs", "umeko-operations.json", "webview-component.mjs", "webview-component.json"):
         copy_runtime_file(bridge_source.parent / name, release / name)
+    copy_runtime_file(bridge_source.parent / 'visible-text.mjs', release / 'visible-text.mjs')
     copy_runtime_file(bridge_source.parent / 'user-hooks.mjs', release / 'user-hooks.mjs')
     copy_runtime_file(bridge_source.parent / 'update-cleanup.mjs', release / 'update-cleanup.mjs')
     copy_runtime_file(bridge_source.parent / 'apply-patch.mjs', release / 'apply-patch.mjs')

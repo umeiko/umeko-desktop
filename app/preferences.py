@@ -1,4 +1,5 @@
 """Persisted desktop presentation, appearance and provider transport settings."""
+import copy
 import json
 import logging
 import math
@@ -120,19 +121,32 @@ class PreferencesMixin:
     def saveRequestHeaders(self, raw):
         from .request_headers import validate
         old = self.store.data.get('requestHeaders')
+        snapshots = []
         try:
             value = validate(json.loads(raw))
             if value == old:
                 return True
             self.store.data['requestHeaders'] = value
+            from .model_context import reset_route
+            snapshots = [(p, copy.deepcopy(p)) for p in self.store.data.get('providers', [])
+                         if p.get('api') in ('openai', 'anthropic')]
+            for p, _ in snapshots:
+                reset_route(p)
             self.store.save()
         except (ValueError, OSError, RuntimeError) as error:
+            for p, snapshot in snapshots:
+                p.clear()
+                p.update(snapshot)
             if old is None:
                 self.store.data.pop('requestHeaders', None)
             else:
                 self.store.data['requestHeaders'] = old
             self.toast.emit(str(error))
             return False
+        if hasattr(self, '_context_discovery'):
+            for p, _ in snapshots:
+                self._context_discovery.invalidate(p, p['models'])
+            self._context_discovery.changed.emit()
         self.changed.emit()
         self.toast.emit('请求头已保存，将用于后续模型请求')
         return True
@@ -499,7 +513,7 @@ class PreferencesMixin:
 
     @Slot(str)
     def setIconStyle(self, style):
-        if style not in ('color', 'line') or style == self.iconStyle:
+        if style not in ('color', 'line', 'full') or style == self.iconStyle:
             return
         self.store.data['ui']['iconStyle'] = style
         self.appearanceChanged.emit()
@@ -579,7 +593,11 @@ class PreferencesMixin:
             timeout_ms = validate_stream_idle_timeout_seconds(stream_idle_timeout_sec) if update_timeout else None
             stream_retries = validate_stream_max_retries(stream_max_retries) if update_retries else None
             request_retries = validate_request_max_retries(request_max_retries) if update_retries else None
-            provider['proxy'] = {'mode': mode, 'url': url, **({'caFile': ca_file} if ca_file else {})}
+            proxy = {'mode': mode, 'url': url, **({'caFile': ca_file} if ca_file else {})}
+            if proxy != provider.get('proxy'):
+                from .model_context import reset_route
+                reset_route(provider)
+            provider['proxy'] = proxy
             if update_timeout:
                 if timeout_ms is None:
                     provider.pop('streamIdleTimeoutMs', None)

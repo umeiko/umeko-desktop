@@ -56,6 +56,8 @@ def prepare_release(source: Path):
 if __name__ == "__main__":
     root = Path(__file__).resolve().parent
     target = prepare_release(root / "runtime")
+    if not (target / "code-intel.mjs").is_file():
+        raise RuntimeError("Code intelligence bridge missing from runtime")
     print("Pi runtime verified:", target)
     # The formula service ships as one bundled file next to the other runtime scripts.
     subprocess.run([node_executable(), str(root / "runtime/math/build.mjs")], check=True)

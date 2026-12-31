@@ -6,7 +6,7 @@ When your source and build tools live on a server, point a chat at the remote di
 
 ## Connect to a host {#connect}
 
-1. Add a host in **Settings → Local & Environment → Remote environments** or from the remote tab in the working directory picker. Enter an SSH alias, hostname or `user@host` and choose the target operating system.
+1. Add a host in **Settings → Local & Environment → Remote environments** or from the remote tab in the working directory picker. Enter your remote login name followed by `@` and the machine’s IPv4 address, for example `alice@192.168.1.10`.
 2. An explicit port overrides the SSH configuration. Leave it blank to use the configured value or the default of 22. For a jump host, configure `ProxyJump` in your local OpenSSH configuration.
 3. Check the connection status and select an existing project directory on the server. Start with a read-only request.
 
@@ -26,7 +26,7 @@ Try “Download `reports/summary.csv` from the remote project to my local Downlo
 
 ## Recover a connection {#reconnect}
 
-- Check the OpenSSH executable and error shown in settings. Test the same alias and port in a terminal. Keep private key material out of chat.
+- Check the OpenSSH executable and error shown in settings. Test the same username, IP address and port in a terminal. Keep private key material out of chat.
 - Wait for reconnection. Pending operations can resume. After a timeout, check remote processes, files and Git status before retrying to avoid duplicate work.
 - Check whether local network sharing is enabled in remote settings. To distinguish SSH issues from download problems, ask Umeko to use `remote_network` to report the current route and test an address you are authorized to reach.
 
