@@ -21,6 +21,10 @@ from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtWidgets import QApplication
 
+from app.controller_context import ContextDiscovery
+from app.gateway import Gateway
+from app.storage import Store
+
 
 class Backend(QObject):
     reasoningLevelsChanged = Signal()
@@ -30,6 +34,10 @@ class Backend(QObject):
         super().__init__()
         self.levels = ["low", "high", "max"]
         self.effort = "off"
+        self.gateway = Gateway(Store(), None)
+        self._context_discovery = ContextDiscovery(self)
+
+    contextDiscovery = Property(QObject, lambda self: self._context_discovery, constant=True)
 
     config = Property("QVariantMap", lambda self: {
         "providers": [], "fontFamily": "", "theme": "light"}, constant=True)
@@ -192,6 +200,8 @@ ApplicationWindow {
             window.hide()
         import shiboken6
         shiboken6.delete(engine)
+        backend.contextDiscovery.close()
+        backend.gateway.close()
 
 
 if __name__ == "__main__":

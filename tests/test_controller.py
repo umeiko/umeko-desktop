@@ -321,22 +321,31 @@ class KernelUpdateTests(unittest.TestCase):
                 rows = [{"provider": p["id"], "upstream": m["upstream"], "alias": m["alias"]}
                         for p in controller.config["providers"] for m in p["models"]]
                 rows[0].update(contextWindow="0.5M", contextWindowAuto=False, vision=False, visionAuto=False)
-                controller.saveMappings(json.dumps(rows))
-                self.assertEqual(controller.gateway.provider(provider["id"])["models"][0]["contextWindow"], 524288)
-                self.assertEqual(controller.gateway.provider(provider["id"])["models"][1]["contextWindow"], 200000)
-                # Drive the real discovery completion with a controlled catalog task.
-                # Keep worker/network scheduling outside this persistence test.
+                # Saving mappings already queues discovery. Capture that task before
+                # the worker can consume it, then verify an explicit refresh coalesces.
                 import queue
+                from PySide6.QtTest import QSignalSpy
                 manager = controller._reasoning_discovery
-                with patch.object(manager, 'tasks', queue.Queue()):
-                    self.assertTrue(manager.refresh(provider['id']))
-                    kind, snapshot, upstream, alias, token = manager.tasks.get_nowait()
+                tasks = queue.Queue()
+                with patch.object(manager.tasks, 'put', tasks.put):
+                    self.assertTrue(controller.saveMappings(json.dumps(rows)))
+                    self.assertEqual(controller.gateway.provider(provider["id"])["models"][0]["contextWindow"], 524288)
+                    self.assertEqual(controller.gateway.provider(provider["id"])["models"][1]["contextWindow"], 200000)
+                    kind, snapshot, upstream, alias, token = tasks.get_nowait()
                     self.assertEqual(kind, 'catalog')
+                    self.app.processEvents()  # Deliver the deferred provider-save refreshes.
+                    self.assertTrue(manager.refresh(provider['id']))
+                    self.assertTrue(tasks.empty())
                     manager._finished((kind, snapshot, upstream, token,
                                        {'windows': {'k3': 300000, 'k3-256': 400000}}))
-                    self.assertTrue(manager.tasks.empty())
+                    # Manual overrides keep runtime limits unchanged, so metadata
+                    # is persisted by the batched discovery save.
+                    if manager._save_discovery.isActive():
+                        self.assertTrue(QSignalSpy(manager._save_discovery.timeout).wait(3000))
+                    self.assertTrue(tasks.empty())
                 discovered = controller.gateway.provider(provider['id'])['models']
                 self.assertEqual([model['providerContextWindow'] for model in discovered], [300000, 400000])
+                self.assertEqual([model['contextWindowAuto'] for model in discovered], [False, False])
                 self.assertEqual([model['contextWindow'] for model in discovered], [524288, 200000])
                 self.assertEqual([model['vision'] for model in discovered], [False, False])
                 self.assertEqual(Store(controller.store.directory).data["providers"], controller.store.data["providers"])

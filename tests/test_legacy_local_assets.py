@@ -498,7 +498,7 @@ class LegacyLocalAssetsTests(unittest.TestCase):
             self.assertEqual((operation, kw['id']), ('download', 'irodori-ja'))
             return dict(rows[-1], state='installed')
 
-        manager = SimpleNamespace(b=None, _lock=Lock(), _request=Mock(side_effect=request))
+        manager = SimpleNamespace(b=SimpleNamespace(_closing=False), _lock=Lock(), _request=Mock(side_effect=request))
         manager.prepare = LocalCapabilities.prepare.__get__(manager)
         deployment = manager._deployment = LocalProviderDeployment(manager)
         result = deployment.prepare('speech-irodori', root)
