@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import "UmekoStyle" as Soft
 
 Item {
     id: root
@@ -294,19 +295,14 @@ Item {
                 padding: 0
                 spacing: 8
                 onToggled: deletePopup.alsoDeleteInstance = checked
-                indicator: Rectangle {
-                    implicitWidth: 16; implicitHeight: 16
-                    x: 0; y: (parent.height - height) / 2
-                    radius: 4
-                    color: deleteInstanceCheck.checked ? Theme.danger : Theme.bg
-                    border.color: deleteInstanceCheck.checked ? Theme.danger : Theme.line
-                    Glyph {
-                        anchors.centerIn: parent
-                        visible: deleteInstanceCheck.checked
-                        name: "check"
-                        width: 11; height: 11
-                        color: "#ffffff"
-                    }
+                indicator: Soft.SelectionIndicator {
+                    checkState: deleteInstanceCheck.checkState
+                    pressed: deleteInstanceCheck.down
+                    hovered: deleteInstanceCheck.hovered
+                    focused: deleteInstanceCheck.visualFocus
+                    tone: Theme.danger
+                    markColor: Theme.dark ? Theme.surface : "#ffffff"
+                    anchors.verticalCenter: parent.verticalCenter
                 }
                 contentItem: Text {
                     leftPadding: deleteInstanceCheck.indicator.width + deleteInstanceCheck.spacing

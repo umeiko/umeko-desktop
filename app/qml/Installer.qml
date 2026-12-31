@@ -146,34 +146,28 @@ ApplicationWindow {
                 checked: installer.deleteArchiveOnExit === true
                 onToggled: installer.setDeleteArchiveOnExit(checked)
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
-                indicator: Item {
+                // The standalone updater ships this QML and the icons without UmekoStyle.
+                indicator: Rectangle {
                     x: removeArchive.leftPadding
                     y: removeArchive.topPadding + (removeArchive.availableHeight - height) / 2
                     implicitWidth: 18; implicitHeight: 18
+                    radius: 5
+                    antialiasing: true
+                    color: removeArchive.checked ? (removeArchive.down ? "#204fc0" : removeArchive.hovered ? "#255cde" : "#2864f0")
+                         : removeArchive.down ? "#dce7ff" : removeArchive.hovered ? "#edf3ff" : "transparent"
+                    border.width: removeArchive.checked ? 0 : 1
+                    border.color: removeArchive.hovered ? "#2864f0" : "#8b93a2"
                     Rectangle {
-                        anchors.fill: parent
-                        radius: 4
-                        border.color: removeArchive.visualFocus
-                            ? "#527bbd"
-                            : removeArchive.checked
-                                ? Qt.darker("#527bbd", 1.15)
-                                : removeArchive.hovered ? "#8ca5c9" : "#b9c7db"
-                        gradient: Gradient {
-                            GradientStop { position: 0; color: removeArchive.checked ? Qt.lighter("#527bbd", removeArchive.down ? 0.94 : 1.18) : "#e8edf5" }
-                            GradientStop { position: 0.45; color: removeArchive.checked ? "#527bbd" : "#f7f9fc" }
-                            GradientStop { position: 1; color: removeArchive.checked ? Qt.darker("#527bbd", 1.10) : "#ffffff" }
-                        }
-                        Rectangle {
-                            anchors.fill: parent; anchors.margins: 1; radius: 3
-                            color: "transparent"
-                            border.color: removeArchive.checked ? "#3affffff" : "#b0ffffff"
-                        }
+                        visible: removeArchive.visualFocus
+                        anchors.fill: parent; anchors.margins: -3
+                        radius: 8; color: "transparent"
+                        border.width: 2; border.color: "#bf2864f0"
                     }
                     IconImage {
                         anchors.centerIn: parent
-                        width: 13; height: 13
+                        width: 16; height: 16
                         sourceSize: Qt.size(32, 32)
-                        source: "../icons/check.svg"
+                        source: "../icons/control-check.svg"
                         color: "#ffffff"
                         visible: removeArchive.checked
                     }
