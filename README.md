@@ -21,9 +21,9 @@ UMEKO: **Unified Multi-agent Execution Kernel & Orchestrator**
 
 <!-- umeko-downloads:standard:start -->
 
-[![Windows x64 MSI](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows-msi.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.10.2/Umeko-0.10.2-windows-x64-8143166.msi)
-[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.10.2/Umeko-0.10.2-macos-arm64-8143166.dmg)
-[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.10.2/Umeko-0.10.2-linux-x64-8143166.tar.gz)
+[![Windows x64 MSI](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/windows-msi.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.10.3/Umeko-0.10.3-windows-x64-dce2f97.msi)
+[![macOS Apple Silicon DMG](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/macos-arm64.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.10.3/Umeko-0.10.3-macos-arm64-dce2f97.dmg)
+[![Linux x64 TAR.GZ](https://raw.githubusercontent.com/umeiko/umeko-desktop/main/docs/downloads/linux.svg)](https://github.com/umeiko/umeko-desktop/releases/download/v0.10.3/Umeko-0.10.3-linux-x64-dce2f97.tar.gz)
 
 <!-- umeko-downloads:standard:end -->
 
