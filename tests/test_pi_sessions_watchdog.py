@@ -69,6 +69,8 @@ def alive(pid):
         try:
             if stat.read_bytes().rpartition(b") ")[2].startswith(b"Z "):
                 return False
+        except ProcessLookupError:
+            return False  # The child exited after kill(pid, 0) but during the procfs read.
         except (FileNotFoundError, PermissionError):
             pass  # No readable procfs, or the child just disappeared.
         if time.monotonic() >= deadline:
