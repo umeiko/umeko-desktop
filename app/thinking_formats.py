@@ -50,11 +50,12 @@ def valid_format(value: object) -> bool:
 validformat = valid_format
 
 
-def format_parameters(format: str, effort: str) -> dict:
-    """Map the exact effort string; off is a separate action, not a rank."""
+def format_parameters(format: str, effort: str | None) -> dict:
+    """Map an exact effort, 'off', or a switch-only enable (None) with no grade."""
     if not valid_format(format):
         raise ValueError("Unknown thinking format")
     on = effort != "off"
+    graded = on and effort is not None
     if format == "qwen-switch":
         return {"enable_thinking": on}
     if format == "reasoning-switch":
@@ -64,12 +65,12 @@ def format_parameters(format: str, effort: str) -> dict:
     if format == "template-thinking":
         return {"chat_template_kwargs": {"thinking": on}}
     if format == "openai-none":
-        return {"reasoning_effort": effort if on else "none"}
+        return {"reasoning_effort": effort if on else "none"} if effort is not None else {}
     if format in ("openai", "anthropic", "responses"):
-        return {"reasoning_effort": effort} if on else {}
+        return {"reasoning_effort": effort} if graded else {}
     if format == "chat-template":
         values = {"enable_thinking": on}
-        if on:
+        if graded:
             values["reasoning_effort"] = effort
         return {"chat_template_kwargs": values}
     if format == "qwen":
@@ -77,6 +78,6 @@ def format_parameters(format: str, effort: str) -> dict:
     else:
         values = {"thinking": {"type": ("adaptive" if format == "anthropic-adaptive"
                                           else "enabled") if on else "disabled"}}
-    if on:
+    if graded:
         values["reasoning_effort"] = effort
     return values

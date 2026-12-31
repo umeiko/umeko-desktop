@@ -37,6 +37,7 @@ from .network_retry import upstream_failure
 from .context_images import ContextImageRecovery
 from .provider_errors import format_http_error, safe_text
 from .model_reasoning import reasoning_levels, reconcile_effort
+from .compaction_reasoning import capability_scope, compaction_parameters, requires_thinking, valid_preference
 from .model_groups import GROUP_MODEL, MAX_MEMBERS, configured_members, descriptor, routing
 from .multimodal_settings import (
     MULTIMODAL_APIS, is_embedding_plugin, is_gemini_chat_provider, is_generation_plugin,
@@ -242,9 +243,11 @@ class Gateway:
         self.diagnostics = RequestDiagnostics(store.directory)
         self.context_images = ContextImageRecovery(store.directory)
         self.compatibility = ParameterMemory(store.directory, app_version=VERSION)
+        self._summary_requires_thinking = {}
         self._pool = ConnectionPool()
 
     def close(self):
+        self._summary_requires_thinking.clear()
         self._pool.close()
 
     def provider(self, provider_id):
@@ -453,6 +456,10 @@ class Gateway:
             check_cancelled(cancelled)
             key = (provider["id"], model["alias"])
             effort = reconcile_effort(member.get("effort", "off"), reasoning_levels(model))
+            options = {**inputs, "_umeko_reasoning_effort": effort}
+            if "_umeko_compaction" in inputs:
+                # Resolve against this member, never the chat model or a previous candidate.
+                options = {**parameters, "_umeko_compaction": member.get("effort", "off")}
             # Only apply the shorter first-packet failover timeout when another backup candidate exists.
             # Once streaming starts (or on the final candidate), use the provider's full streamIdleTimeoutMs.
             first_packet = (DEFAULT_GROUP_FIRST_PACKET_TIMEOUT_MS / 1000.0) if index < len(candidates) - 1 else None
@@ -460,7 +467,7 @@ class Gateway:
             preamble = None
             try:
                 for event in self.events(model["alias"], messages, tools, max_tokens, provider["id"],
-                                         {**inputs, "_umeko_reasoning_effort": effort}, group=True,
+                                         options, group=True,
                                          first_packet_timeout=first_packet, auxiliary=auxiliary):
                     if not committed:
                         if not any(choice.get("finish_reason") or any((choice.get("delta") or choice.get("message") or {}).get(name)
@@ -576,6 +583,17 @@ class Gateway:
             with network_scope(p.get('proxy'), pool=self._pool):
                 yield from title_events(self, p, alias, messages, max_tokens)
             return
+        compact = "_umeko_compaction" in (parameters or {}) and "_umeko_reasoning_format" not in parameters
+        corrected = has_summary = finished = False
+        if compact:
+            row = next(m for m in p["models"] if m["alias"] == alias)
+            route = (p["id"], alias)
+            scope = capability_scope(p, row)
+            learned = self._summary_requires_thinking.get(route)
+            if learned is not None and learned != scope:
+                self._summary_requires_thinking.pop(route, None)
+            parameters = compaction_parameters(row, parameters, require_true=learned == scope)
+            auxiliary = True
         records = []
         request_headers = self.store.data.get('requestHeaders')
         request = {'transport': p['api'], 'model': model, 'messages': messages,
@@ -583,19 +601,55 @@ class Gateway:
         streamed = False
         try:
             with self.reasoning_activity.chat((p.get('id', ''), model)), network_scope(p.get('proxy'), records, pool=self._pool):
+                def summary_events(projected, extra):
+                    nonlocal parameters, corrected
+                    # Check before normalization: even a buffered tool or role frame
+                    # commits the request. A second refusal propagates unchanged.
+                    source = self._events(alias, projected, tools, max_tokens, p["id"], parameters, **extra)
+                    try:
+                        first = next(source, None)
+                        if isinstance(first, dict) and first.get("error") and not first.get("choices"):
+                            raise_api_error(first)  # SDK routes may yield an unnormalized first error.
+                    except (ValueError, ProviderError) as error:
+                        source.close()
+                        check_cancelled(cancelled)
+                        if (parameters.get("enable_thinking") is True
+                                or parameters.get("_umeko_gateway_continuation")
+                                or not requires_thinking(error, records)):
+                            raise
+                        parameters = compaction_parameters(row, parameters, require_true=True)
+                        corrected = True
+                        request["parameters"] = parameters
+                        yield from self._events(alias, projected, tools, max_tokens, p["id"], parameters, **extra)
+                        return
+                    try:
+                        if first is not None:
+                            yield first
+                        yield from source
+                    finally:
+                        source.close()
+
                 def open_events(projected, **extra):
-                    nonlocal streamed
+                    nonlocal streamed, has_summary, finished
                     streamed = False
                     if group:
                         extra["group"] = True
                     if first_packet_timeout is not None:
                         extra["first_packet_timeout"] = first_packet_timeout
-                    transport = self._events(alias, projected, tools, max_tokens, provider_id, parameters, **extra)
+                    transport = (summary_events(projected, extra) if compact else
+                                 self._events(alias, projected, tools, max_tokens, provider_id, parameters, **extra))
                     try:
                         for event in normalize_openai_events(transport):
                             check_cancelled(cancelled)
                             if event.get('error'):
                                 raise ValueError(json.dumps(event, ensure_ascii=False))
+                            if corrected:
+                                for choice in event.get("choices", ()):
+                                    part = choice.get("delta") or choice.get("message") or {}
+                                    content = part.get("content")
+                                    has_summary |= isinstance(content, str) and bool(content.strip())
+                                    if choice.get("finish_reason"):
+                                        finished = choice["finish_reason"] == "stop"
                             streamed = True
                             yield event
                     finally:
@@ -625,6 +679,8 @@ class Gateway:
                 else:
                     yield from open_events(messages)
             check_cancelled(cancelled)
+            if corrected and has_summary and finished:
+                self._summary_requires_thinking[route] = scope
             # Background requests do not establish whether the chat parameters recovered.
             if not auxiliary:
                 self.diagnostics.compatibility(p, request, records)
@@ -636,7 +692,7 @@ class Gateway:
                 limits = refusal_limits(error, records[-1].get("response") if records else None)
                 if limits and request_headers is self.store.data.get('requestHeaders'):
                     self.context_observed(p, model, limits)
-            effort = (parameters or {}).get("_umeko_reasoning_effort", (parameters or {}).get("reasoning_effort"))
+            effort = None if compact else (parameters or {}).get("_umeko_reasoning_effort", (parameters or {}).get("reasoning_effort"))
             rejection = self._reasoning_rejection(p, model, effort, error, records)
             if rejection is not None:
                 raise rejection from None
@@ -708,6 +764,10 @@ class Gateway:
                                 ("enable_thinking", "enable_reasoning", "chat_template_kwargs", "thinking", "reasoning"))
         intent = parameters.pop("_umeko_reasoning_effort", None) if private_intent else (
             parameters.get("reasoning_effort") if format_override or not already_formatted else None)
+        if "_umeko_compaction" in parameters and not probe_override:
+            # Already mapped against the selected summary route in events().
+            intent = None
+            private_intent = True
         parameters = {key: value for key, value in parameters.items() if not key.startswith("_umeko_")}
         if intent is not None:
             configured = next(m for m in p["models"] if m["alias"] == alias)
@@ -1192,6 +1252,11 @@ class LocalServer:
                         if not isinstance(effort, str) or not effort:
                             raise ValueError("Invalid private reasoning effort")
                         parameters["_umeko_reasoning_effort"] = effort
+                    if owner.private and "_umeko_compaction" in body:
+                        preference = body["_umeko_compaction"]
+                        if not valid_preference(preference):
+                            raise ValueError("Invalid compaction reasoning preference")
+                        parameters["_umeko_compaction"] = preference
                     if owner.private and '_umeko_image_session' in body:
                         session = body['_umeko_image_session']
                         if not isinstance(session, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', session):

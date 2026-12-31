@@ -756,6 +756,16 @@ registerSessionResourceCleanup(id => {
 });
 let reasoningEffort = "off";
 const validEffort = value => typeof value === "string" && /^[^\s\x00-\x1f\x7f]{1,64}$/u.test(value);
+// Keep chat's default separate from an explicit "off" selection. For an
+// unset preference the summary gateway resolves the target's own default.
+let effortSelected = false;
+const compactionEffort = () => effortSelected ? reasoningEffort : "";
+function updateReasoningEffort(value, initial = false) {
+  const valid = validEffort(value);
+  if (!initial && !valid) return;
+  effortSelected = valid;
+  reasoningEffort = effortSelected ? value : "off";
+}
 let mcpEntries = [], mcpStatus = "", pollingResources = false;
 const databaseTransports = new Map();
 const databaseControls = new Map();
@@ -816,8 +826,12 @@ const inputQueue=createInputQueue({getSession:()=>runtime?.session,isRunning:()=
 globalThis[Symbol.for("umeko:compaction")] = {
   extension: compactionExtension,
   usage: session=>policyFor(session)?.usage(session?.getContextUsage?.()),
-  bind(session,refresh,dispatch) {
+  bind(session,refresh,dispatch,getEffort) {
     const policy=registerPolicy(session,{api:compactionApi,config:()=>config,interactive:false,refresh,
+      getEffort:()=>{
+        const effort=getEffort?.();
+        return validEffort(effort) ? effort : "";
+      },
       beforeCompact:userHooks.beforeCompact});
     const controller=createAsyncCompactionController({session,compactionApi,getPolicy:()=>policy,
       isEnabled:()=>asyncAutoCompactionEnabled && !closing,emit:dispatch,publishContext:refresh});
@@ -1170,7 +1184,7 @@ async function bindSession(session) {
           session.agent.abort();
           throw runAbortError();
         }
-        if (validEffort(next.reasoningEffort)) reasoningEffort = next.reasoningEffort;
+        updateReasoningEffort(next.reasoningEffort);
         emit({type:"member_model_applied", model:next.model, reasoningEffort:next.reasoningEffort});
       }
       return await originalPrepareRequest?.({...request,model:session.model}, signal);
@@ -1209,7 +1223,7 @@ async function bindSession(session) {
     try {
       const data = await recoverContext({session,request,signal,messagesApi,
         route:config.models.find(m=>m.id===session.model.id),archive:archiveToolsActive(session),
-        before:activeCompaction.before ?? 0,configurePayload});
+        before:activeCompaction.before ?? 0,configurePayload,getEffort:compactionEffort});
       await policy.committed();
       publishCompaction({...activeCompaction,...data,state:"success"});
       publishContext();
@@ -1223,6 +1237,7 @@ async function bindSession(session) {
   });
   const policy = registerPolicy(session, {
     api:compactionApi,config:()=>config,refresh:publishContext,
+    getEffort:compactionEffort,
     beforeCompact:userHooks.beforeCompact,
     archiveAvailable: () => archiveToolsActive(session),
     resolveArchiveRef: message => getSessionArchive(session.sessionManager)?.resolveArchiveRef(message),
@@ -1950,7 +1965,7 @@ async function init(input, testExtensions = []) {
   if (input.pluginSessionPolicy) permissionPolicy = {...permissionPolicy,
     allowedTools: sideWorker ? [...input.pluginSessionPolicy.allowedTools, SPEC_MAIN_CHAT] : input.pluginSessionPolicy.allowedTools, pluginApprovalRequired: input.pluginSessionPolicy.mode === 'ask', dangerousAllowed: false};
   configureUmekoDocs({directory: input.docsDir || join(input.agentDir, "cache", "umeko-docs"), models: input.models});
-  reasoningEffort = validEffort(input.reasoningEffort) ? input.reasoningEffort : "off";
+  updateReasoningEffort(input.reasoningEffort,true);
   asyncAutoCompactionEnabled = input.agent?.asyncAutoCompaction === true;
   setGateway(input.gateway);
   configureGatewayFetch(input.gateway);
@@ -2829,7 +2844,7 @@ async function promptWithInterrupts(first) {
       else throw new Error("远程工作目录的命令执行暂不可用");
       return;
     }
-    if (validEffort(next.reasoningEffort)) reasoningEffort = next.reasoningEffort;
+    updateReasoningEffort(next.reasoningEffort);
     await selectModel(next.model || first.model, stopSignal);
     if (cancelled()) return;
     emit({type:"active_model",model:runtime.session.model.id});
@@ -3251,7 +3266,7 @@ async function executeInContext(input, replay) {
   }
   if (input.type === "subagent-command") { await subagents.command(input); return; }
   if (input.type === "reasoning_effort") {
-    if (validEffort(input.value)) reasoningEffort = input.value;
+    updateReasoningEffort(input.value);
     return;
   }
   if (["follow-up", "native-steer", "steer", "promote-queue", "edit-queue", "delete-queue", "steer-queued", "terminal-follow-up", "terminal-steer"].includes(input.type)) {
@@ -3454,7 +3469,7 @@ async function executeInContext(input, replay) {
   let notificationError;
   let snapshotForked = false;
   try {
-    if (validEffort(input.reasoningEffort)) reasoningEffort = input.reasoningEffort;
+    updateReasoningEffort(input.reasoningEffort);
     if (!runtime) {
       if (!input.gateway || !input.token || !Array.isArray(input.models)) throw new Error("Pi 尚未完成初始化，请重新加载会话后重试");
       coldWidgets = {owner:run, inputs:[]};

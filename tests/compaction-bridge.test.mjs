@@ -12,12 +12,12 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const release = join(root,"runtime/releases/coding-1.5.2");
 const profile = process.env.UMEKO_COMPACTION_TEST_ROOT || "C:/UmekoTests/pr3-direction-20261029";
 
-async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryError=false, plans=[], limits=null}={}) {
+async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryError=false, plans=[], limits=null, keepRecentTokens=100}={}) {
   mkdirSync(profile,{recursive:true});
   const temp = mkdtempSync(join(profile,"bridge-"));
   const agentDir = join(temp,"agent");
   mkdirSync(join(agentDir,"extensions"),{recursive:true});
-  writeFileSync(join(agentDir,"settings.json"),JSON.stringify({compaction:{reserveTokens:16384,keepRecentTokens:100}}));
+  writeFileSync(join(agentDir,"settings.json"),JSON.stringify({compaction:{reserveTokens:16384,keepRecentTokens}}));
   writeFileSync(join(agentDir,"extensions/probe.js"),`export default pi => {
     pi.registerCommand("probe-compaction", {description:"test settings",handler:async (_args,ctx) => ctx.ui.notify(JSON.stringify({model:ctx.model.id,compaction:pi.getSettings().compaction}))});
     ${hook}
@@ -27,6 +27,7 @@ async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryE
   const server = createServer(async (req,res) => {
     let raw=""; for await (const chunk of req) raw+=chunk;
     const body=JSON.parse(raw); calls.push(body);
+    if (Object.hasOwn(body,"_umeko_compaction")) server.emit("summaryRequest",body);
     const summary = !body.tools?.length;
     if (limits) {
       const used = Math.ceil(Buffer.byteLength(JSON.stringify(body.messages))/4);
@@ -63,7 +64,7 @@ async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryE
     lines=createInterface({input:process.stdout})[Symbol.asyncIterator]();
   };
   const send=payload=>process.stdin.write(JSON.stringify(payload)+"\n");
-  const command=async (payload,{errors=false}={}) => {
+  const command=async (payload,{errors=false,until=event=>event.type==="done"}={}) => {
     send(payload); const events=[];
     for (;;) {
       let timer;
@@ -71,7 +72,7 @@ async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryE
       clearTimeout(timer);
       assert.ok(!next.done,"Bridge exited: "+stderr);
       const event=JSON.parse(next.value); events.push(event);
-      if(event.type==="done")break;
+      if(until(event))break;
     }
     if(!errors)assert.deepEqual(events.filter(e=>e.type==="error"),[],JSON.stringify(events));
     return events;
@@ -89,7 +90,17 @@ async function fixture(t, {autoCompaction=false, hook="", legacy=false, summaryE
       {type:"custom",customType:"umeko-compaction",id:"old-receipt",parentId:"old-user",timestamp:stamp,data:{version:1,mode:"manual",before:200,after:100,afterEstimated:true}}];
     writeFileSync(init.sessionFile,entries.map(JSON.stringify).join("\n")+"\n");
   }
-  return {calls,command,send,init,restart:async()=>{await stop();start();}};
+  const summaryRequest=async()=>calls.find(c=>Object.hasOwn(c,"_umeko_compaction")) ??
+    (await once(server,"summaryRequest",{signal:AbortSignal.timeout(15000)}))[0];
+  return {calls,command,send,init,summaryRequest,restart:async()=>{await stop();start();}};
+}
+
+function assertCompactionRequest(body, effort) {
+  assert.equal(body._umeko_auxiliary,true);
+  assert.equal(body._umeko_compaction,effort);
+  for (const field of ["_umeko_reasoning_effort","reasoning_effort","enable_thinking"]) {
+    assert.ok(!Object.hasOwn(body,field), "Unexpected chat field on summary: "+field);
+  }
 }
 
 function lifecycle(events, mode, terminal) {
@@ -119,6 +130,7 @@ test("manual lifecycle preserves native settings, summary, original position, re
   assert.ok(result.before>0&&result.after>0);assert.equal(result.afterEstimated,true);
   assert.equal(result.summary,"NATIVE_SUMMARY_FIXTURE");assert.equal(result.error,"");
   assert.ok(f.calls.filter(c=>!c.tools?.length).some(c=>JSON.stringify(c.messages).includes("PRESERVE_EXACT_COMPACTION_MARKER")));
+  assertCompactionRequest(f.calls.at(-1),"");
   const state=output.find(e=>e.type==="state");
   const rows=state.messages.filter(m=>m.compaction?.eventId===result.eventId);
   assert.equal(rows.length,1);assert.equal(rows[0].entryId,start.entryId);assert.equal(rows[0].timestamp,start.timestamp);
@@ -129,6 +141,8 @@ test("manual lifecycle preserves native settings, summary, original position, re
   assert.ok(entries.findIndex(e=>e.id===start.entryId)<entries.findIndex(e=>e.type==="compaction"));
   assert.equal(f.calls.find(c=>c.tools?.length).max_tokens,32768);
   await f.command({type:"prompt",text:"after compaction"});
+  assert.ok(!Object.hasOwn(f.calls.at(-1),"_umeko_compaction"));
+  assert.equal(f.calls.at(-1)._umeko_reasoning_effort,"off");
   assert.ok(!JSON.stringify(f.calls).includes(result.eventId),"Timeline metadata leaked into model context");
   await f.restart();
   const resumed=await f.command({...f.init,sessionFile:state.session.file});
@@ -149,11 +163,12 @@ test("automatic lifecycle follows native effective window and adds no model inpu
   const f=await fixture(t,{autoCompaction:true});await f.command(f.init);
   const native=await f.command({type:"prompt",model:"wide",text:"older automatic history ".repeat(1000)});
   assert.ok(!native.some(e=>e.type==="compaction_event"),"Obsolete threshold still changes native auto policy");
-  const events=await f.command({type:"prompt",model:"small",text:"recent automatic history ".repeat(80)});
+  const events=await f.command({type:"prompt",model:"small",reasoningEffort:"high",text:"recent automatic history ".repeat(80)});
   const [start,result]=lifecycle(events,"auto","success");
   assert.ok(result.before>0&&result.after>0);assert.match(result.summary,/NATIVE_SUMMARY_FIXTURE$/);
   assert.equal(f.calls.filter(c=>c.tools?.length).length,2,"Timeline triggered an extra model reply");
   assert.equal(f.calls.filter(c=>!c.tools?.length).length,1,"Timeline caused repeated summarization");
+  assertCompactionRequest(f.calls.find(c=>!c.tools?.length),"high");
   assert.ok(!JSON.stringify(f.calls).includes(result.eventId));
   const rows=events.find(e=>e.type==="state").messages.filter(m=>m.compaction?.eventId===result.eventId);
   assert.equal(rows.length,1);assert.equal(rows[0].entryId,start.entryId);
@@ -179,19 +194,44 @@ test("desktop public hook replays the exact healed OpenAI prefix and output limi
   Object.assign(f.init.models[0],{providerApi:"openai",wireApi:"openai",prefixCacheMode:"automatic"});
   await f.command(f.init);
   await f.command({type:"prompt",text:"older ".repeat(1000)});
-  await f.command({type:"prompt",text:"latest ".repeat(80)});
+  await f.command({type:"prompt",text:"latest ".repeat(80),reasoningEffort:"low"});
   const prior=f.calls.at(-1);
+  f.send({type:"reasoning_effort",value:"high"});
   const output=await f.command({type:"compact",customInstructions:"KEEP_HANDOFF"});
   lifecycle(output,"manual","success");
   const summary=f.calls.at(-1);
   assert.ok(prior._umeko_image_session);
   assert.equal(prior._umeko_auxiliary,undefined);
-  assert.equal(summary._umeko_auxiliary,true);
+  assert.equal(prior._umeko_reasoning_effort,"low");
+  assert.equal(prior.reasoning_effort,"low");
+  assertCompactionRequest(summary,"high");
+  assert.equal(summary._umeko_image_session,prior._umeko_image_session);
   assert.ok(summary.tools?.length, "expected cached summary with tools");
   assert.deepEqual(summary.messages.slice(0,-1),prior.messages);
   assert.deepEqual(summary.tools,prior.tools);
   assert.equal(summary.max_tokens,prior.max_tokens);
   assert.match(JSON.stringify(summary.messages.at(-1)),/KEEP_HANDOFF/);
+});
+
+test("rejected cached tool call falls back to both Pi split summaries with the latest effort", async t=>{
+  const plans=[];
+  const f=await fixture(t,{plans,keepRecentTokens:1});
+  Object.assign(f.init.models[0],{providerApi:"openai",prefixCacheMode:"automatic"});
+  await f.command(f.init);
+  await f.command({type:"prompt",text:"older ".repeat(1000)});
+  await f.command({type:"prompt",text:"latest ".repeat(80),reasoningEffort:"high"});
+  const prior=f.calls.length;
+  // The bridge must decline to execute a tool from a replayed summary. Keeping
+  // only the final assistant message forces Pi to serialize both history and prefix.
+  plans.push({plan:[{step:"must not be executed",status:"in_progress"}]});
+  const events=await f.command({type:"compact",reasoningEffort:"off"});
+  const [,receipt]=lifecycle(events,"manual","success");
+  const calls=f.calls.slice(prior);
+  assert.match(receipt.summary,/Turn Context \(split turn\)/);
+  assert.equal(calls.length,3);
+  assert.ok(calls[0].tools?.length);
+  assert.ok(calls.slice(1).every(c=>!c.tools?.length));
+  for (const call of calls) assertCompactionRequest(call,"off");
 });
 
 test("live compaction selection bypasses the main wire cache and resetting restores it", async t=>{
@@ -204,11 +244,38 @@ test("live compaction selection bypasses the main wire cache and resetting resto
     await f.command({type:"prompt",text:"latest ".repeat(80)});
     assert.equal(f.calls.at(-1).model,"wide");
     f.send({type:"compaction_model",selection});
-    lifecycle(await f.command({type:"compact"}),"manual","success");
+    lifecycle(await f.command({type:"compact",reasoningEffort:"high"}),"manual","success");
     assert.equal(f.calls.at(-1).model,selection ? "small" : "wide");
-    assert.equal(f.calls.at(-1)._umeko_auxiliary,true);
+    assertCompactionRequest(f.calls.at(-1),selection ? "" : "high");
     assert.equal(!!f.calls.at(-1).tools?.length,!selection);
   }
+});
+
+test("an idle resident child applies its new model and effort before manual compaction", async t=>{
+  const f=await fixture(t,{legacy:true});
+  // Generate the native child transcript through the same prepared Pi bridge.
+  const {sessionFile,...childInit}=f.init;
+  await f.command(childInit);
+  await f.command({type:"prompt",text:"child history ".repeat(1000)});
+  const child=await f.command({type:"prompt",text:"recent child history ".repeat(80)});
+  const outputFile=child.find(e=>e.type==="state").session.file;
+  await f.restart();
+  const id="resident-child";
+  const entry={type:"custom",id:"child-record",parentId:"old-receipt",timestamp:new Date().toISOString(),
+    customType:"umeko-subagent",data:{version:1,tool:{id:"subagent:"+id,name:"subagent",
+      subagent:{id,type:"Explore",status:"completed",outputFile}}}};
+  writeFileSync(sessionFile,JSON.stringify(entry)+"\n",{flag:"a"});
+  await f.command({...f.init,reasoningEffort:"low"});
+  const action=(action,options={},until=e=>e.type==="subagent_command" && e.requestId===action)=>
+    f.command({type:"subagent-command",action,id,requestId:action,...options},{until});
+  await action("watch",{},e=>e.type==="subagent_usage" && e.id===id && e.usage.model==="wide");
+  assert.equal((await action("set-model",{model:"small",effort:"high"})).at(-1).ok,true);
+  const prior=f.calls.length;
+  const reply=(await action("compact")).at(-1);
+  assert.equal(reply.ok,true,reply.message);
+  assert.equal(f.calls.length,prior+1);
+  assert.equal(f.calls.at(-1).model,"small");
+  assertCompactionRequest(f.calls.at(-1),"high");
 });
 
 test("automatic compaction uses the stored selection but the main model threshold", async t=>{
@@ -217,9 +284,10 @@ test("automatic compaction uses the stored selection but the main model threshol
   f.init.compactionModel={provider:"summary",alias:"wide"};
   await f.command(f.init);
   await f.command({type:"prompt",text:"older history ".repeat(1000)});
-  const result=await f.command({type:"prompt",model:"small",text:"recent history ".repeat(80)});
+  const result=await f.command({type:"prompt",model:"small",reasoningEffort:"high",text:"recent history ".repeat(80)});
   lifecycle(result,"auto","success");
   assert.deepEqual(f.calls.map(c=>c.model),["wide","small","wide"]);
+  assertCompactionRequest(f.calls.at(-1),"");
 });
 
 test("a missing pinned provider never reroutes the summary to a reused alias", async t=>{
@@ -246,6 +314,22 @@ test("a wide session starts a real checkpoint at settlement with async disabled"
   assert.ok(answer>=0 && start>answer,JSON.stringify(events.map(e=>[e.type,e.state,e.role])));
   assert.equal(events[start].threshold,47000);
   assert.equal(events[start].contextWindow,1048576);
+  assertCompactionRequest(await f.summaryRequest(),"");
+});
+
+test("warm precomputation uses its own chat effort below the commit threshold", async t=>{
+  const f=await fixture(t,{autoCompaction:true});
+  Object.assign(f.init.models[1],{contextWindow:1048576,providerApi:"openai",prefixCacheMode:"automatic",cacheTtlSec:3600});
+  f.init.agent.asyncAutoCompaction=true;
+  f.init.agent.compaction={targetWindow:123000,precomputeCompactionEnabled:true};
+  await f.command(f.init);
+  await f.command({type:"prompt",text:"earlier context ".repeat(1000)});
+  const events=await f.command({type:"prompt",text:"next question ".repeat(80),model:"small",reasoningEffort:"high"});
+  const staged=events.find(e=>e.type==="async_compaction" && e.state==="running");
+  assert.ok(staged && staged.before<staged.threshold);
+  const summary=await f.summaryRequest();
+  assert.equal(summary.model,"small");
+  assertCompactionRequest(summary,"high");
 });
 
 for (const single of [true,false]) test("emergency recovery verifies and resumes "+(single?"one huge input":"history after a gateway limit decrease"),async t=>{
@@ -258,7 +342,7 @@ for (const single of [true,false]) test("emergency recovery verifies and resumes
   const {id,file}=failed.find(e=>e.type==="state").session;
   const original=readFileSync(file,"utf8");
   const n=f.calls.length;
-  const events=await f.command({type:"compact",recovery:{id,window:0}},{errors:true});
+  const events=await f.command({type:"compact",reasoningEffort:"high",recovery:{id,window:0}},{errors:true});
   const receipt=events.filter(e=>e.type==="compaction_event").at(-1);
   assert.equal(receipt.state,"success",JSON.stringify(receipt));
   assert.equal(receipt.window,limits.cap);
@@ -266,8 +350,12 @@ for (const single of [true,false]) test("emergency recovery verifies and resumes
   const summaries=f.calls.slice(n,-1);
   assert.ok(summaries.length>2);
   assert.ok(summaries.every(c=>!c.tools?.length && c.messages[0].role==="system" && c.messages[0].content.includes("checkpoint")));
+  for (const summary of summaries) assertCompactionRequest(summary,"high");
   const probe=f.calls.at(-1);
   assert.equal(probe._umeko_auxiliary,true);
+  assert.equal(probe._umeko_reasoning_effort,"high");
+  assert.equal(probe.reasoning_effort,"high");
+  assert.ok(!Object.hasOwn(probe,"_umeko_compaction"));
   assert.ok(probe.tools?.length && probe.messages[0].role==="system");
   assert.match(JSON.stringify(probe.messages),/Connectivity check only/);
   assert.doesNotMatch(JSON.stringify(probe.messages),/original-intent-/);
