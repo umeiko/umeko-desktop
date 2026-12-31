@@ -97,7 +97,32 @@ class SidebarStreamTests(unittest.TestCase):
         self.assertEqual(self.sessions()[1]["lastRunAt"], 1766650000000)
         c._sessions[1]["history"][0]["timestamp"] += 5000
         c._publish_stream()
-        self.assertEqual(self.sessions()[1]["lastRunAt"], 1766650005000)
+        self.assertEqual([row["id"] for row in self.sessions()], ["b", "a"])
+        self.assertEqual(self.sessions()[0]["lastRunAt"], 1766650005000)
+
+    def test_background_prompt_moves_once_without_disturbing_active_chat(self):
+        c = self.c
+        c._view.draft = "unfinished follow-up"
+        other = c._new_view()
+        other.id, other.phase, other.action = "b", "loading", "prompt"
+        other.workspace = self.project["path"]
+        other.prompt_started, other.prompt_started_at = 100.0, 1766650005000
+        c._pool.touch(other)
+        c._publish_stream()
+        self.assertEqual([row["id"] for row in self.sessions()], ["b", "a"])
+        other.phase = "running"
+        c._publish_stream()
+        with patch.object(c, "_project_rows", wraps=c._project_rows) as build:
+            for text in ("one", "two", "three"):
+                other.messages.append({"role": "assistant", "text": text})
+                c._publish_stream()
+            build.assert_not_called()
+        with patch("app.controller_runtime.time.time", return_value=1766650012.0):
+            c._handle_pi_event(other, {"type": "done"})
+        self.assertEqual([(row["id"], row["selected"]) for row in self.sessions()], [("b", False), ("a", True)])
+        self.assertEqual(self.sessions()[0]["lastRunAt"], 1766650012000)
+        self.assertEqual(c._view.draft, "unfinished follow-up")
+        self.assertEqual(c.messageModel.message(0)["text"], "start")
 
     def test_stream_indexes_records_once_and_tracks_removal(self):
         c = self.c

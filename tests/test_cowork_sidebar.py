@@ -120,6 +120,24 @@ class CoworkSidebarTests(unittest.TestCase):
         self.assertEqual(self.kinds(cowork.rows, 'office')[-1], ('coworkMore', '查看全部（7）'))
         self.assertIn(pinned, {row['id'] for row in cowork.rows})
 
+    def test_recent_activity_promotes_hidden_sessions_in_both_views(self):
+        controller = self.start()
+        cowork = controller.cowork
+        office = self.instance(cowork, 'office', '文档生成', self.folder('docs'))
+        ids = [self.session(controller, office, str(i), lastRunAt=1766650000000 - i * 1000) for i in range(6)]
+        pinned = self.session(controller, office, '置顶', pinned=True)
+        pinned2 = self.session(controller, office, '置顶二', pinned=True, lastRunAt=1766650003000)
+
+        def shown(rows):
+            return [row['id'] for row in rows if row['kind'] == 'session']
+
+        cowork.refresh_rows()
+        self.assertEqual(shown(cowork.rows), [pinned, pinned2, *ids[:5]])
+        controller.store.data['sessionMeta'][ids[-1]]['lastRunAt'] += 6000
+        cowork.refresh_rows()
+        self.assertEqual(shown(cowork.rows), [pinned, pinned2, ids[-1], *ids[:4]])
+        self.assertEqual(shown(cowork.recent), [pinned, pinned2, ids[-1], *ids[:5]])
+
     def test_time_view_rows_of_custom_features_carry_the_first_letter(self):
         controller = self.start()
         cowork = controller.cowork

@@ -1423,6 +1423,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             # Legacy inline histories also supply mutable activity timestamps.
             if sid in visible and (sid in records or session.get("messages") or session.get("history")):
                 flags[sid] = self._session_row_flags(sid, session, records.get(sid))
+            elif sid in records and records[sid].prompt_started_at:
+                # A background turn can bring a hidden session into the visible list.
+                flags[sid] = (records[sid].phase, records[sid].prompt_started_at)
         # Lists and their entries are edited in place. Copy only on a full
         # refresh, never per text delta. lastTurn is itself a mutable mapping.
         if snapshot:
@@ -1872,7 +1875,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
         self._job("session-run-times", scan)
 
-    def _session_last_run_at(self, session_id, *, session=None, record=None, meta=None):
+    def _session_last_run_at(self, session_id, *, session=None, record=None, meta=None, queue_backfill=True):
         if not session_id:
             return 0
         if meta is None:
@@ -1915,7 +1918,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                     if cached[1] >= 0:
                         return 0
                 else:
-                    self._queue_run_time_backfill(session_id, file_path)
+                    if queue_backfill:
+                        self._queue_run_time_backfill(session_id, file_path)
                     return 0
         if isinstance(session, dict):
             for key in ("fileModifiedAt", "modifiedAt", "updatedAt"):
@@ -1933,7 +1937,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                        else next((s for s in sessions_list if isinstance(s, dict) and s.get('id') == session_id), None))
         return self._session_row_flags(session_id, session_row, record)
 
-    def _session_row_flags(self, session_id, session_row, record):
+    def _session_row_flags(self, session_id, session_row, record, *, last_run_at=None):
         store = getattr(self, "store", None)
         store_data = getattr(store, "data", {}) if store is not None else {}
         meta = store_data.get("sessionMeta", {}).get(session_id, {}) if isinstance(store_data, dict) else {}
@@ -1950,7 +1954,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             elif isinstance(status.get('startedAt'), (int, float)) and status['startedAt'] > 0:
                 started_at = int(round(status['startedAt']))
                 record.prompt_started_at = started_at
-        last_run_at = self._session_last_run_at(session_id, session=session_row, record=record, meta=meta)
+        if last_run_at is None:
+            last_run_at = self._session_last_run_at(session_id, session=session_row, record=record, meta=meta)
         mgmt_jobs = getattr(self, "_management_jobs", ())
         session_files = getattr(self, "_session_files", None)
         pending_files = getattr(session_files, "pending", ()) if session_files is not None else ()
@@ -2667,19 +2672,32 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             removed = bool(key and hashlib.sha256(key.encode("utf-8", errors="replace")).hexdigest()[:16] in self.store.data['removedProjects'])
             archived = bool(meta.get('archived') or project.get('archived') or removed)
             if archived == self._show_archived:
-                item = {**session, "pinned": bool(meta.get("pinned")), "archived": archived, 'projectId': project.get('id', '')}
+                rank = meta.get("sidebarOrder")
+                item = {**session, "pinned": bool(meta.get("pinned")), "archived": archived, 'projectId': project.get('id', ''),
+                        "manualRank": rank if type(rank) in (int, float) and rank >= 0 else -1}
                 visible_sessions.append(item)
                 if workspace:
                     by_workspace.setdefault(key, []).append(item)
-        visible_sessions.sort(key=lambda s: not s["pinned"])
-        def _sidebar_order(session_id):
-            entry = metadata.get(session_id)
-            order = entry.get("sidebarOrder", -1) if isinstance(entry, dict) else -1
-            return order if type(order) in (int, float) else -1
-        for children in by_workspace.values():
-            # Unranked (including newly created) sessions retain catalog order
-            # above manually ordered peers within their pin group.
-            children.sort(key=lambda s: (not s["pinned"], _sidebar_order(s["id"])))
+        records = self._sidebar_records()
+        known_times = {}
+
+        def recent_key(session):
+            if session["pinned"]:
+                return (0, session["manualRank"])
+            sid = session["id"]
+            record = records.get(sid)
+            # A sent prompt already has a stable start time while Pi is loading.
+            # Opening a transcript or editing a draft must not promote the row.
+            if record and record.prompt_started_at and (record.phase == "running" or record.prompt_started is not None):
+                return (1, -record.prompt_started_at)
+            # Reuse the elapsed label's timestamp sources. Only visible labels
+            # should queue missing JSONL timestamps for asynchronous backfill.
+            timestamp = self._session_last_run_at(sid, session=session, record=record,
+                                                  meta=metadata.get(sid, {}), queue_backfill=False)
+            if timestamp:
+                known_times[sid] = timestamp
+            return (1, -timestamp)
+
         def _remote_display_title(project):
             raw_path = str(project.get("remotePath") or "").strip()
             if not raw_path:
@@ -2692,8 +2710,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             parts = [part for part in re.split(r"[\\/]+", trimmed) if part]
             return parts[-1] if parts else raw_path
 
-        records = self._sidebar_records()
-
         def session_row(session, project_id):
             sid = session["id"]
             return {
@@ -2702,7 +2718,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 "kind": "session", "projectId": project_id, "pinned": session["pinned"],
                 "archived": session["archived"], "selected": self._view.id == sid,
                 "externalPi": session.get("runtime") == "external-pi" or metadata.get(sid, {}).get("runtime") == "external-pi",
-                **self._session_row_flags(sid, session, records.get(sid)),
+                **self._session_row_flags(sid, session, records.get(sid), last_run_at=known_times.get(sid)),
             }
 
         def _append_project_group(group_projects):
@@ -2713,8 +2729,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 if self._show_archived and not children and not project.get('archived'):
                     continue
                 collapsed = project["id"] in self._collapsed_projects
+                manual = any(not s["pinned"] and s["manualRank"] >= 0 for s in children)
+                if not collapsed and manual:
+                    # Keep new, unranked sessions above the saved order within each pin group.
+                    children.sort(key=lambda s: (not s["pinned"], s["manualRank"]))
+                elif not collapsed:
+                    children.sort(key=recent_key)
                 is_remote = bool(project.get("environment") and project.get("remotePath"))
                 row = {**project, "kind": "project", "title": project["name"], "collapsed": collapsed, "pinned": bool(project.get("pinned")),
+                       "manualSessionOrder": manual,
                        "isRemote": is_remote,
                        "remoteHost": project.get("remoteHost", ""),
                        "remotePath": project.get("remotePath", ""),
@@ -2750,6 +2773,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 rows.pop()
         ungrouped = [s for s in visible_sessions if s["id"] not in grouped]
         if ungrouped:
+            ungrouped.sort(key=recent_key)
             rows.append({"id": "ungrouped", "kind": "label", "title": "其他会话", "selected": False})
             rows.extend(session_row(s, s["projectId"]) for s in ungrouped)
         self._project_session_ids = project_session_ids
@@ -2800,6 +2824,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         item = next((p for p in self.store.data["projects"] if p["id"] == item_id), None) if kind == "project" else self.store.data["sessionMeta"].setdefault(item_id, {})
         if item is not None:
             item["pinned"] = not item.get("pinned", False)
+            if kind == "session":
+                # Drag ranks belong to a single pin group.
+                item.pop("sidebarOrder", None)
             self.store.save()
             self.chatChanged.emit()
 
@@ -3205,6 +3232,28 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 if item.get('databaseUsage') in ('turn_ref', 'library'):
                     item['indexing'] = True
         return items
+
+    @Slot(str, result=bool)
+    def sortProjectByRecent(self, project_id):
+        project = next((p for p in self.store.data["projects"] if p["id"] == project_id), None)
+        if not project or self._show_archived or project.get("archived"):
+            return False
+        key = os.path.normcase(project["path"])
+        metadata = self.store.data["sessionMeta"]
+        changed = False
+        for session in self._sessions:
+            if not isinstance(session, dict) or session.get("cowork"):
+                continue
+            meta = metadata.get(session.get("id"))
+            if (not isinstance(meta, dict) or meta.get("archived") or meta.get("pinned")
+                    or "sidebarOrder" not in meta or self._project_workspace_key(session.get("workspace")) != key):
+                continue
+            del meta["sidebarOrder"]
+            changed = True
+        if changed:
+            self.store.save()
+            self.chatChanged.emit()
+        return changed
 
     @Slot(str, str, str, bool, result=bool)
     def reorderProjectSession(self, project_id, session_id, target_id, after):
