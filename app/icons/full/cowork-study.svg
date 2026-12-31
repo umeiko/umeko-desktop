@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <defs>
+    <linearGradient id="cover" x2=".8" y2="1">
+      <stop stop-color="#10bc88"/><stop offset="1" stop-color="#00755c"/>
+    </linearGradient>
+    <linearGradient id="left" x2="1" y2=".42">
+      <stop stop-color="#79edaf"/><stop offset="1" stop-color="#1eb886"/>
+    </linearGradient>
+    <linearGradient id="right" x2=".93" y2=".5">
+      <stop stop-color="#50dfa7"/><stop offset="1" stop-color="#12ae80"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#cover)" d="M2 11q0-2 2-2h24q2 0 2 2v13q0 2-2 2c-4-.3-7 .4-10.7 2a3.6 3.6 0 0 1-2.6 0C11 26.4 8 25.7 4 26q-2 0-2-2Z"/>
+  <path fill="#ecfff2" d="M4.3 8.4c5 0 8 1.2 11.7 4 3.7-2.8 6.7-4 11.7-4v15.3c-5 0-8.2 1-11.7 3-3.5-2-6.7-3-11.7-3Z"/>
+  <path fill="url(#left)" d="M5.5 7.2q0-1.5 1.5-1.3c3.7.5 6.9 2.5 9 5v14.6c-2.7-2.5-6.5-3.6-10.5-4Z"/>
+  <path fill="url(#right)" d="M16 10.9c2.1-2.5 5.3-4.5 9-5q1.5-.2 1.5 1.3v14.3c-4 .4-7.8 1.5-10.5 4Z"/>
+  <path fill="#ffb321" stroke="#fff6d3" stroke-width="1" stroke-linejoin="round" d="M22 1.6c1.2 4.2 2 5 6.2 6.2-4.2 1.2-5 2-6.2 6.2-1.2-4.2-2-5-6.2-6.2 4.2-1.2 5-2 6.2-6.2Z"/>
+</svg>

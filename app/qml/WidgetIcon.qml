@@ -46,7 +46,8 @@ Item {
         objectName: "widgetCustomImage"
         anchors.fill: parent
         lineSource: root.customSource
-        colorSource: root.plugin.builtin ? "" : (root.plugin.colorIconSource || "")
+        assetName: root.plugin.builtin ? (root.assetName || root.sourceStem) : ""
+        originalColorSource: root.plugin.builtin ? "" : (root.plugin.colorIconSource || "")
         tintSource: root.plugin.builtin ? (root.plugin.tintIconSource || Artwork.tintPath(root.assetName)) : ""
         tone: root.resolvedTone
         softTint: !!root.plugin.builtin && root.resolvedTone !== ""

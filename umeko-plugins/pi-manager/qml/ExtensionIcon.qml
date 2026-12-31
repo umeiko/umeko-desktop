@@ -5,6 +5,7 @@ Rectangle {
     id: root
     required property var colors
     property bool lineIcons: false
+    property string artwork: ""
     property string iconName: "package"
     readonly property string resolvedName: ["codemode", "tool-search", "mcp", "chatbox", "umeko-control", "background-jobs", "subagents"].indexOf(iconName) >= 0 ? iconName : "package"
     readonly property bool hasTintVariant: ["background-jobs", "chatbox", "package", "subagents", "umeko-control"].indexOf(resolvedName) >= 0
@@ -31,9 +32,9 @@ Rectangle {
         visible: root.iconName !== "code"
         anchors.centerIn: parent
         width: Math.round(parent.width * 0.58); height: width
-        source: "assets/extensions/" + (!root.lineIcons && root.hasTintVariant ? "tint/" : "") + root.resolvedName + ".svg"
+        source: root.artwork || ("assets/extensions/" + (!root.lineIcons && root.hasTintVariant ? "tint/" : "") + root.resolvedName + ".svg")
         fillMode: Image.PreserveAspectFit
         sourceSize: width > 0 && height > 0 ? Qt.size(width, height) : Qt.size(64, 64)
-        color: root.lineIcons ? (root.colors.accent || root.colors.ink) : root.softColor
+        color: root.artwork ? "transparent" : root.lineIcons ? (root.colors.accent || root.colors.ink) : root.softColor
     }
 }

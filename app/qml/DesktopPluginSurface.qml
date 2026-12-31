@@ -60,6 +60,7 @@ FocusScope {
         })
         readonly property var theme: themeTokens
         readonly property bool lineIcons: Theme.lineIcons
+        function extensionIcon(name) { return Theme.activeIcons["extension-" + name] || "" }
         readonly property real scale: Theme.fontScale
         readonly property string language: I18n.language
         readonly property string revealPath: root.page.selection || ""

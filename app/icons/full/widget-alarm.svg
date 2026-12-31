@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <defs>
+    <linearGradient id="dial" x1=".3" x2=".7" y2="1">
+      <stop stop-color="#20d6e3"/><stop offset="1" stop-color="#2272ec"/>
+    </linearGradient>
+    <linearGradient id="bell" x2=".2" y2="1">
+      <stop stop-color="#ffcc47"/><stop offset="1" stop-color="#ff8023"/>
+    </linearGradient>
+  </defs>
+  <path d="m9 24-3 4.7M23 24l3 4.7" stroke="#2e56be" stroke-width="3.4" stroke-linecap="round"/>
+  <path fill="url(#bell)" d="M2.5 12.5A6.2 6.2 0 0 1 12 4Zm27 0A6.2 6.2 0 0 0 20 4Z"/>
+  <circle cx="16" cy="17.5" r="12.5" fill="url(#dial)"/>
+  <path d="M16 10.5v7l4.5 2.5" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

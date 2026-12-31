@@ -338,11 +338,10 @@ with ExitStack() as mocks:
         backend.setFontScale(1)
         settle()
 
-        for style, other in (("line", "color"), ("color", "line")):
-            signal("iconStyle_" + style, "clicked")
+        for index, style in ((0, "line"), (2, "full"), (1, "color")):
+            signal("iconStylePicker", "activated", Q_ARG(int, index))
             assert backend.iconStyle == style
-            assert find("iconStyle_" + style).property("checked")
-            assert not find("iconStyle_" + other).property("checked")
+            assert find("iconStylePicker").property("currentIndex") == index
 
         heights = {}
         for setting, percent in (("standard", 120), ("compact", 100), ("relaxed", 150)):

@@ -292,7 +292,10 @@ class UnifiedIconSystemTests(unittest.TestCase):
                 problems[rel] = ["stroke geometry diverged from outline twin"]
         self.assertEqual(problems, {})
 
-    def test_no_legacy_glossy_color_assets_or_references(self):
+    def test_full_color_is_separate_from_outline_and_tint_directories(self):
+        # The opt-in Full Color pack lives centrally in app/icons/full. Never
+        # let old per-widget color paths leak into Outline or Soft Tint.
+        self.assertTrue((ICONS / 'full/sidebar-folder.svg').is_file())
         legacy_dirs = [
             ICONS / "color",
             PLUGINS / "change-review/assets/color",

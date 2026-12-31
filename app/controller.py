@@ -406,6 +406,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def iconStyle(self):
         return self.store.data['ui']['iconStyle']
 
+    @Property(QObject, constant=True)
+    def iconPacks(self):
+        return self._icon_packs
+
     @Property(bool, notify=desktopSettingsChanged)
     def webviewAvailable(self):
         from .webview import configuration
@@ -608,6 +612,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._startup_scheduler.phase2ReadyChanged.connect(self.startupPhase2ReadyChanged)
         self._app_about = AppAbout(self)
         self.store = Store(location=data_location)
+        from .icon_packs import IconPacks
+        self._icon_packs = IconPacks(self)
         self.user_hooks = UserHooks(self)
         self._imported_fonts = []
         if isinstance(QGuiApplication.instance(), QGuiApplication):

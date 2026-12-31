@@ -513,7 +513,7 @@ class PreferencesMixin:
 
     @Slot(str)
     def setIconStyle(self, style):
-        if style not in ('color', 'line') or style == self.iconStyle:
+        if style not in ('color', 'line', 'full') or style == self.iconStyle:
             return
         self.store.data['ui']['iconStyle'] = style
         self.appearanceChanged.emit()
