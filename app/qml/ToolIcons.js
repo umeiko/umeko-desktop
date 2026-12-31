@@ -21,6 +21,8 @@ const artwork = {
     pi_commands: "tool-pi",
     run_pi_command: "tool-pi",
     remote_files: "tool-remote-files",
+    local_files: "folder",
+    local_command: "file-shell",
     remote_network: "settings-provider",
     remote_command: "tool-remote-command",
     background_job: "tool-job",

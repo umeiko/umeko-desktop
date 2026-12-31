@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs as NativeDialogs
 import "remoteConnectionStatus.js" as RemoteStatus
 
 Rectangle {
@@ -293,6 +294,52 @@ Rectangle {
             visible: card.expanded
             spacing: 10
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !card.confirming
+                spacing: 6
+                Text {
+                    text: I18n.t("访问本机")
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); color: Theme.ink
+                }
+                HelpButton {
+                    help: I18n.t("仅用于此主机的远程会话和子智能体。指定目录允许在目录内操作文件，仍遵守会话权限。执行本机命令始终需要单独确认，命令可能访问目录外的内容。")
+                }
+                Item { Layout.fillWidth: true }
+                Picker {
+                    id: localAccess
+                    objectName: "remoteLocalAccess_" + card.modelData.name
+                    readonly property var modes: ["deny", "ask", "directory"]
+                    readonly property int saved: modes.indexOf(card.modelData.localAccess || "ask")
+                    model: [I18n.t("禁止"), I18n.t("每次询问"), I18n.t("指定目录")]
+                    currentIndex: saved
+                    Layout.preferredWidth: Theme.control(150)
+                    onActivated: index => {
+                        currentIndex = Qt.binding(() => saved)
+                        if (index === 2) localFolder.open()
+                        else backend.setRemoteLocalAccess(card.modelData.name, card.modelData.host, modes[index], "")
+                    }
+                }
+            }
+            ActionButton {
+                visible: !card.confirming && !!card.modelData.localDirectory
+                Layout.fillWidth: true
+                glyph: "folder"; quiet: true
+                text: folderMetrics.elidedText
+                hint: card.modelData.localDirectory || ""
+                onClicked: localFolder.open()
+                TextMetrics {
+                    id: folderMetrics
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    elide: Text.ElideMiddle; elideWidth: Math.max(40, card.width - 100)
+                    text: card.modelData.localDirectory || ""
+                }
+            }
+            NativeDialogs.FolderDialog {
+                id: localFolder
+                title: I18n.t("选择工作目录")
+                onAccepted: backend.setRemoteLocalAccess(card.modelData.name, card.modelData.host, "directory", selectedFolder)
+            }
             RowLayout {
                 Layout.fillWidth: true
                 visible: !card.confirming

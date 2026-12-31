@@ -25,7 +25,12 @@ export class DefaultResourceLoader extends NativeResourceLoader {
     const scoped = profile ? coworkSubagentResources(profile) : {};
     // A child of a remote session works in the same mirror folder: use the
     // server project's files, and never treat the mirror as a local project.
-    const remote = profile ? undefined : remoteProjectFor(options.cwd);
+    const local = !profile && permissionHost()?.localChild?.();
+    if (local) {
+      options.settingsManager?.setProjectTrusted?.(false);
+      options = {...options,noExtensions:true,noContextFiles:true,noSkills:true};
+    }
+    const remote = profile || local ? undefined : remoteProjectFor(options.cwd);
     if (remote) {
       options.settingsManager?.setProjectTrusted?.(false);
       options = { ...options, ...remoteResourceLoaderOptions(remote,
@@ -37,7 +42,7 @@ export class DefaultResourceLoader extends NativeResourceLoader {
       .filter(item => item?.name !== "umeko-session-archive" && item?.name !== "umeko-plan");
     super({ ...options, ...scoped, extensionFactories: [
       ...factories,
-      ...(!remote && !factories.some(item => item.name === "code-intel" || item.name === "remote-workspace")
+      ...(!remote && !local && !factories.some(item => item.name === "code-intel" || item.name === "remote-workspace")
         ? [codeIntelExtension(permissionHost()?.getPolicy?.()?.dataDir)] : []),
       ...(globalThis[Symbol.for("umeko:tool-visibility-host")]?.childPlanExtensions?.(profile) || []),
       ...((profile || !remoteWorkspaceFactory()) &&
@@ -65,15 +70,16 @@ export class DefaultResourceLoader extends NativeResourceLoader {
         [{ name: "background-jobs", builtin: true, replaceable: false, factory: globalThis[Symbol.for("umeko:background-jobs-factory")] || backgroundJobsExtension }]),
       { name: "tool-permissions", hidden: true, replaceable: false,
         factory: createToolPermissionExtension({ getPolicy: () => childPermissionPolicy(permissionHost()?.getPolicy()) }) },
-      ...(!remote && permissionHost()?.hooks ? [permissionHost().hooks()] : []),
+      ...(!remote && !local && permissionHost()?.hooks ? [permissionHost().hooks()] : []),
       // In a remote project session the bridge publishes its server tool factory:
       // read/write/edit/bash/ls/find/grep then run on the server, not on the local mirror.
       ...(!profile && remoteWorkspaceFactory() && !factories.some(item => item.name === "remote-workspace") ?
-        [{ name: "remote-workspace", hidden: true, replaceable: false, factory: remoteWorkspaceFactory()() }] : []),
+        [{ name: "remote-workspace", hidden: true, replaceable: false, factory: local?.factory || remoteWorkspaceFactory()() }] : []),
     ], ...(globalThis[Symbol.for("umeko:skill-policy-host")]?.enabled() === false ? {
       noSkills: true, skillsOverride: result => ({ ...result, skills: [] }),
     } : {}) });
     this.coworkProfile = profile;
+    this.localChild = local;
   }
   getAppendSystemPrompt() {
     const append = super.getAppendSystemPrompt();
@@ -94,7 +100,9 @@ export async function createAgentSession(options) {
     settings.applyOverrides({retry: {...settings.getSettings().retry, maxRetries: retries}});
   }
   const canDeliver = !profile && visibility?.canDeliverChatbox?.();
-  const tools = canDeliver && Array.isArray(options.tools) ? [...new Set([...options.tools, CHATBOX_TOOL])] : options.tools;
+  const local = options?.resourceLoader?.localChild;
+  const tools = local ? local.tools(options.tools) :
+    canDeliver && Array.isArray(options.tools) ? [...new Set([...options.tools, CHATBOX_TOOL])] : options.tools;
   const result = await nativeCreateAgentSession({...options, tools, excludeTools: ["session_archive_grep", "session_archive_expand", ...(options?.excludeTools || []),
     ...(canDeliver === false && !profile ? [CHATBOX_TOOL] : []),
     ...(visibility?.getDesktopBlockedTools?.() || []), ...(profile ? [] : (visibility?.getBlockedTools() || []))]});

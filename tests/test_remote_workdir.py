@@ -700,6 +700,11 @@ ApplicationWindow {
         picker.setProperty('typedPath', '/home/lab/private')
         QTest.qWait(30)
         control('remoteEnvironmentDetails_lab').clicked.emit()
+        self.assertEqual(control('remoteLocalAccess_lab').property('currentIndex'), 1)
+        backend._envs[-1]['localAccess'] = 'deny'
+        backend.remoteEnvironmentsChanged.emit()
+        QTest.qWait(30)
+        self.assertEqual(control('remoteLocalAccess_lab').property('currentIndex'), 0)
         control('remoteEnvironmentRemove_lab').clicked.emit()
         control('remoteEnvironmentCancelRemove_lab').clicked.emit()
         self.assertEqual(len(backend._envs), 2)

@@ -4936,6 +4936,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         env_name = str(name or '').strip()
         return self._start_remote_op('test', lambda: self._remote_service.call('test', {'name': env_name}, timeout=240.0))
 
+    @Slot(str, str, str, QUrl, result=bool)
+    def setRemoteLocalAccess(self, name, host, mode, folder):
+        try:
+            self._remote_environments.set_local_access(name, host, mode, folder.toLocalFile())
+            return True
+        except (OSError, ValueError) as error:
+            self.toast.emit(str(error))
+            return False
+
     @Slot(str, result=bool)
     def removeRemoteEnvironment(self, name):
         try:

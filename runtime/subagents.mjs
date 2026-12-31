@@ -1,6 +1,7 @@
 // Execution and lifecycle belong to unmodified @gotgenes/pi-subagents.
 // This adapter translates its public events/snapshots into existing tool rows.
 import { AsyncLocalStorage } from "node:async_hooks";
+import { Type } from "typebox";
 import { createJiti } from "jiti";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -196,6 +197,7 @@ export function subagentTool(previous, channel, event, record = {}, invocation =
     : record.status || event.status || (channel === "completed" || channel === "resumed" ? "completed" : old.status || "queued");
   const subagent = {
     ...old, id: event.id, type: event.type || record.type || old.type || invocation.subagent_type || "general-purpose",
+    ...(invocation.execution_target && !old.executionTarget ? {executionTarget:invocation.execution_target} : {}),
     task: clipText(String(old.task || invocation.prompt || record.description || event.description || ""), 2000),
     status, isBackground: record.isBackground ?? event.isBackground ?? old.isBackground ?? !!invocation.run_in_background,
     toolUses: record.toolUses ?? event.toolUses ?? old.toolUses ?? 0,
@@ -212,7 +214,8 @@ export function subagentTool(previous, channel, event, record = {}, invocation =
   };
   return {
     id: "subagent:" + event.id, name: "subagent", path: "",
-    arguments: { type: subagent.type, task: subagent.task, mode: subagent.isBackground ? "background" : "foreground" },
+    arguments: { type: subagent.type, task: subagent.task, mode: subagent.isBackground ? "background" : "foreground",
+      ...(subagent.executionTarget ? {execution_target:subagent.executionTarget} : {}) },
     state: active.has(status) ? "running" : status === "error" ? "error" : ["aborted", "stopped"].includes(status) ? "interrupted" : "done",
     result: subagent.error || subagent.result, subagent,
   };
@@ -841,7 +844,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     }
   }
 
-  async function extension(pi, { worktrees = false, batch } = {}) {
+  async function extension(pi, { worktrees = false, batch, localAccess } = {}) {
     dispose(); api = pi;
     hook = (session,options) => observe(session,options);
     globalThis[sessionHook] = hook;
@@ -947,7 +950,21 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
           }
           if (tool.name !== "subagent") return target.registerTool(tool);
           nativeTool = tool;
-          target.registerTool({ ...tool, execute: async (toolCallId, args, parentSignal, parentUpdate, ctx) => {
+          const routing = localAccess ? {
+            parameters: {...tool.parameters, properties:{...tool.parameters.properties,
+              execution_target:Type.Optional(Type.Union(["inherit","remote","local"].map(value => Type.Literal(value)), {
+                description:"New agent location: inherit (server), remote (same server) or local (desktop with access to the parent SSH project). Resume keeps the original location.",
+              }))}},
+            description:tool.description + " Use execution_target=local for desktop tasks instead of contacting an existing session.",
+          } : {};
+          target.registerTool({ ...tool, ...routing, execute: async (toolCallId, args, parentSignal, parentUpdate, ctx) => {
+            const requested = args.execution_target ?? "inherit";
+            const previousTarget = args.resume && rows.get(args.resume)?.tool.subagent.executionTarget;
+            if (!["inherit","remote","local"].includes(requested) ||
+                (!localAccess && (requested !== "inherit" || previousTarget === "local")) ||
+                (args.resume && requested !== "inherit" && requested !== (previousTarget || "remote")))
+              return {isError:true,content:[{type:"text",text:"Unavailable execution target. Resume keeps its original workspace."}]};
+            if (localAccess) args = {...args, execution_target:previousTarget || (requested === "local" ? "local" : "remote")};
             const cowork = getCowork?.();
             const profile = cowork?.subagents?.find(row => row.id === args.subagent_type);
             if (cowork && !profile) return {isError:true, content:[{type:"text",text:"Select a subagent enabled for this coworker."}]};
@@ -955,6 +972,12 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
             const ownerEntryId = ctx.sessionManager?.getBranch().find(entry => entry.type === "message" &&
               Array.isArray(entry.message.content) && entry.message.content.some(block => block.type === "toolCall" && block.id === toolCallId))?.id;
             const scope = { toolCallId, args, ownerEntryId, parentRun:getParentRun?.() };
+            if (args.execution_target === "local") {
+              if (!args.resume && !getService?.()?.registerWorkspaceProvider)
+                throw new Error("Local subagent workspace provider unavailable.");
+              const cwd = await localAccess.childDirectory(parentSignal);
+              scope.localRoute = {cwd, mutable:args.subagent_type === "general-purpose"};
+            }
             const token = generation;
             return waitForChild(scope.parentRun, parentSignal, parentUpdate, (signal, onUpdate) => calls.run(scope, async () => {
               try {
@@ -1040,12 +1063,14 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     const route = fallback => register.call(service, {
       async prepare(context) {
         const scope = calls.getStore();
+        if (scope?.localRoute) return {cwd:scope.localRoute.cwd, dispose() {}};
         if (!scope?.batch) return fallback?.prepare(context);
         if (!scope.admitted) throw new Error("Desktop admission required");
         scope.child = context.agentId;
         return {cwd:await scope.prepare(), dispose() {}};
       },
     });
+    if (localAccess && register && !loaded.worktreeFactory) unbind.push(route());
     if (batch && admission && nativeTool && register) {
       batch.install(pi, async (toolCallId, slice, signal, ctx, prepare) => {
         const args = {subagent_type:slice.readOnly ? "Explore" : "general-purpose",
@@ -1058,7 +1083,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
         return (scope.child && service.getRecord(scope.child)) || (scope.agentId && service.getRecord(scope.agentId)) ||
           {status:"error", error:textOf(result.content)};
       });
-      if (!loaded.worktreeFactory) unbind.push(route());
+      if (!loaded.worktreeFactory && !localAccess) unbind.push(route());
     }
     if (loaded.worktreeFactory) {
       const path = join(process.env.PI_CODING_AGENT_DIR, "subagents-worktrees.json");
@@ -1067,7 +1092,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       } catch (error) {
         if (error.code !== "EEXIST") throw error;
       }
-      const decorate = batch && admission && nativeTool && register;
+      const decorate = register && (localAccess || (batch && admission && nativeTool));
       if (decorate) service.registerWorkspaceProvider = route;
       try {
         loaded.worktreeFactory(new Proxy(pi, {
@@ -1092,5 +1117,6 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
   }
   const runningIds = () => [...rows.values()].map(row=>row.tool.subagent)
     .filter(row=>active.has(row.status)).map(row=>row.id);
-  return { extension, dispose, command, hydrate, loadedSessionCounts, allowedMcpTools, runningIds };
+  return { extension, dispose, command, hydrate, loadedSessionCounts, allowedMcpTools, runningIds,
+    localRoute: () => calls.getStore()?.localRoute };
 }

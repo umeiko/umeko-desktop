@@ -685,6 +685,8 @@ export function createBackgroundJobsExtension(options = {}) {
       async execute(toolCallId, input, signal, _onUpdate, ctx) {
         try {
           if (input.action === "start" && options.canStart && !(await options.canStart())) throw new Error("Checkpoint restoration is active in this workspace");
+          if (options.authorizeLocal && ["start","write"].includes(input.action))
+            input = await options.authorizeLocal(input, signal, ctx);
           const jobs = await getManager(sessionId(ctx));
           let result;
           if (input.action === "start") {

@@ -95,7 +95,17 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
         });
       }
     },
-    extension(pi, { runPiCommand, canRunPiCommand = () => false, globalCoordinator = false, manageSelf } = {}) {
+    extension(pi, { runPiCommand, canRunPiCommand = () => false, globalCoordinator = false, manageSelf, remoteWorkspace } = {}) {
+      const deniedContact = () => ({isError:true, content:[{type:'text', text:'Contact denied. Do not delegate to another session.'}]});
+      async function confirmContact(ctx, signal, target, message) {
+        if (!remoteWorkspace) return true;
+        if (!ctx?.hasUI || !target || !message) return false;
+        const zh = getCommandRulesContext?.(ctx)?.language === 'zh';
+        const warning = zh ? '这会向已有会话插入任务。临时本机任务请使用本机子智能体。'
+          : 'This can redirect ongoing work. Prefer a new local subagent for desktop tasks.';
+        return await ctx.ui?.confirm?.(zh ? '联系已有会话' : 'Contact existing session',
+          [remoteWorkspace.host + ' → ' + target, warning, message].join('\n\n'), {signal, desktopOnly:true}) === true;
+      }
       const actions = ['list', 'chat', 'reply', 'requests', 'set_model'];
       const optionalText = (maxLength, description) => Type.Optional(Type.String({maxLength, description}));
       let soulNoteCallsInRun = 0;
@@ -133,7 +143,9 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           } : {name: optionalText(60, 'Agent or Skill name'), instructions: optionalText(8000, 'Agent or compaction instructions'),
             character: optionalText(80, 'Character ID'), requestKey: optionalText(80, 'Stable key for retrying creation')}),
         }, {additionalProperties:false}),
-        execute: async (_id, args, signal) => {
+        execute: async (_id, args, signal, _update, ctx) => {
+          if (args.action === 'chat' && !await confirmContact(ctx, signal, args.targetId, args.text))
+            return deniedContact();
           if (globalCoordinator && SELF_ACTIONS.includes(args.action)) {
             const result = await manageSelf(args, signal);
             return {content:[{type:'text', text:JSON.stringify(result)}], isError:result.ok === false,
@@ -260,6 +272,13 @@ export function createUmekoControl({ emit, timeoutMs = 90000, getCommandRulesCon
           }
           const current = getSandbox?.();
           const operations = params.operation === 'batch' && Array.isArray(args.operations) ? args.operations : [params];
+          if (remoteWorkspace) {
+            for (const item of operations) {
+              const data = item?.arguments || {};
+              if ((item?.operation === 'sessions.send' || (item?.operation === SUPER_AGENT && data.action === 'chat')) &&
+                  !await confirmContact(ctx, signal, data.id || data.targetId, data.text)) return deniedContact();
+            }
+          }
           // Runtime leases are an internal bridge protocol. Exposing them via
           // umeko_desktop would let an Agent pin another session's assets or
           // tamper with a lease it did not acquire. The OCR and remote bridges
