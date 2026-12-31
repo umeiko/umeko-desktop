@@ -389,6 +389,11 @@ class WorkspacePickerQmlTests(unittest.TestCase):
             def sshConfigHosts(self):
                 return list(self._hosts)
 
+            @Slot(str, result=str)
+            def sshAddressError(self, address):
+                from app.remote_environments import ssh_address_error
+                return ssh_address_error(address)
+
             @Property(str, notify=appearanceChanged)
             def language(self):
                 return 'zh'
@@ -583,16 +588,23 @@ ApplicationWindow {
         host = picker.findChild(QObject, 'remotePickerAddHostInput')
         port = picker.findChild(QObject, 'remotePickerAddPortInput')
         add = picker.findChild(QObject, 'remotePickerAddHostConfirm')
-        backend._hosts[0]['port'] = 2223
+        error = picker.findChild(QObject, 'remotePickerAddressError')
+        self.assertFalse(error.property('text'))
+        for invalid, hint in [('10.20.30.40', 'alice@10.20.30.40'), ('dev-box', '用户名@IP'),
+                              ('me@dev-box', 'IPv4'), ('me@192.168.1.256', 'IPv4'),
+                              ('me@192.168.1.10:2222', '端口')]:
+            host.setProperty('text', invalid)
+            self.assertIn(hint, error.property('text'))
+            self.assertFalse(add.property('enabled'))
+            self.assertFalse(port.property('endpoint'))
+            picker.submitNewHost()
+            self.assertFalse(hasattr(backend, '_added'))
+        backend._hosts[0].update(alias='192.168.1.10', port=2223)
         backend.remoteHostsChanged.emit()
-        host.setProperty('text', 'me@dev-box')
+        host.setProperty('text', 'me@192.168.1.10')
+        self.assertFalse(error.property('text'))
         self.assertEqual(port.property('placeholderText'), '2223')
-        self.assertEqual(port.property('endpoint'), 'me@dev-box')
-        host.setProperty('text', 'me@dev-box:2222')
-        self.assertEqual(port.property('endpoint'), 'me@dev-box:2222')
-        port.setProperty('text', '2223')
-        self.assertFalse(add.property('enabled'))
-        host.setProperty('text', 'me@dev-box')
+        self.assertEqual(port.property('endpoint'), 'me@192.168.1.10')
         for invalid in ('0', '65536', '123456', '-1', 'abc', '2.5'):
             port.setProperty('text', invalid)
             self.assertFalse(add.property('enabled'))
@@ -601,11 +613,11 @@ ApplicationWindow {
         port.setProperty('text', '2222')
         self.assertTrue(add.property('enabled'))
         picker.submitNewHost()
-        self.assertEqual(backend._added, 'me@dev-box:2222')
+        self.assertEqual(backend._added, 'me@192.168.1.10:2222')
         backend.remoteAddHostFinished.emit('add-test', {'ok': False, 'code': 'REMOTE_AUTH_REQUIRED'})
         picker.findChild(QObject, 'remotePickerAuthPasswordInput').setProperty('text', 'fixture')
         picker.submitNewHost()
-        self.assertEqual(backend._auth_target, ('me@dev-box:2222', 'password'))
+        self.assertEqual(backend._auth_target, ('me@192.168.1.10:2222', 'password'))
         backend.remoteAddHostFinished.emit('auth-test', {'ok': True, 'environment': {}})
         self.assertEqual(port.property('text'), '')
 
