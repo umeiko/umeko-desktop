@@ -180,7 +180,8 @@ class UpdateGatewayEndToEndTests(unittest.TestCase):
         path = "/downloads/widgets/" + first["filename"]
         with self._req("/downloads/") as res:
             page = res.read().decode()
-        self.assertIn("必装 Widget 推荐", page)
+        self.assertIn("必装插件推荐", page)
+        self.assertIn('data-kind="widget" data-id="my-notes"', page)
         self.assertIn("复制提示词", page)
         self.assertIn("widgets.import", page)
         self.assertIn("jobs.get", page)
@@ -223,12 +224,91 @@ class UpdateGatewayEndToEndTests(unittest.TestCase):
         self.assertEqual([w["id"] for w in self.srv.store.list_widgets()], ["another"])
         self.assertEqual(len(list(self.srv.store.widgets_dir.iterdir())), 1)
 
+    def test_provider_sdk_download_and_same_id_widget_have_independent_slots(self):
+        from umeko_provider_sdk.packages import pack_package, unpack_package
+        from gateway_core import GatewayStore
+
+        archive = Path(self.tmp.name) / "provider.zip"
+        pack_package(ROOT / "provider_dev/examples/echo-provider", archive)
+        original = archive.read_bytes()
+        widget = self._widget(make_widget_zip(id="example-echo"))
+        provider = self._widget(original)
+        self.assertEqual(provider["kind"], "provider")
+        self.assertEqual(provider["id"], widget["id"])
+        self.assertEqual(widget["slot"], widget["id"])
+        self.assertNotEqual(provider["slot"], widget["slot"])
+        self.assertIn("Offline example provider", provider["summary"])
+        self.assertCountEqual(GatewayStore(self.srv.store.data_dir).list_widgets(), [provider, widget])
+        with self._req("/downloads/") as res:
+            page = res.read().decode()
+        self.assertIn('data-kind="provider" data-id="example-echo"', page)
+        self.assertIn('data-kind="widget" data-id="example-echo"', page)
+        self.assertIn("供应商插件", page)
+        self.assertIn("plugins.import", page)
+        self.assertIn("plugins.list", page)
+        provider_path = "/downloads/widgets/" + provider["filename"]
+        with self._req(provider_path) as res:
+            archive.write_bytes(res.read())
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), provider["sha256"])
+        manifest, _, _ = unpack_package(archive, Path(self.tmp.name) / "provider")
+        self.assertEqual(manifest["id"], provider["id"])
+        wrapped = io.BytesIO()
+        with zipfile.ZipFile(archive) as src, zipfile.ZipFile(wrapped, "w") as dest:
+            for name in src.namelist():
+                dest.writestr("my-provider/" + name, src.read(name))
+        replacement = self._widget(wrapped.getvalue(), **{"X-Notes": urllib.parse.quote("离线供应商")})
+        self.assertEqual(replacement["summary"], "离线供应商")
+        self._missing(provider_path)
+        self.assertCountEqual(self.srv.store.list_widgets(), [replacement, widget])
+        slot = urllib.parse.quote(replacement["slot"], safe="")
+        with self._req("/api/admin/widgets/" + slot, method="DELETE", headers=self._basic_header()) as res:
+            self.assertEqual(json.load(res)["slot"], replacement["slot"])
+        self._missing("/downloads/widgets/" + replacement["filename"])
+        with self._req("/downloads/widgets/" + widget["filename"]) as res:
+            self.assertEqual(hashlib.sha256(res.read()).hexdigest(), widget["sha256"])
+        self.assertEqual(self.srv.store.list_widgets(), [widget])
+        self.assertEqual(self.srv.store.get_stats()["summary"]["total_downloads"], 0)
+
+    def test_provider_limits_and_invalid_packages_preserve_recommendations(self):
+        def make_provider(*, padding=0, extra_files=0, **overrides):
+            data = {
+                "id": "offline", "version": "0.1.0", "apiVersion": 1, "name": "本地供应商",
+                "entrypoint": "scripts/provider.py:create_provider", "generationCapabilities": ["image"],
+                **overrides,
+            }
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("./manifest.json", json.dumps(data))
+                zf.writestr("./config.json", "{}")
+                zf.writestr("./config.schema.json", '{"type":"object"}')
+                zf.writestr("./scripts/provider.py", 'raise RuntimeError("Do not execute")')
+                if padding:
+                    zf.writestr("data", b"x" * padding)
+                for i in range(extra_files):
+                    zf.writestr(f"extra/{i}", "")
+            return buf.getvalue()
+
+        provider = self._widget(make_provider())
+        self.assertEqual((provider["kind"], provider["summary"]), ("provider", ""))
+        for invalid in (
+            {"padding": 20 * 1024 * 1024}, {"extra_files": 509}, {"entrypoint": "missing.py:create"},
+            {"kind": "umeko-plugin"}, {"id": "9bad"}, {"config": "../config.json"},
+            {"generationCapabilities": ["image", "embedding"]}, {"auth": {"fields": [None]}},
+        ):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    self._widget(make_provider(**invalid))
+                self.assertEqual(err.exception.code, 400)
+                err.exception.close()
+        self.assertEqual(self.srv.store.list_widgets(), [provider])
+        self.assertEqual(list(self.srv.store.tmp_dir.iterdir()), [])
+
     def test_bad_widget_cannot_replace_existing_recommendation(self):
         widget = self._widget(make_widget_zip())
         for data in (b"corrupt", make_umeko_zip("1.2.3", "abcdef1"), make_widget_zip(extra="../bad"),
                      make_widget_zip(id='invalid"'), make_widget_zip(extra="Readme.md"),
                      make_widget_zip(page="missing.qml"), make_widget_zip(version="1.0.0-01"),
-                     make_widget_zip(config="missing.json"),
+                     make_widget_zip(config="missing.json"), make_widget_zip(kind=None),
                      make_widget_zip(name="\ud800"), make_widget_zip(prefix="one/", extra="two/file")):
             with self.assertRaises(urllib.error.HTTPError) as err:
                 self._widget(data)

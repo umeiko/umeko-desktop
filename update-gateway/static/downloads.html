@@ -32,6 +32,13 @@
     .widget-info > svg { flex: none; width: 22px; height: 22px; padding: 10px; border-radius: 12px;
       background: var(--bg); color: var(--link); }
     .widget h3 { font-size: 16px; margin: 0; }
+    .plugin-type { display: inline-block; vertical-align: middle; margin-left: 5px; padding: 1px 7px;
+      border-radius: 6px; background: var(--bg); color: var(--link); font-size: 12px; font-weight: 500; }
+    .widget[data-kind="provider"] { --provider: #08775f; }
+    .widget[data-kind="provider"] :is(.plugin-type, .widget-info > svg) { color: var(--provider); }
+    @media (prefers-color-scheme: dark) {
+      .widget[data-kind="provider"] { --provider: #70dbc1; }
+    }
     .widget small { margin-left: 6px; font-size: 12px; color: var(--muted); font-weight: 500; }
     .widget p { margin: 0; }
     .prompt { background: var(--bg); border-radius: 10px; padding: 4px; gap: 8px; }
@@ -73,7 +80,7 @@
     </footer>
     <section class="recommendations" id="widgets" aria-labelledby="widgets-title">
       <header>
-        <h2 id="widgets-title">必装 Widget 推荐</h2>
+        <h2 id="widgets-title">必装插件推荐</h2>
         <p>复制提示词，粘贴到 Umeko 的普通对话中发送，让它帮你下载并安装。</p>
       </header>
       <!-- widgets -->
@@ -82,6 +89,9 @@
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <symbol id="puzzle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
       <path d="M4 5h5a2.5 2.5 0 1 1 5 0h4a1 1 0 0 1 1 1v4a2.5 2.5 0 1 1 0 5v5a1 1 0 0 1-1 1h-5a2.5 2.5 0 1 0-5 0H4a1 1 0 0 1-1-1v-5a2.5 2.5 0 1 0 0-5V6a1 1 0 0 1 1-1Z"/>
+    </symbol>
+    <symbol id="plug" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 3v5m6-5v5M5 8h14M6 8v3a6 6 0 0 0 12 0V8m-6 9v4"/>
     </symbol>
     <symbol id="copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
       <rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H6a3 3 0 0 0-3 3v7a2 2 0 0 0 2 2"/>
@@ -99,9 +109,13 @@
       const url = new URL(card.dataset.file, window.location.href);
       url.username = url.password = '';
       // Never interpolate an uploaded name, summary or free-form admin text into instructions.
-      input.value = '请帮我安装 Umeko Widget「' + card.dataset.id + '」。从 ' + url.href +
-        ' 下载 ZIP 到本机，核对 SHA-256 为 ' + card.dataset.sha256 +
-        '，不一致就停止。校验通过后用 umeko_desktop 的 widgets.import 导入本地 ZIP，按返回的 jobId 用 jobs.get 等待完成，再用 widgets.status 确认安装结果。';
+      const provider = card.dataset.kind === 'provider';
+      const type = provider ? '供应商插件' : 'Widget';
+      const steps = provider
+        ? '先用 umeko_desktop 的 plugins.list 检查，已安装同 ID 同版本则跳过，否则用 plugins.import 导入本地 ZIP，再用 plugins.list 确认。不要登录或修改默认模型。'
+        : '用 umeko_desktop 的 widgets.import 导入本地 ZIP，按返回的 jobId 用 jobs.get 等待完成，再用 widgets.status 确认安装结果。';
+      input.value = '请帮我安装 Umeko ' + type + '「' + card.dataset.id + '」v' + card.dataset.version + '。从 ' + url.href +
+        ' 下载 ZIP 到本机，核对 SHA-256 为 ' + card.dataset.sha256 + '，不一致就停止。校验通过后' + steps;
       input.addEventListener('click', () => input.select());
       function showCopied(copied) {
         button.classList.toggle('copied', copied);
