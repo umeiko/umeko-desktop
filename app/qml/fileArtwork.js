@@ -36,6 +36,7 @@ function suffix(name) {
 }
 
 function lookup(name, ext, kind) {
+    if (kind === "session") return "chat"
     if (kind === "terminal") return "file-shell"
     if (kind === "folder") return "sidebar-folder"
     if (kind === "web") return "settings-network"

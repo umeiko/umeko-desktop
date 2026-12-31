@@ -21,7 +21,7 @@ MAX_IMAGE_EDGE = 2560
 # These are the only fields that have a useful meaning after a restart.  In
 # particular, ``data`` and ``preview`` are deliberately excluded.
 PERSISTED_ATTACHMENT_FIELDS = frozenset({
-    "id", "kind", "path", "name", "url", "localFile", "localPath",
+    "id", "kind", "path", "name", "url", "localFile", "localPath", "sessionId",
     "source", "environment", "remotePath", "platform", "initialFolder", "host", "serverPath",
     "databaseUsage", "databaseSource", "unavailable", "uploadError", "retryable", "size", "mtimeNs", "sha256",
 })
@@ -111,8 +111,12 @@ def persistable_attachment(item, *, strict_local=False):
     if any(isinstance(value, str) and "\x00" in value for value in item.values()):
         return None
     kind = item.get("kind")
-    if type(kind) is not str or kind not in {"file", "folder", "image", "web", "terminal"}:
+    if type(kind) is not str or kind not in {"file", "folder", "image", "web", "terminal", "session"}:
         return None
+    if kind == "session":
+        from .message_attachments import session_attachment
+        if not session_attachment(item):
+            return None
     identifier = item.get("id")
     if not isinstance(identifier, str) or not identifier.strip():
         return None

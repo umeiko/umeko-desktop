@@ -203,6 +203,67 @@ class ProjectOrderTests(unittest.TestCase):
             self.assertNotIn("new", visible())
             save.assert_not_called()
 
+    def test_picker_keeps_tree_compact_and_does_not_promote_viewed_history(self):
+        c = self.controller()
+        p = c.store.data["projects"][0]
+        c._sessions = [dict(id=str(i), title="Task " + str(i), workspace=p["path"],
+                            file=f"hidden-{i}.jsonl") for i in range(12)]
+        meta = c.store.data["sessionMeta"]
+        meta["0"] = {"pinned": True}
+        meta["8"] = {"sidebarOrder": 1}
+        c._view.id = "8"
+        c.chatChanged.emit()
+        rows = lambda: [r["id"] for r in c.projectRows if r["kind"] == "session"]
+        self.assertEqual(rows(), list("01238"))
+        picker = c.sidebarPicker
+        with patch.object(c.store, "save") as save:
+            picker.begin("alpha")
+            self.assertEqual(picker.rowCount(), 12)
+            self.assertEqual(picker.at(11)["id"], "8")
+            self.assertEqual(picker.at(4)["id"], "4")
+            self.assertNotIn("7", c._session_run_time_queue)
+            picker.search("  TASK 1 ")
+            self.assertEqual(picker.rowCount(), 3)
+            c._sessions[1]["title"] = "Renamed"
+            c.chatChanged.emit()
+            self.assertEqual(picker.rowCount(), 2)
+            self.assertEqual(picker.at(0)["id"], "10")
+            self.assertFalse(picker.at(-1))
+            picker.end()
+            self.assertEqual(picker.rowCount(), 0)
+            self.assertEqual(rows(), list("01238"))
+            c._view.id = "0"
+            c.chatChanged.emit()
+            self.assertEqual(rows(), list("01234"))
+            save.assert_not_called()
+
+    def test_recent_picker_includes_collapsed_projects_but_excludes_archived_and_cowork(self):
+        c = self.controller()
+        a, b, g = c.store.data["projects"]
+        g["archived"] = True
+        c._sessions = [dict(id=str(i), title=str(i), workspace=a["path"],
+                            lastRunAt=1760000000000 + i * 1000) for i in range(64)]
+        c._sessions += [dict(id="hidden", title="Hidden", workspace=b["path"], lastRunAt=1760011110000),
+                        dict(id="cw", title="CW", cowork="other", workspace=a["path"], lastRunAt=1760011119999),
+                        dict(id="old", title="Old", workspace=g["path"], lastRunAt=1760011119999),
+                        dict(id="loose", title="Loose", workspace="", lastRunAt=1760011110001)]
+        c.store.data["sessionMeta"].update({"63": {"archived": True}, "1": {"pinned": True},
+                                            "62": {"sidebarOrder": 9}})
+        c.toggleProject("beta")
+        picker = c.sidebarPicker
+        picker.begin("")
+        self.assertEqual(picker.rowCount(), 50)
+        self.assertEqual([picker.at(i)["id"] for i in range(3)], ["loose", "hidden", "62"])
+        picker.search("BETa")
+        self.assertEqual(picker.rowCount(), 1)
+        self.assertEqual(picker.at(0)["id"], "hidden")
+        c.toggleArchived()
+        self.assertEqual(picker.rowCount(), 0)
+        picker.begin("alpha")
+        self.assertEqual(picker.rowCount(), 1)
+        self.assertEqual(picker.at(0)["id"], "63")
+        picker.end()
+
     def test_reordering_the_preview_keeps_unranked_tail_and_respects_pin_groups(self):
         c = self.controller()
         project = c.store.data["projects"][0]

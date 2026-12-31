@@ -72,6 +72,7 @@ Flickable {
                 id: chip
                 required property var modelData
                 readonly property bool terminal: modelData.kind === "terminal"
+                readonly property bool session: modelData.kind === "session"
                 readonly property bool unavailable: !!modelData.unavailable
                 readonly property string warning: unavailable
                     ? I18n.t(modelData.uploadError || "草稿附件不可用，请移除或重新添加") : ""
@@ -88,8 +89,9 @@ Flickable {
                     ? (modelData.databaseUsage || (databaseTable ? "database" : "ordinary")) : "ordinary"
                 readonly property bool indexed: usage !== "ordinary"
                 readonly property real markerWidth: databaseAttachable ? Theme.control(indexed ? 28 : 22) : 0
-                readonly property bool canPreview: !terminal && !!(modelData.localPath || (!uploading && modelData.path))
-                    && typeof root.Window.window?.previewDraftAttachment === "function"
+                readonly property bool canPreview: session ? typeof root.Window.window?.openAttachedSession === "function"
+                    : !terminal && !!(modelData.localPath || (!uploading && modelData.path))
+                      && typeof root.Window.window?.previewDraftAttachment === "function"
                 readonly property string audioKey: "draft:" + modelData.id
                 readonly property bool playing: canPreview && typeof chatboxAudio !== "undefined" && !!chatboxAudio
                     && chatboxAudio.activeKey === audioKey && chatboxAudio.playing
@@ -151,7 +153,7 @@ Flickable {
                     visible: chip.canPreview
                     anchors { left: parent.left; right: usageButton.left; top: parent.top; bottom: parent.bottom }
                     hoverEnabled: true
-                    Accessible.name: I18n.t("预览附件") + " · " + chip.Accessible.name
+                    Accessible.name: (chip.session ? I18n.t("打开原会话") : I18n.t("预览附件")) + " · " + chip.Accessible.name
                     background: Rectangle {
                         color: "transparent"; radius: chip.radius
                         border.color: previewButton.visualFocus ? Theme.accent : "transparent"
@@ -160,9 +162,12 @@ Flickable {
                     HoverTip {
                         active: previewButton.hovered && !databaseUsageMenu.visible
                         heading: attachmentName.truncated ? chip.modelData.name : ""
-                        text: chip.warning || (chip.playing ? I18n.t("暂停") : I18n.t("点击预览附件"))
+                        text: chip.session ? I18n.t("打开原会话") : chip.warning || (chip.playing ? I18n.t("暂停") : I18n.t("点击预览附件"))
                     }
-                    onClicked: root.Window.window.previewDraftAttachment(chip.modelData)
+                    onClicked: {
+                        if (chip.session) root.Window.window.openAttachedSession(chip.modelData)
+                        else root.Window.window.previewDraftAttachment(chip.modelData)
+                    }
                     TapHandler {
                         enabled: chip.databaseAttachable && usageButton.enabled
                         acceptedButtons: Qt.RightButton

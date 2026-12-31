@@ -455,19 +455,19 @@ class RemoteAttachments(QObject):
         return True
 
     # ----- selected text -----------------------------------------------------
-    def selection_writer(self, workspace, record):
+    def selection_writer(self, workspace, record, name_hint=""):
         """Return ``write(text) -> item`` for a worker thread: server folder for remote projects."""
         remote = self.remote_for(workspace)
         if not remote:
             from .selection_attachment import write_selection
-            return lambda text: write_selection(workspace, text)
+            return lambda text: write_selection(workspace, text, name_hint)
         session_id = _session_folder_id(record)
 
         def write(text):
             from .selection_attachment import selection_stem
             if not text.strip():
                 return None
-            name = selection_stem(text) + '.md'
+            name = selection_stem(name_hint or text) + '.md'
             target = self._target(remote, session_id, name)
             result = self._service_call(remote, 'writeFile', path=target, content=text)
             if not result.get('ok'):

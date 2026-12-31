@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import base64
 import hashlib
+import heapq
 import json
 import os
 import re
@@ -40,7 +41,7 @@ from . import remote_projects
 from .legacy_history import is_history_only
 from .transcripts import apply_child_counts, counted_child, preview, resolve_cached, subagent_status
 from .chat_model import ChatModel, fork_entry_id
-from .sidebar_model import SidebarModel
+from .sidebar_model import SidebarModel, SidebarPickerModel
 from .chat_wallpaper import ChatWallpaper
 from .transcript_index import TranscriptRepository
 from .model_context import context_suggestion
@@ -88,6 +89,7 @@ from .user_hooks import UserHooks
 
 
 PROJECT_SESSION_LIMIT = 5
+RECENT_SESSION_LIMIT = 50
 
 
 GREETINGS = (
@@ -743,6 +745,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._last_sidebar_rows = None
         self._sidebar_inputs = None
         self._project_model = SidebarModel(self)
+        self._sidebar_picker = SidebarPickerModel(self)
         self._project_workspace_keys = {}
         self._session_run_times = {}
         self._session_run_time_queue = {}
@@ -1464,6 +1467,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             self._last_sidebar_rows = rows
             self._project_model.update(rows)
             self.sidebarChanged.emit()
+        self._sidebar_picker.refresh()
 
     @Property(QObject, notify=messageModelChanged)
     def messageModel(self):
@@ -2344,7 +2348,43 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return False
         return self._attach_selection(lambda: text)
 
-    def _attach_selection(self, read, current=None):
+    @Slot(str, result="QVariantMap")
+    def attachedSessionTarget(self, identifier):
+        # Resolve against the live catalog even if the session moved or is hidden in the sidebar.
+        if (not identifier or self._cowork.active or identifier in self._session_files.pending
+                or identifier in self._session_files.deleted):
+            return {}
+        session = next((s for s in self._sessions if s.get("id") == identifier), None)
+        if not session or session.get("cowork"):
+            return {}
+        return {"kind": "session", "id": identifier, "title": session.get("title") or "",
+                "selected": identifier == self._view.id}
+
+    @Slot(str, result=bool)
+    def attachSession(self, identifier):
+        if not identifier or self.historyOnly or self._cowork.active:
+            return False
+        if identifier == self._view.id:
+            self.toast.emit("不能将会话附加到自身")
+            return False
+        session = next((s for s in self._sessions if s.get("id") == identifier), None)
+        if not session or session.get("cowork") or not session.get("file"):
+            self.toast.emit("会话尚未保存或已移除")
+            return False
+        if any(item.get("sessionId") == identifier for item in self._view.attachments):
+            self.toast.emit("此会话已添加")
+            return False
+        if self.selectionAttachmentBusy:
+            self.toast.emit("正在准备附件，请稍后再试")
+            return False
+        from .selection_attachment import session_markdown
+        title = " ".join((session.get("title") or "").split())[:256] or "未命名会话"
+        file = session["file"]
+        repository = self.transcripts
+        return self._attach_selection(lambda: session_markdown(repository.open(file), title),
+                                      session_ref={"kind": "session", "name": title, "sessionId": identifier})
+
+    def _attach_selection(self, read, current=None, *, session_ref=None):
         record = self._view
         if self._selection_attachment is not None:
             return False
@@ -2358,8 +2398,16 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._selection_attachment = (record, self._selection_epoch, current)
         self.attachmentsChanged.emit()
         workspace = record.workspace or self.store.data['workspace'] or self.store.default_workspace
-        write = remote_attachments(self).selection_writer(workspace, record)
-        self._job('attach-chat-selection', lambda: write(read()))
+        name = "会话 - " + session_ref["name"] if session_ref else ""
+        write = remote_attachments(self).selection_writer(workspace, record, name)
+
+        def prepare():
+            item = write(read())
+            if item and session_ref:
+                item.update(session_ref)
+            return item
+
+        self._job('attach-chat-selection', prepare)
         return True
 
     def _selection_attachment_ready(self, result):
@@ -2621,6 +2669,55 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._ensure_project_rows()
         return self._project_model
 
+    @Property(QObject, constant=True)
+    def sidebarPicker(self):
+        return self._sidebar_picker
+
+    def _activity_time(self, sid, session, record, meta):
+        if record and record.prompt_started_at and (record.phase == "running" or record.prompt_started is not None):
+            return record.prompt_started_at
+        return self._session_last_run_at(sid, session=session, record=record,
+                                         meta=meta, queue_backfill=False)
+
+    def _sidebar_picker_rows(self, project_id):
+        """Use the same filtered catalog and ordering as the tree, never read transcripts here."""
+        if self._cowork.active or (not project_id and self._show_archived):
+            return []
+        records = self._sidebar_records()
+        metadata = self.store.data["sessionMeta"]
+        projects = {p["id"]: p for p in self.projectRows if p["kind"] == "project"}
+        if project_id:
+            membership = dict.fromkeys(self._project_session_ids.get(project_id, ()), project_id)
+        else:
+            membership = {sid: pid for pid, ids in self._project_session_ids.items() for sid in ids}
+            membership.update((r["id"], "") for r in self.projectRows
+                              if r["kind"] == "session" and not r["projectId"])
+        # Work only from the catalog. Resolve ties in catalog order for Recents,
+        # and retain the exact project order (including drag ranks) otherwise.
+        sessions = {s["id"]: s for s in self._sessions
+                    if isinstance(s, dict) and isinstance(s.get("id"), str)
+                    and s["id"] in membership and not s.get("cowork")}
+
+        def timed(ids):
+            for sid in ids:
+                if sid in sessions:
+                    yield sid, self._activity_time(sid, sessions[sid], records.get(sid), metadata.get(sid, {}))
+
+        # Don't build or retain thousands of off-screen row maps for Recents.
+        ordered = (timed(membership) if project_id else
+                   heapq.nlargest(RECENT_SESSION_LIMIT, timed(sessions), key=lambda pair: pair[1]))
+        rows = []
+        for sid, timestamp in ordered:
+            pid = membership[sid]
+            meta = metadata.get(sid, {})
+            project = projects.get(pid, {})
+            rows.append({"id": sid, "kind": "session", "title": sessions[sid].get("title") or "",
+                         "projectId": pid, "projectName": project.get("displayTitle") or project.get("title", ""),
+                         "selected": self._view.id == sid, "pinned": bool(meta.get("pinned")),
+                         "draggable": bool(sessions[sid].get("file") and sessions[sid].get("backend", "pi") in ("pi", "")),
+                         "unread": bool(meta.get("unread")), "lastRunAt": timestamp})
+        return rows
+
     def _project_workspace_key(self, path):
         if isinstance(path, os.PathLike):
             path = os.fspath(path)
@@ -2647,6 +2744,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         raw_metadata = self.store.data.get("sessionMeta")
         metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
         visible_sessions = []
+        active_session = None
         by_workspace = {}
         valid_projects = [p for p in self.store.data.get("projects", []) if isinstance(p, dict) and isinstance(p.get("path"), str) and p["path"]]
         projects_by_key = {os.path.normcase(p['path']): p for p in valid_projects}
@@ -2676,6 +2774,8 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 item = {**session, "pinned": bool(meta.get("pinned")), "archived": archived, 'projectId': project.get('id', ''),
                         "manualRank": rank if type(rank) in (int, float) and rank >= 0 else -1}
                 visible_sessions.append(item)
+                if item["id"] == self._view.id:
+                    active_session = item
                 if workspace:
                     by_workspace.setdefault(key, []).append(item)
         records = self._sidebar_records()
@@ -2688,12 +2788,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             record = records.get(sid)
             # A sent prompt already has a stable start time while Pi is loading.
             # Opening a transcript or editing a draft must not promote the row.
-            if record and record.prompt_started_at and (record.phase == "running" or record.prompt_started is not None):
-                return (1, -record.prompt_started_at)
-            # Reuse the elapsed label's timestamp sources. Only visible labels
-            # should queue missing JSONL timestamps for asynchronous backfill.
-            timestamp = self._session_last_run_at(sid, session=session, record=record,
-                                                  meta=metadata.get(sid, {}), queue_backfill=False)
+            timestamp = self._activity_time(sid, session, record, metadata.get(sid, {}))
             if timestamp:
                 known_times[sid] = timestamp
             return (1, -timestamp)
@@ -2746,6 +2841,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                        "selected": project["id"] == self.store.data["activeProject"]}
                 if is_remote:
                     row["displayTitle"] = _remote_display_title(project)
+                row["hasSessions"] = bool(children)
+                row["hasMoreSessions"] = len(children) > PROJECT_SESSION_LIMIT
+                row["expandedSessions"] = (project["id"], self._show_archived) in self._expanded_projects
                 rows.append(row)
                 # Keep the full sorted membership for reordering and search, but
                 # only compute status (including timestamp scans) for visible rows.
@@ -2754,14 +2852,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 grouped.update(project_session_ids[pid])
                 if collapsed:
                     continue
-                limited = (len(children) > PROJECT_SESSION_LIMIT
-                           and (pid, self._show_archived) not in self._expanded_projects)
+                limited = row["hasMoreSessions"] and not row["expandedSessions"]
                 visible = children[:PROJECT_SESSION_LIMIT] if limited else children
+                # Keep the current conversation visible without reordering saved siblings.
+                if (limited and active_session and active_session["projectId"] == pid
+                        and active_session["id"] not in project_session_ids[pid][:PROJECT_SESSION_LIMIT]):
+                    visible[-1] = active_session
                 rows.extend(session_row(session, pid) for session in visible)
-                if limited:
+                if len(visible) < len(children):
                     # A projectId would make this a session transfer target.
                     rows.append({"kind": "projectMore", "id": "project-more:" + pid,
-                                 "ownerId": pid, "title": "Show more", "selected": False})
+                                 "ownerId": pid, "title": row.get("displayTitle") or row["title"],
+                                 "count": len(children), "selected": False})
         local_projects = [p for p in valid_projects if not (p.get("environment") and p.get("remotePath"))]
         remote_projects = [p for p in valid_projects if p.get("environment") and p.get("remotePath")]
         _append_project_group(local_projects)
@@ -2788,15 +2890,25 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         self._expanded_projects.add((project_id, self._show_archived))
         self._refresh_sidebar()
 
+    @Slot(str)
+    def limitProjectSessions(self, project_id):
+        self._expanded_projects.discard((project_id, self._show_archived))
+        self._refresh_sidebar()
+
     def _reveal_search_session(self, row, _entry_id):
-        if row < 0 or self._cowork.active:
+        if row >= 0:
+            self.revealActiveSession()
+
+    @Slot()
+    def revealActiveSession(self):
+        if self._cowork.active:
             return
         data, sid = self.store.data, self._view.id
         pid = data["activeProject"]
         project = next((p for p in data["projects"] if p["id"] == pid), None)
         if not project:
             return
-        # Search spans both the active and archived lists.
+        # Search and conversation references can cross the active/archived boundary.
         archived = bool(project.get("archived") or data["sessionMeta"].get(sid, {}).get("archived"))
         if archived != self._show_archived:
             self.toggleArchived()
@@ -2806,8 +2918,6 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         if sid not in ids:
             return
         self._collapsed_projects.discard(pid)
-        if sid not in ids[:PROJECT_SESSION_LIMIT]:
-            self._expanded_projects.add((pid, self._show_archived))
         self._refresh_sidebar()
 
     @Property(bool, notify=chatChanged)
@@ -3261,23 +3371,17 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             return False
         siblings = [row for row in self.projectRows
                     if row["kind"] == "session" and row["projectId"] == project_id]
+        # A dragged item or its target may only be visible in the open picker.
+        siblings.extend(self._sidebar_picker.project_rows(project_id))
         target = next((row for row in siblings if row["id"] == target_id), None)
         if target is None:
             return False
         if not any(row["id"] == session_id and row["pinned"] == target["pinned"] for row in siblings):
             return False
-        # Unranked sessions precede manually ranked ones. Rank the hidden tail
-        # too, or the sixth session would jump above the reordered rows.
-        metadata = self.store.data["sessionMeta"]
-        order = [sid for sid in self._project_session_ids[project_id]
-                 if bool(metadata.get(sid, {}).get("pinned")) == target["pinned"]]
-        reordered = order.copy()
-        reordered.remove(session_id)
-        reordered.insert(reordered.index(target_id) + int(after), session_id)
-        if reordered == order:
+        from .sidebar_model import insert_session
+        if not insert_session(self.store.data["sessionMeta"], self._project_session_ids[project_id],
+                              session_id, target_id, after):
             return False
-        for rank, identifier in enumerate(reordered):
-            self.store.data["sessionMeta"].setdefault(identifier, {})["sidebarOrder"] = rank
         self.store.save()
         self.chatChanged.emit()
         return True
@@ -5819,6 +5923,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         from .draft_attachments import prepare_attachments_for_send
 
         record = self._view
+        if self._selection_attachment and self._selection_attachment[0] is record:
+            self.toast.emit("正在准备附件，请稍后再试")
+            return False
         from .remote_attachments import fingerprints_ready
         if not fingerprints_ready(self, record.attachments, current=lambda: self._view.attachments,
                                   scope=lambda: self._draft_scope(self._view)) or self._view is not record:

@@ -140,7 +140,13 @@ def test_session_drag():
     drag(session_point(last, 16), session_point(first, 3),
          lambda: QTest.keyClick(window, Qt.Key_Escape))
     assert session_order() == original
-    drag(session_point(last, 16), session_point("fixture-b1", 3))
+    def assert_cross_project():
+        assert find("sessionDropIndicator")
+        assert session_order() == original
+    drag(session_point(last, 16), session_point("fixture-b1", 3), assert_cross_project)
+    cancel = wait(lambda: find("cancelSessionTransfer"), "missing cross-project confirmation")
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, cancel.mapToScene(cancel.boundingRect().center()).toPoint())
+    wait(lambda: not find("cancelSessionTransfer"), "dialog did not close")
     assert session_order() == original
     drag(session_point(last, 16), session_point(first, 3), assert_pending)
     wait(lambda: session_order() == [last, first], "session drop did not reorder")
@@ -273,6 +279,19 @@ try:
         wait(lambda: len(rows()) == len(NAMES) + len(extras), "extra folders did not load")
         listing = find("projectList")
         wait(lambda: listing.property("contentHeight") > listing.height() + 100, "long sidebar did not lay out")
+
+        # A session can cross multiple screens without losing the drag or its destination.
+        listing.positionViewAtBeginning()
+        QTest.qWait(100)
+        start = session_point("fixture-a2", 16)
+        end = listing.mapToScene(QPointF(listing.width() / 2, listing.height() - 8)).toPoint()
+        def check_session_edge():
+            wait(lambda: listing.property("atYEnd"), "session drag did not reach last project")
+            wait(lambda: find("sessionDropIndicator"), "missing indicator at bottom")
+        drag(start, end, check_session_edge)
+        cancel = wait(lambda: find("cancelSessionTransfer"), "session drop lost during scrolling")
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, cancel.mapToScene(cancel.boundingRect().center()).toPoint())
+        wait(lambda: not find("cancelSessionTransfer"), "dialog did not close")
 
         def position_at_end():
             # ListView refines the scroll extent as it lays out the new delegates.
