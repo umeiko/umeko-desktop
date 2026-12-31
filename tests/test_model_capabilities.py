@@ -182,7 +182,8 @@ class ProviderModelClassificationTests(unittest.TestCase):
         self.assertEqual(chat[1], {
             "upstream": "gemini-4-neon",
             "contextWindow": 1048576,
-            "contextWindowAuto": False,
+            "contextWindowAuto": True,
+            "providerContextWindow": 1048576,
             "vision": True,
             "visionAuto": True,
             "audioInput": True,
