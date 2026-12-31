@@ -8,9 +8,10 @@ import unittest
 from unittest.mock import patch
 
 from app import transcript_index as index
+from app.pi_sessions import SessionState
 from app.session_preview import SessionPreview
 from app.transcript_history import RecentHistory
-from PySide6.QtCore import QCoreApplication, QEventLoop, QObject, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QObject, QTimer, Signal
 from test_subagent_history import launch, message, snapshot
 
 
@@ -159,11 +160,13 @@ class ProjectionTests(unittest.TestCase):
     def test_small_preview_republished_as_equivalent_rows_still_follows_file(self):
         self.check_external_turn(tiny=True, republished=True)
 
+    def test_indexed_chat_followed_by_nonpaged_pi_turn_revalidates_external_append(self):
+        self.check_external_turn(tiny=True, pi_turn=True)
+
     def check_external_turn(self, cold=False, protected=False, new_chat=False, tiny=False,
-                            reading=False, republished=False):
+                            reading=False, republished=False, pi_turn=False):
         from app.chat_model import ChatModel
         from app.controller import Controller
-        from app.pi_sessions import SessionState
 
         class View(QObject):
             viewChanged = Signal()
@@ -178,7 +181,6 @@ class ProjectionTests(unittest.TestCase):
         view = View()
         # Dispose Qt's native watcher and queued callbacks on the GUI thread
         # before the next test creates another event loop.
-        from PySide6.QtCore import QEvent
         self.addCleanup(app.sendPostedEvents, None, QEvent.DeferredDelete)
         self.addCleanup(view.deleteLater)
         view.transcripts = self.repo
@@ -228,7 +230,7 @@ class ProjectionTests(unittest.TestCase):
                 if n == (1 if tiny else 1469):
                     old = question
 
-        initial = None if tiny else (self.repo.open_recent(self.path) if cold else self.repo.open(self.path))
+        initial = None if tiny and not pi_turn else (self.repo.open_recent(self.path) if cold else self.repo.open(self.path))
         record = view._view = SessionState(id='fixture', loaded=True, follow_tail=cold,
                                           scroll_index=-1 if cold else (0 if tiny else 2936), scroll_y=37.5)
         if reading:
@@ -243,9 +245,35 @@ class ProjectionTests(unittest.TestCase):
             from app.session_preview import SyncPreview, current_body, display_source
             from app.transcripts import preview
             self.assertFalse(self.repo.needs_async_open(record.file))
+            if pi_turn:
+                # Sidebar selection initially presents an index, even for a
+                # small file. A later Pi state replaces it with ordinary rows.
+                view.chatChanged.emit()
+                self.assertEqual(model.rowCount(), 4)
+                with self.path.open('ab') as stream:
+                    stream.write(turn(0x80000000, '请确认库存已经核对', '库存核对已完成。'))
+                turns += 1
+                record.live_revision += 1
+                record.transcript = None
             stat = self.path.stat()
             record.messages, record.tree = preview(record.file)
-            record.sync_preview = SyncPreview.capture(record, stat)
+            if pi_turn:
+                event = {'session': {'id': record.id, 'file': record.file}, 'leafId': parent,
+                         'transcriptStat': {'size': stat.st_size,
+                                            'modifiedMs': (stat.st_mtime_ns + 500_000) // 1_000_000},
+                         'sessions': [{'id': record.id, 'file': record.file,
+                                       'fileModifiedAt': (stat.st_mtime_ns + 500_000) // 1_000_000}]}
+                record.sync_preview = SyncPreview.from_pi_state(record, event)
+                self.assertIsNotNone(record.sync_preview)
+                warm_source = record.sync_preview
+                record.busy = True
+                self.assertIsNone(display_source(record))
+                record.busy = False
+                last = record.tree.pop()
+                self.assertIsNone(SyncPreview.from_pi_state(record, event))
+                record.tree.append(last)
+            else:
+                record.sync_preview = SyncPreview.capture(record, stat)
             self.assertTrue(current_body(record))
         view.chatChanged.emit()
         self.assertEqual(bool(initial and initial.partial), cold)
@@ -293,6 +321,10 @@ class ProjectionTests(unittest.TestCase):
 
         append_bytes(delta)
         if tiny:
+            if pi_turn:
+                # Two writes can share the timestamp reported by the bridge.
+                import os
+                os.utime(self.path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
             self.assertFalse(current_body(record))
             if republished:
                 # Read a second real projection of the same durable messages.
@@ -320,6 +352,9 @@ class ProjectionTests(unittest.TestCase):
             view.backgroundJobsChanged.emit()
         timer.start(5000)
         loop.exec()
+        if pi_turn:
+            self.assertFalse(warm_source.matches_source())
+            self.assertEqual(model.snapshot.copy_text(5), '库存核对已完成。')
         self.assertIs(view._view, record)
         self.assertIs(model.snapshot, record.transcript)
         self.assertEqual(model.rowCount(), turns * 2 + 2)
@@ -465,10 +500,23 @@ class SchedulingTests(unittest.TestCase):
         ctrl.messageModel = SimpleNamespace(firstFrameRows=0, openGeneration=1)
         self.preview = ctrl._session_preview = SessionPreview(ctrl)
         self.history = RecentHistory(ctrl)
-        self.addCleanup(self.history.pool.shutdown, wait=True)
         recent = SimpleNamespace(origin='source', partial=True, matches_source=lambda: True)
-        self.record = ctrl._view = SimpleNamespace(id='session', transcript=recent, history_pending=None,
-                                                   history_wanted=True, follow_tail=True)
+        self.record = ctrl._view = SessionState(id='session', transcript=recent,
+                                               history_wanted=True, follow_tail=True)
+
+    def dispose_history(self, controller, history):
+        # Disconnect the watched fixture before its directory disappears.
+        # Waiting for the worker alone leaves the Qt timer, watcher and signal
+        # cycles alive in the next test's event loop (or a worker's GC).
+        controller._closing = True
+        controller._session_preview.prefetch_timer.stop()
+        history.close()
+        history.pool.shutdown(wait=True)
+        controller.deleteLater()
+        self.app.sendPostedEvents(controller, QEvent.DeferredDelete)
+
+    def tearDown(self):
+        self.dispose_history(self.ctrl, self.history)
 
     def test_deleted_or_superseded_selection(self):
         preview = self.preview
@@ -490,7 +538,7 @@ class SchedulingTests(unittest.TestCase):
         with patch.object(self.history.pool, 'submit') as submit:
             self.history.complete(self.record)
             self.history.frameReady(0)
-            loop = QEventLoop()
+            loop = QEventLoop(self.ctrl)
             QTimer.singleShot(60, loop, loop.quit)
             loop.exec()
             submit.assert_not_called()
@@ -514,7 +562,7 @@ class SchedulingTests(unittest.TestCase):
             submit.assert_called_once()
 
     def test_scroll_during_finalization(self):
-        loop = QEventLoop()
+        loop = QEventLoop(self.ctrl)
         entered, release = Event(), Event()
         opened, changed = [], []
         snapshot = SimpleNamespace(matches_source=lambda: True)
@@ -534,7 +582,7 @@ class SchedulingTests(unittest.TestCase):
                 self.preview.setWheelScrolling(True)
                 release.set()
                 timer.stop()
-        timer = QTimer()
+        timer = QTimer(loop)
         timer.timeout.connect(scroll)
         timer.start(5)
         QTimer.singleShot(3000, loop, loop.quit)
@@ -566,12 +614,19 @@ class SchedulingTests(unittest.TestCase):
         return chat
 
     def wait_for_index(self, start):
-        loop = QEventLoop()
+        loop = QEventLoop(self.ctrl)
+        deadline = QTimer(loop)
+        deadline.setSingleShot(True)
+        deadline.timeout.connect(loop.quit)
         connection = self.history.finished.connect(loop.quit)
-        QTimer.singleShot(3000, loop, loop.quit)
-        start()
-        loop.exec()
-        self.history.finished.disconnect(connection)
+        try:
+            deadline.start(3000)
+            start()
+            loop.exec()
+            self.assertTrue(deadline.isActive(), 'History worker did not finish before the deadline')
+        finally:
+            deadline.stop()
+            self.history.finished.disconnect(connection)
 
     def test_append_during_scroll_keeps_new_snapshot_and_reindexes(self):
         chat = self.pending_history()
@@ -668,7 +723,7 @@ class SchedulingTests(unittest.TestCase):
     def test_blocked_timeout_does_not_poll(self):
         self.ctrl.transcripts = SimpleNamespace()
         self.preview.setWheelScrolling(True)
-        loop = QEventLoop()
+        loop = QEventLoop(self.ctrl)
         with patch('app.transcript_history.FRAME_TIMEOUT_MS', 25), patch.object(
                 QTimer, 'singleShot', wraps=QTimer.singleShot) as shots:
             self.history.complete(self.record)
@@ -691,11 +746,11 @@ class SchedulingTests(unittest.TestCase):
         controller._startup_scheduler = SimpleNamespace(schedule=lambda *args: None)
         preview = controller._session_preview = SessionPreview(controller)
         history = RecentHistory(controller)
-        self.addCleanup(history.pool.shutdown, wait=True)
+        self.addCleanup(self.dispose_history, controller, history)
         recent = SimpleNamespace(origin='source', partial=True, matches_source=lambda: True)
         record = controller._view = SimpleNamespace(id='session', transcript=recent)
-        model = controller.messageModel = Model()
-        loop = QEventLoop()
+        model = controller.messageModel = Model(controller)
+        loop = QEventLoop(controller)
         starts, results = [], []
         interrupted = Event()
 
@@ -723,14 +778,14 @@ class SchedulingTests(unittest.TestCase):
             model.sourceChanged.emit()
             history.frameReady(1)
 
-        QTimer.singleShot(50, finish_frame)
+        QTimer.singleShot(50, controller, finish_frame)
 
         def scroll():
             if starts and not interrupted.is_set():
                 preview.setWheelScrolling(True)
                 interrupted.set()
 
-        timer = QTimer()
+        timer = QTimer(loop)
         timer.timeout.connect(scroll)
         timer.start(5)
         QTimer.singleShot(3000, loop, loop.quit)

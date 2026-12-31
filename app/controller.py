@@ -1192,6 +1192,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             database_enabled=None)
 
     def _on_body_discarded(self, key, epoch):
+        record = self._pool.records.get(key)
+        if record is not None and record.body_epoch == epoch:
+            record.sync_preview = None
         self._session_preview.invalidate_record(key, epoch)
         if key != self._view.key:
             self._conversation_views.discard(key)

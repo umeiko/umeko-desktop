@@ -33,28 +33,54 @@ PREFETCH_SESSIONS = 10
 
 @dataclass(frozen=True)
 class SyncPreview:
-    """Identity of the small JSONL read synchronously before the first frame."""
+    """File identity for a synchronous preview or a completed non-paged Pi state."""
     source: str
     size: int
     mtime_ns: int
     live_revision: int
     rows: tuple
     plain_rows: tuple
+    from_bridge: bool = False
 
     @classmethod
-    def capture(cls, record, stat):
+    def capture(cls, record, stat=None, *, bridge_stat=None):
         # The non-paged Pi state republishes plain rows as new dictionaries.
         # Only those scalar fields have identical Python and bridge projections.
         plain = {'entryId', 'role', 'text', 'timestamp', 'error', 'stopReason'}
         comparable = all(row.keys() <= plain and row.get('entryId') and not row.get('error')
                          and row.get('role') in ('user', 'assistant') for row in record.messages)
-        return cls(record.file, stat.st_size, stat.st_mtime_ns, record.live_revision,
+        return cls(record.file, stat.st_size if stat else bridge_stat['size'],
+                   stat.st_mtime_ns if stat else bridge_stat['modifiedMs'] * 1_000_000, record.live_revision,
                    tuple(map(id, record.messages)),
-                   tuple(row.copy() for row in record.messages) if comparable else ())
+                   tuple(row.copy() for row in record.messages) if comparable else (),
+                   from_bridge=bridge_stat is not None)
+
+    @classmethod
+    def from_pi_state(cls, record, event):
+        """Only a complete, file-backed branch can supersede a live overlay."""
+        if (not record.file or not record.messages or not event.get('leafId')
+                or event['session'].get('file') != record.file):
+            return None
+        info = event.get('transcriptStat')
+        if (not isinstance(info, dict) or type(info.get('size')) is not int or info['size'] <= 0
+                or type(info.get('modifiedMs')) is not int or info['modifiedMs'] <= 0):
+            return None
+        # Bridge state can contain hidden system entries. Every visible row
+        # must have a persisted identity, in branch order, with no extras.
+        branch = [(row.get('id'), row.get('role')) for row in record.tree
+                  if row.get('role') in ('user', 'assistant')]
+        if branch != [(row.get('entryId'), row.get('role')) for row in record.messages]:
+            return None
+        source = cls.capture(record, bridge_stat=info)
+        return source if source.plain_rows else None
 
     def matches_source(self):
         try:
             stat = Path(self.source).stat()
+            if self.from_bridge:
+                # runtime/bridge.mjs state() publishes Math.round(mtimeMs).
+                return (stat.st_size == self.size and
+                        (stat.st_mtime_ns + 500_000) // 1_000_000 == self.mtime_ns // 1_000_000)
             return (stat.st_size, stat.st_mtime_ns) == (self.size, self.mtime_ns)
         except OSError:
             return False
@@ -64,6 +90,8 @@ def display_source(record):
     if record.transcript is not None:
         return record.transcript
     preview = getattr(record, 'sync_preview', None)
+    if preview and preview.from_bridge and (record.busy or preview.live_revision != record.live_revision):
+        return None
     # A Pi handoff or an optimistic/live row takes ownership of the body.
     # Never discard that body to refresh an old synchronous preview.
     if preview and preview.source == record.file and len(preview.rows) == len(record.messages):
@@ -660,7 +688,10 @@ class SessionPreview(QObject):
                         or (record and record.cowork_builder != builder[1])):
             self.cancel()
             return False
-        if record and record.busy:
+        # Another Pi state or an optimistic send may have taken ownership
+        # while the foreground reader was preparing the external snapshot.
+        if record and (record.busy or (record.loaded and record.messages
+                       and 'snapshot' in result and display_source(record) is None)):
             snapshot = result.get('snapshot')
             if not record.loaded and snapshot is not None:
                 covered = snapshot.covered_ids([row.get('entryId') for row in record.messages])

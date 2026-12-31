@@ -2976,6 +2976,10 @@ class PiControllerMixin:
                 record.history, record.tree = [], event["tree"]
                 record.live_revision += 1
                 record.transcript, record.loaded = None, True
+                # An indexed conversation can become non-paged after a Pi turn.
+                # Keep the durable state observable without scanning streaming deltas.
+                from .session_preview import SyncPreview
+                record.sync_preview = SyncPreview.from_pi_state(record, event)
             if record.id and record.messages:
                 from .session_timestamps import extract_messages_last_run_ms, normalize_epoch_ms
                 msg_ts = extract_messages_last_run_ms(record.messages)
