@@ -677,7 +677,7 @@ class Cowork(QObject):
             if row['pinned']:
                 return 0
             # Match the sidebar clock, including a turn still in progress.
-            return row.get('startedAt') or row.get('lastRunAt', 0)
+            return row.get('startedAt') or (0 if row.get('estimatedLastRunAt') else row.get('lastRunAt', 0))
 
         filled, empty = [], []
         for type_id, category in self.categories.items():

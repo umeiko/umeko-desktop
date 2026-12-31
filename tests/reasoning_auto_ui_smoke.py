@@ -25,6 +25,7 @@ from PySide6.QtWidgets import QApplication
 class Backend(QObject):
     reasoningLevelsChanged = Signal()
     reasoningChanged = Signal()
+    contextDiscovery = Property(QObject, lambda self: None, constant=True)
 
     def __init__(self):
         super().__init__()

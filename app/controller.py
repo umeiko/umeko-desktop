@@ -1873,15 +1873,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 if prev is not None and len(prev) == 4 and prev[0] == file_path and prev[1] == mtime_ns and prev[2] == size:
                     results[sid] = prev
                     continue
-                ts = extract_jsonl_last_run_ms(file_path)
+                # Keep undated turns distinct from both empty files and real
+                # timestamps. The cache already contains mtime for the label.
+                ts = extract_jsonl_last_run_ms(file_path, fallback_to_mtime=False)
                 results[sid] = (file_path, mtime_ns, size, ts)
             return results
 
         self._job("session-run-times", scan)
 
-    def _session_last_run_at(self, session_id, *, session=None, record=None, meta=None, queue_backfill=True):
+    def _session_activity(self, session_id, *, session=None, record=None, meta=None, queue_backfill=True):
+        """Return (conversation time, file time fallback). Only the first determines order."""
         if not session_id:
-            return 0
+            return 0, 0
         if meta is None:
             store = getattr(self, "store", None)
             data = getattr(store, "data", {}) if store is not None else {}
@@ -1889,24 +1892,24 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             meta = raw_meta if isinstance(raw_meta, dict) else {}
         ts = normalize_epoch_ms(meta.get("lastRunAt"))
         if ts > 0:
-            return ts
+            return ts, 0
         last_turn = meta.get("lastTurn")
         if isinstance(last_turn, dict):
             ts = normalize_epoch_ms(last_turn.get("finishedAt"))
             if ts > 0:
-                return ts
+                return ts, 0
         if isinstance(session, dict):
             ts = normalize_epoch_ms(session.get("lastRunAt"))
             if ts > 0:
-                return ts
+                return ts, 0
         if record is not None:
             ts = extract_messages_last_run_ms(getattr(record, "messages", None))
             if ts > 0:
-                return ts
+                return ts, 0
         if isinstance(session, dict):
             ts = extract_messages_last_run_ms(session.get("messages")) or extract_messages_last_run_ms(session.get("history"))
             if ts > 0:
-                return ts
+                return ts, 0
         file_path = ""
         if record is not None and getattr(record, "file", ""):
             file_path = record.file
@@ -1917,20 +1920,26 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             if isinstance(run_times, dict):
                 cached = run_times.get(session_id)
                 if cached is not None and len(cached) == 4 and cached[0] == file_path:
+                    if cached[3] is None:
+                        return 0, cached[1] // 1_000_000
                     if cached[3] > 0:
-                        return cached[3]
+                        return cached[3], 0
                     if cached[1] >= 0:
-                        return 0
+                        return 0, 0
                 else:
                     if queue_backfill:
                         self._queue_run_time_backfill(session_id, file_path)
-                    return 0
+                    return 0, 0
         if isinstance(session, dict):
             for key in ("fileModifiedAt", "modifiedAt", "updatedAt"):
                 ts = normalize_epoch_ms(session.get(key))
                 if ts > 0:
-                    return ts
-        return 0
+                    return 0, ts
+        return 0, 0
+
+    def _session_last_run_at(self, session_id, **kwargs):
+        timestamp, fallback = self._session_activity(session_id, **kwargs)
+        return timestamp or fallback
 
     def _session_flags(self, session_id):
         pool = getattr(self, "_pool", None)
@@ -1941,7 +1950,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                        else next((s for s in sessions_list if isinstance(s, dict) and s.get('id') == session_id), None))
         return self._session_row_flags(session_id, session_row, record)
 
-    def _session_row_flags(self, session_id, session_row, record, *, last_run_at=None):
+    def _session_row_flags(self, session_id, session_row, record, *, activity=None):
         store = getattr(self, "store", None)
         store_data = getattr(store, "data", {}) if store is not None else {}
         meta = store_data.get("sessionMeta", {}).get(session_id, {}) if isinstance(store_data, dict) else {}
@@ -1958,8 +1967,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             elif isinstance(status.get('startedAt'), (int, float)) and status['startedAt'] > 0:
                 started_at = int(round(status['startedAt']))
                 record.prompt_started_at = started_at
-        if last_run_at is None:
-            last_run_at = self._session_last_run_at(session_id, session=session_row, record=record, meta=meta)
+        if activity is None:
+            activity = self._session_activity(session_id, session=session_row, record=record, meta=meta)
+        last_run_at, fallback = activity
         mgmt_jobs = getattr(self, "_management_jobs", ())
         session_files = getattr(self, "_session_files", None)
         pending_files = getattr(session_files, "pending", ()) if session_files is not None else ()
@@ -1995,8 +2005,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             "outcome": status.get('state', '') or ('unread' if meta.get('unread') else ''),
             "busy": record_busy or session_id in mgmt_jobs or session_id in pending_files,
             "canFork": can_fork,
-            "lastRunAt": last_run_at,
+            "lastRunAt": last_run_at or fallback,
         }
+        if fallback:
+            flags["estimatedLastRunAt"] = True
         if started_at > 0:
             flags["startedAt"] = started_at
         if not running and isinstance(status.get('elapsed'), (int, float)):
@@ -2673,11 +2685,10 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
     def sidebarPicker(self):
         return self._sidebar_picker
 
-    def _activity_time(self, sid, session, record, meta):
+    def _sidebar_activity(self, sid, session, record, meta):
         if record and record.prompt_started_at and (record.phase == "running" or record.prompt_started is not None):
-            return record.prompt_started_at
-        return self._session_last_run_at(sid, session=session, record=record,
-                                         meta=meta, queue_backfill=False)
+            return record.prompt_started_at, 0
+        return self._session_activity(sid, session=session, record=record, meta=meta, queue_backfill=False)
 
     def _sidebar_picker_rows(self, project_id):
         """Use the same filtered catalog and ordering as the tree, never read transcripts here."""
@@ -2701,13 +2712,15 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
         def timed(ids):
             for sid in ids:
                 if sid in sessions:
-                    yield sid, self._activity_time(sid, sessions[sid], records.get(sid), metadata.get(sid, {}))
+                    timestamp, fallback = self._sidebar_activity(sid, sessions[sid], records.get(sid), metadata.get(sid, {}))
+                    # The fallback can label an undated row, never promote it in Recents.
+                    yield sid, timestamp, timestamp or fallback
 
         # Don't build or retain thousands of off-screen row maps for Recents.
         ordered = (timed(membership) if project_id else
                    heapq.nlargest(RECENT_SESSION_LIMIT, timed(sessions), key=lambda pair: pair[1]))
         rows = []
-        for sid, timestamp in ordered:
+        for sid, _, timestamp in ordered:
             pid = membership[sid]
             meta = metadata.get(sid, {})
             project = projects.get(pid, {})
@@ -2788,9 +2801,9 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
             record = records.get(sid)
             # A sent prompt already has a stable start time while Pi is loading.
             # Opening a transcript or editing a draft must not promote the row.
-            timestamp = self._activity_time(sid, session, record, metadata.get(sid, {}))
-            if timestamp:
-                known_times[sid] = timestamp
+            timestamp, fallback = self._sidebar_activity(sid, session, record, metadata.get(sid, {}))
+            if timestamp or fallback:
+                known_times[sid] = (timestamp, fallback)
             return (1, -timestamp)
 
         def _remote_display_title(project):
@@ -2813,7 +2826,7 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
                 "kind": "session", "projectId": project_id, "pinned": session["pinned"],
                 "archived": session["archived"], "selected": self._view.id == sid,
                 "externalPi": session.get("runtime") == "external-pi" or metadata.get(sid, {}).get("runtime") == "external-pi",
-                **self._session_row_flags(sid, session, records.get(sid), last_run_at=known_times.get(sid)),
+                **self._session_row_flags(sid, session, records.get(sid), activity=known_times.get(sid)),
             }
 
         def _append_project_group(group_projects):
