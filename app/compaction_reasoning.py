@@ -59,6 +59,52 @@ _FIELDS = {"reasoning_effort", "enable_thinking", "enable_reasoning", "thinking"
 _TEMPLATE_FIELDS = {"thinking", "enable_thinking", "reasoning_effort"}
 
 
+# Only these generation controls can cross requests. Never retain a request,
+# arbitrary plugin options, tool schemas, messages, metadata or credentials.
+_GENERATION = {
+    **dict.fromkeys(("temperature", "top_p", "top_k", "min_p", "seed", "frequency_penalty",
+                     "presence_penalty", "repetition_penalty", "max_tokens", "max_completion_tokens",
+                     "max_output_tokens", "stream", "enable_thinking", "enable_reasoning", "reasoning_effort")),
+    "stream_options": {"include_usage": None},
+    "thinking": dict.fromkeys(("type", "budget_tokens", "display")),
+    "reasoning": dict.fromkeys(("effort", "summary", "generate_summary", "enabled", "max_tokens", "exclude")),
+    "output_config": {"effort": None},
+    "chat_template_kwargs": dict.fromkeys(_TEMPLATE_FIELDS),
+    "extra_body": {"google": {"thinking_config": dict.fromkeys(
+        ("thinking_level", "thinking_budget", "include_thoughts"))}},
+}
+
+
+def generation_options(body, schema=_GENERATION):
+    """Snapshot the actual transport settings after provider-specific mapping."""
+    result = {}
+    for key, nested in schema.items():
+        if key not in body:
+            continue
+        value = body[key]
+        if isinstance(value, dict) and nested:
+            selected = generation_options(value, nested)
+            if selected:
+                result[key] = selected
+        elif type(value) in (int, float, bool) or valid_preference(value):
+            result[key] = value
+    return result
+
+
+def with_generation_options(body, options, schema=_GENERATION):
+    """Replace, don't overlay: a working chat may omit a rejected field entirely."""
+    result = dict(body)
+    for key, nested in schema.items():
+        current = result.pop(key, None)
+        if nested and isinstance(current or {}, dict) and isinstance(options.get(key, {}), dict):
+            merged = with_generation_options(current or {}, options.get(key, {}), nested)
+            if merged:
+                result[key] = merged
+        elif key in options:
+            result[key] = options[key]
+    return result
+
+
 def compaction_parameters(row, parameters, *, policy=None, memory=None, scope=None):
     """Rebuild controls from scratch, including when falling back from a cached prefix."""
     result = {k: v for k, v in parameters.items() if k not in _FIELDS and k != "_umeko_reasoning_effort"}
@@ -108,6 +154,22 @@ def requires_thinking(error, records):
                               r"(?!\s*(?:,|/|\bor\b|\band\b))", detail, re.I))
 
 
+def can_retry_with_chat(error, records):
+    """A gateway can mask a validation failure as a bare 502 or a first SSE error."""
+    detail = _refusal(error, records)
+    if not detail or re.search(
+            r"context[_ ](?:length|window)|too many tokens|quota|rate[_ ]limit|unauthorized|"
+            r"authentication|invalid api key|timed? ?out|connection (?:reset|refused)", detail, re.I):
+        return False
+    status = (records[-1].get("response") or {}).get("status") if records else None
+    if status == 502 or (status is None and re.search(r"\bHTTP\s+502\b", detail, re.I)):
+        return True
+    return bool(re.search(r"thinking|reasoning|effort|chat_template_kwargs|output_config|"
+                          r"temperature|top_[pk]|max_(?:completion_|output_)?tokens", detail, re.I)
+                and re.search(r"invalid|parameter|unsupported|not supported|not allowed|required|"
+                              r"must be|extra_forbidden|validation_error|literal_error", detail, re.I))
+
+
 def summary_correction(parameters, error, records):
     """Correct one explicit refusal before any summary output, never a generic 502."""
     if parameters.get("_umeko_gateway_continuation"):
@@ -127,7 +189,7 @@ def summary_correction(parameters, error, records):
     if "reasoning_effort" in fields:
         # Native Responses and Anthropic adapters rename the effort on the wire.
         fields.update(("reasoning.effort", "output_config.effort"))
-    # An ordinary 502 must never replay a request. Some gateways embed a
+    # A bare 502 is not evidence to remove controls. Some gateways embed a
     # parameter validation error in a 502 envelope or the very first SSE frame.
     status = records[-1]["response"].get("status") if records and records[-1].get("response") else None
     if status not in (400, 422) and not re.search(

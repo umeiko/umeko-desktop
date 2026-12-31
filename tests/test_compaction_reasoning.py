@@ -39,8 +39,11 @@ class CompactionReasoningTests(unittest.TestCase):
         self.failure = None
         self.reject = None
         self.corrected_reply = None
+        self.replies = []
 
         def respond(body, count):
+            if self.replies:
+                return self.replies.pop(0)
             if self.reject and self.reject[0] in body:
                 return self.reject[1]
             if self.failure:
@@ -72,6 +75,111 @@ class CompactionReasoningTests(unittest.TestCase):
                           data=json.dumps(payload).encode())
         with urlopen(request, timeout=10) as response:
             return response.read()
+
+    def test_last_resort_keeps_summary_input_and_reuses_only_successful_generation_settings(self):
+        for api in ("openai", "plugin"):
+            with self.subTest(api=api):
+                self.provider["api"] = api
+                self.row.update(reasoningFormat="qwen", reasoningFormatAuto=False)
+                self.send(_umeko_reasoning_effort="low")
+                self.send(_umeko_reasoning_effort="high", temperature=0.4, top_p=0.9, max_tokens=7000,
+                          metadata={"secret": "private"}, user="private", messages=[{"role": "user", "content": "private"}],
+                          tools=[{"type": "function", "function": {"name": "private", "parameters": {}}}])
+                chat = self.requests[-1]
+                self.send(_umeko_reasoning_effort="off", _umeko_auxiliary=True)
+                self.assertNotIn("private", repr(self.gateway._chat_profiles))
+                self.replies = [(502, REFUSAL, {}),
+                                (422, {"error": {"message": "reasoning_effort is required"}}, {})]
+                result = self.send(_umeko_compaction="off", max_tokens=1000, temperature=0.1, seed=22)
+                self.assertIn(b"OK", result)
+                first, corrected, final = self.requests[-3:]
+                self.assertIs(first["enable_thinking"], False)
+                self.assertIs(corrected["enable_thinking"], True)
+                self.assertEqual(final, {**{k: v for k, v in chat.items() if k not in ("metadata", "user", "tools")},
+                                         "messages": MESSAGES})
+                self.assertEqual(final["reasoning_effort"], "high")
+                self.send(_umeko_compaction="off")
+                self.assertIs(self.requests[-1]["enable_thinking"], False)
+
+    def test_opaque_502_uses_actual_chat_fields_after_http_adaptation_only_once(self):
+        self.replies = [(400, {"error": {"message": "unsupported parameter: temperature"}}, {})]
+        self.send(_umeko_reasoning_effort="high", temperature=0.5, _umeko_auto_parameters=["temperature"])
+        original, chat = self.requests
+        self.assertIn("temperature", original)
+        self.assertNotIn("temperature", chat)
+        self.failure = (502, {"error": {"message": "Bad gateway"}}, {})
+        with self.assertRaises(HTTPError) as error:
+            self.send(_umeko_compaction="", temperature=0.2)
+        error.exception.close()
+        self.assertEqual(len(self.requests), 4)
+        self.assertEqual(self.requests[-1], chat)
+        self.failure = None
+        self.send(_umeko_compaction="")
+        self.assertNotIn("reasoning_effort", self.requests[-1])
+
+    def test_native_wire_settings_survive_replay_without_overwriting_summary_content(self):
+        text = {"type": "text", "text": "OK"}
+        for api, wire, response, expected in (
+            ("openai", "responses", {"object": "response", "status": "completed",
+                                     "output": [{"type": "message", "content": [text]}]},
+             {"reasoning": {"effort": "high"}, "max_output_tokens": 6500}),
+            ("anthropic", "", {"content": [text], "stop_reason": "end_turn"},
+             {"output_config": {"effort": "high"}, "max_tokens": 6500}),
+        ):
+            with self.subTest(api=api):
+                self.provider.update(api=api, wireApi=wire)
+                self.replies = [(200, response, {}), (502, {"error": "Bad gateway"}, {}), (200, response, {})]
+                self.send(_umeko_reasoning_effort="high", max_tokens=6500)
+                self.send(_umeko_compaction="", messages=[{"role": "user", "content": "Summarize"}])
+                chat, first, final = self.requests[-3:]
+                for key, value in expected.items():
+                    self.assertEqual(chat[key], value)
+                    self.assertEqual(final[key], value)
+                field = "input" if wire else "messages"
+                self.assertEqual(first[field], final[field])
+                self.assertNotEqual(chat[field], final[field])
+                self.assertNotIn("reasoning_effort", final)
+
+    def test_no_cross_route_or_duplicate_replay_or_replacement_by_failed_chat(self):
+        self.send(_umeko_reasoning_effort="high")
+        self.failure = (502, {"error": {"message": "Bad gateway"}}, {})
+        self.provider["models"].append({"alias": "other", "upstream": "other-engine"})
+        for options in [dict(_umeko_reasoning_effort="low"), dict(_umeko_compaction="", model="other"),
+                        dict(_umeko_compaction="", _umeko_gateway_continuation=True)]:
+            count = len(self.requests)
+            with self.assertRaises(HTTPError) as error:
+                self.send(**options)
+            error.exception.close()
+            self.assertEqual(len(self.requests), count + 1)
+        self.failure = None
+        self.replies = [(502, {"error": {"message": "Bad gateway"}}, {})]
+        self.send(_umeko_compaction="")
+        self.assertEqual(self.requests[-1]["reasoning_effort"], "high")
+        self.send(_umeko_reasoning_effort="off")
+        self.failure = (502, {"error": {"message": "Bad gateway"}}, {})
+        for suffix in ("", "/other"):
+            self.provider["baseUrl"] += suffix
+            count = len(self.requests)
+            with self.assertRaises(HTTPError) as error:
+                self.send(_umeko_compaction="", **({"temperature": 0.1} if suffix else {}))
+            error.exception.close()
+            self.assertEqual(len(self.requests), count + 1)
+
+    def test_no_replay_on_partial_stream_or_non_parameter_failure_with_good_chat(self):
+        self.provider["requestMaxRetries"] = 0  # Isolate profile retries from normal 429 backoff.
+        self.send(_umeko_reasoning_effort="high")
+        partial = b'data: {"choices":[{"delta":{"content":"<thi"}}]}\n\n'
+        for status, body in [(401, REFUSAL), (429, REFUSAL), (400, {"error": "context_length_exceeded"}),
+                             (200, partial + b"data: " + json.dumps({"error": REFUSAL}).encode() + b"\n\n")]:
+            self.failure = (status, body, {})
+            count = len(self.requests)
+            try:
+                result = self.send(_umeko_compaction="", stream=True)
+            except HTTPError as error:
+                error.close()
+            else:
+                self.assertIn(b'"error"', result)
+            self.assertEqual(len(self.requests), count + 1)
 
     def test_wrapped_502_corrects_false_or_missing_once_on_http_and_sdk(self):
         self.refuse = True

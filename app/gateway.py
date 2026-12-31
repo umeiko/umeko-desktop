@@ -37,7 +37,10 @@ from .network_retry import upstream_failure
 from .context_images import ContextImageRecovery
 from .provider_errors import format_http_error, safe_text
 from .model_reasoning import reasoning_levels, reconcile_effort
-from .compaction_reasoning import capability_scope, compaction_parameters, summary_correction, valid_preference
+from .compaction_reasoning import (
+    can_retry_with_chat, capability_scope, compaction_parameters, generation_options,
+    summary_correction, valid_preference, with_generation_options,
+)
 from .model_groups import GROUP_MODEL, MAX_MEMBERS, configured_members, descriptor, routing
 from .multimodal_settings import (
     MULTIMODAL_APIS, is_embedding_plugin, is_gemini_chat_provider, is_generation_plugin,
@@ -244,10 +247,12 @@ class Gateway:
         self.context_images = ContextImageRecovery(store.directory)
         self.compatibility = ParameterMemory(store.directory, app_version=VERSION)
         self._summary_policies = {}
+        self._chat_profiles = {}
         self._pool = ConnectionPool()
 
     def close(self):
         self._summary_policies.clear()
+        self._chat_profiles.clear()
         self._pool.close()
 
     def provider(self, provider_id):
@@ -584,12 +589,23 @@ class Gateway:
                 yield from title_events(self, p, alias, messages, max_tokens)
             return
         compact = "_umeko_compaction" in (parameters or {}) and "_umeko_reasoning_format" not in parameters
-        correction = None
-        has_summary = finished = False
-        if compact:
+        chat = (not compact and not auxiliary and not prefer_no_thinking
+                and "_umeko_reasoning_effort" in (parameters or {})
+                and "_umeko_reasoning_format" not in parameters
+                and not parameters.get("_umeko_gateway_continuation"))
+        correction = replay = last_chat = None
+        has_text = has_calls = False
+        finish = None
+        sdk_options = {} if (compact or chat) and p["api"] in ("plugin", "internal") else None
+        if compact or chat:
             row = next(m for m in p["models"] if m["alias"] == alias)
             route = (p["id"], alias)
             scope = capability_scope(p, row)
+        if compact:
+            with self._http_lock:
+                saved_scope, saved = self._chat_profiles.get(route, (None, None))
+                if saved_scope == scope:
+                    last_chat = saved
             learned_scope, policy = self._summary_policies.get(route, (None, None))
             if learned_scope != scope:
                 policy = None
@@ -608,36 +624,58 @@ class Gateway:
         streamed = False
         try:
             with self.reasoning_activity.chat((p.get('id', ''), model)), network_scope(p.get('proxy'), records, pool=self._pool):
+                def effective_options():
+                    if sdk_options is not None:
+                        return sdk_options
+                    if records:
+                        return generation_options(records[-1]["request"]["body"] or {})
+                    return None
+
                 def summary_events(projected, extra):
-                    nonlocal parameters, correction
-                    # Check before normalization: even a buffered tool or role frame
-                    # commits the request. A second refusal propagates unchanged.
-                    source = self._events(alias, projected, tools, max_tokens, p["id"], parameters, **extra)
-                    try:
-                        first = next(source, None)
-                        if isinstance(first, dict) and first.get("error") and not first.get("choices"):
-                            raise_api_error(first)  # SDK routes may yield an unnormalized first error.
-                    except (ValueError, ProviderError) as error:
-                        source.close()
-                        check_cancelled(cancelled)
-                        if correction is not None:
-                            raise
-                        correction = summary_correction(parameters, error, records)
-                        if correction is None:
-                            raise
-                        parameters = compaction_parameters(row, parameters, policy=correction)
-                        request["parameters"] = parameters
-                        yield from self._events(alias, projected, tools, max_tokens, p["id"], parameters, **extra)
+                    nonlocal parameters, correction, replay, last_chat
+                    while True:
+                        start = len(records)
+                        source = self._events(alias, projected, tools, max_tokens, p["id"], parameters,
+                                              replay=replay, **extra)
+                        try:
+                            # Even a role or tool frame commits this attempt. Never
+                            # restart a stream once the provider has produced output.
+                            first = next(source, None)
+                            if isinstance(first, dict) and first.get("error") and not first.get("choices"):
+                                raise_api_error(first)
+                        except (ValueError, ProviderError) as error:
+                            source.close()
+                            check_cancelled(cancelled)
+                            if replay is not None or parameters.get("_umeko_gateway_continuation"):
+                                raise
+                            attempts = records[start:]
+                            if last_chat is not None and effective_options() == last_chat:
+                                last_chat = None  # Already tried this exact profile.
+                            if correction is None:
+                                correction = summary_correction(parameters, error, attempts)
+                                if correction:
+                                    parameters = compaction_parameters(row, parameters, policy=correction)
+                                    request["parameters"] = parameters
+                                    continue
+                            if (last_chat is None or not can_retry_with_chat(error, attempts)
+                                    or self.provider(p["id"]) is not p
+                                    or not any(m is row and m["alias"] == alias for m in p["models"])
+                                    or capability_scope(p, row) != scope):
+                                raise
+                            replay = last_chat
+                            continue
+                        try:
+                            if first is not None:
+                                yield first
+                            yield from source
+                        finally:
+                            source.close()
                         return
-                    try:
-                        if first is not None:
-                            yield first
-                        yield from source
-                    finally:
-                        source.close()
 
                 def open_events(projected, **extra):
-                    nonlocal streamed, has_summary, finished
+                    nonlocal streamed, has_text, has_calls, finish
+                    if sdk_options is not None:
+                        extra["capture"] = sdk_options
                     streamed = False
                     if group:
                         extra["group"] = True
@@ -650,13 +688,14 @@ class Gateway:
                             check_cancelled(cancelled)
                             if event.get('error'):
                                 raise ValueError(json.dumps(event, ensure_ascii=False))
-                            if correction:
+                            if chat or correction:
                                 for choice in event.get("choices", ()):
                                     part = choice.get("delta") or choice.get("message") or {}
                                     content = part.get("content")
-                                    has_summary |= isinstance(content, str) and bool(content.strip())
+                                    has_text |= isinstance(content, str) and bool(content.strip())
+                                    has_calls |= bool(part.get("tool_calls"))
                                     if choice.get("finish_reason"):
-                                        finished = choice["finish_reason"] == "stop"
+                                        finish = choice["finish_reason"]
                             streamed = True
                             yield event
                     finally:
@@ -686,8 +725,16 @@ class Gateway:
                 else:
                     yield from open_events(messages)
             check_cancelled(cancelled)
-            if correction and has_summary and finished:
+            if correction and replay is None and has_text and finish == "stop":
                 self._summary_policies[route] = (scope, correction)
+            if chat and ((has_text and finish == "stop") or (has_calls and finish == "tool_calls")):
+                options = effective_options()
+                if options is not None and capability_scope(p, row) == scope:
+                    with self._http_lock:
+                        self._chat_profiles.pop(route, None)
+                        if len(self._chat_profiles) >= 128:
+                            self._chat_profiles.pop(next(iter(self._chat_profiles)))
+                        self._chat_profiles[route] = (scope, options)
             # Background requests do not establish whether the chat parameters recovered.
             if not auxiliary:
                 self.diagnostics.compatibility(p, request, records)
@@ -741,7 +788,8 @@ class Gateway:
         return RequestFailure(f'{message}\n当前可选推理档位：{", ".join(supported)}。请调整档位后重新发送。', retryable=False)
 
     def _events(self, alias, messages, tools=None, max_tokens=None, provider_id=None, parameters=None,
-                *, group=False, first_packet_timeout=None, title=False, optional_off=None, context_probe=False):
+                *, group=False, first_packet_timeout=None, title=False, optional_off=None, context_probe=False,
+                capture=None, replay=None):
         cancelled = current_request_cancelled()
         p, model = self.resolve(alias, provider_id)
         if any(isinstance(m.get("content"), list) and any(block.get("type") == "image_url" for block in m["content"]) for m in messages) and not self.supports_vision(alias, p["id"]):
@@ -801,6 +849,13 @@ class Gateway:
             parameters.update(user_parameters)
         else:
             automatic.clear()
+        if capture is not None:
+            # Plugins receive SDK parameters, not necessarily an OpenAI wire body.
+            if replay is not None:
+                parameters = with_generation_options(parameters, replay)
+                max_tokens = parameters.pop("max_tokens", max_tokens)
+            capture.clear()
+            capture.update(generation_options(parameters), max_tokens=max_tokens)
         if p["api"] == "plugin":
             if self.plugins is None:
                 raise IntegrationRequired("请先导入供应商实现")
@@ -871,6 +926,9 @@ class Gateway:
             if 'tools' not in user_parameters:
                 automatic.update(f'tools.{index}.strict' for index, tool in enumerate(tools)
                                  if 'strict' not in tool)
+        if replay is not None:
+            body = with_generation_options(body, replay)
+            automatic.difference_update(replay)
         from .request_headers import build, OmitHeaders
         headers, omitted = build(self.store.data.get('requestHeaders'), p)
         secrets = [cached_provider_key(p), *headers.values()]
