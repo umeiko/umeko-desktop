@@ -140,7 +140,13 @@ def test_session_drag():
     drag(session_point(last, 16), session_point(first, 3),
          lambda: QTest.keyClick(window, Qt.Key_Escape))
     assert session_order() == original
-    drag(session_point(last, 16), session_point("fixture-b1", 3))
+    def assert_cross_project():
+        assert find("sessionDropIndicator")
+        assert session_order() == original
+    drag(session_point(last, 16), session_point("fixture-b1", 3), assert_cross_project)
+    cancel = wait(lambda: find("cancelSessionTransfer"), "missing cross-project confirmation")
+    QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, cancel.mapToScene(cancel.boundingRect().center()).toPoint())
+    wait(lambda: not find("cancelSessionTransfer"), "dialog did not close")
     assert session_order() == original
     drag(session_point(last, 16), session_point(first, 3), assert_pending)
     wait(lambda: session_order() == [last, first], "session drop did not reorder")
@@ -176,6 +182,17 @@ try:
         settle(expected)
         assert session_order() == json.loads((PROFILE / "session-order.json").read_text())
         assert stored_names() == expected, stored_names()
+        first, last = session_order()
+        backend.store.data["sessionMeta"][first]["lastRunAt"] = 1766640000000
+        backend.store.data["sessionMeta"][last]["lastRunAt"] = 1766650000000
+        backend.chatChanged.emit()
+        assert session_order() == [first, last]
+        QTest.mouseClick(window, Qt.RightButton, Qt.NoModifier, row_point(NAMES[0]))
+        action = wait(lambda: find("contextSortProjectByRecent"), "missing recent order action")
+        QTest.qWait(140)
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, action.mapToScene(action.boundingRect().center()).toPoint())
+        wait(lambda: session_order() == [last, first], "recent order was not restored")
+        assert stored_names() == expected
         assert not warnings, "\n".join(warnings)
         print("PROJECT_REORDER_RESTORE_OK")
     else:
@@ -262,6 +279,19 @@ try:
         wait(lambda: len(rows()) == len(NAMES) + len(extras), "extra folders did not load")
         listing = find("projectList")
         wait(lambda: listing.property("contentHeight") > listing.height() + 100, "long sidebar did not lay out")
+
+        # A session can cross multiple screens without losing the drag or its destination.
+        listing.positionViewAtBeginning()
+        QTest.qWait(100)
+        start = session_point("fixture-a2", 16)
+        end = listing.mapToScene(QPointF(listing.width() / 2, listing.height() - 8)).toPoint()
+        def check_session_edge():
+            wait(lambda: listing.property("atYEnd"), "session drag did not reach last project")
+            wait(lambda: find("sessionDropIndicator"), "missing indicator at bottom")
+        drag(start, end, check_session_edge)
+        cancel = wait(lambda: find("cancelSessionTransfer"), "session drop lost during scrolling")
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, cancel.mapToScene(cancel.boundingRect().center()).toPoint())
+        wait(lambda: not find("cancelSessionTransfer"), "dialog did not close")
 
         def position_at_end():
             # ListView refines the scroll extent as it lays out the new delegates.

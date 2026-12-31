@@ -197,7 +197,8 @@ class SessionFiles(QObject):
             'cwd': workspace or str(self.b.store.default_workspace)}, {'workspace': workspace, 'project': project_id})
 
     @Slot(str, str, str)
-    def transfer(self, identifier, project_id, operation):
+    @Slot(str, str, str, str, bool)
+    def transfer(self, identifier, project_id, operation, anchor='', after=False):
         b = self.b
         if operation not in ('move', 'clone') or self.busy:
             return
@@ -212,11 +213,19 @@ class SessionFiles(QObject):
         if identifier in b._management_jobs or record and (b._pool.protected(record) or getattr(record, "terminal_owned", False)):
             b.toast.emit('请等待会话结束后再移动或克隆')
             return
+        context = {'project': project_id, 'session': dict(session)}
+        if anchor:
+            # Capture the user's drop order before the asynchronous transfer refreshes the catalog.
+            siblings = tuple(b._project_session_ids.get(project_id, ()))
+            if anchor not in siblings or b.showArchived or identifier in siblings:
+                b.toast.emit('目标会话已变更，请重新拖动')
+                return
+            context.update(siblings=siblings, anchor=anchor, after=after)
         self._busy = True
         self.pending = {identifier}
         payload = {'operation': operation, 'profile': str(b.store.directory),
                    'session': {'id': identifier, 'file': session['file']}, 'cwd': target_workspace}
-        self._job = (payload, {'project': project_id, 'session': dict(session)})
+        self._job = (payload, context)
         self.changed.emit()
         b.chatChanged.emit()
         if operation == 'move':
@@ -252,6 +261,10 @@ class SessionFiles(QObject):
                 meta.pop('archived', None)
             row = next(row for row in b._sessions if row['id'] == identifier)
             self._apply_move(row, updated, context['project'])
+            meta.pop('sidebarOrder', None)
+        if project and context.get('anchor'):
+            from .sidebar_model import insert_session
+            insert_session(metadata, context['siblings'], updated['id'], context['anchor'], context['after'])
         if project:
             b._collapsed_projects.discard(project['id'])
         b.store.save()

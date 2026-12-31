@@ -5,6 +5,7 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { resolve, relative, dirname, basename, join, sep } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { extractSpillRef, copyReferencedSpills, removeOwnedSpills, removeOwnedArchiveCache } from './session-archive-files.mjs';
@@ -339,12 +340,23 @@ async function transferSession({ operation, profile, session, cwd }) {
     await fs.writeFile(temporary, JSON.stringify(header) + '\n', { flag: 'wx', mode: 0o600 });
     if (before.size > end + 1)
       await pipeline(createReadStream(source, { start: end + 1 }), createWriteStream(temporary, { flags: 'a' }));
-    const after = await fs.lstat(source);
-    if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs)
-      throw new Error('会话文件在操作期间发生变化，请重试');
     const output = await fs.open(temporary, 'r+');
     try { await output.sync(); } finally { await output.close(); }
-    await fs.rename(temporary, target);
+    // A sidebar preview or index scan can briefly hold a Windows read handle.
+    // Retry only the atomic rename, and never replace a concurrently edited log.
+    for (let attempt = 0; ; attempt++) {
+      const after = await fs.lstat(source);
+      if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs)
+        throw new Error('会话文件在操作期间发生变化，请重试');
+      try {
+        await fs.rename(temporary, target);
+        break;
+      } catch (error) {
+        if (process.platform !== 'win32' || attempt >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code))
+          throw error;
+        await delay(25 * 2 ** attempt);
+      }
+    }
     if (clone) await copySessionSpills(source, target);
     return { id: header.id, file: target, workspace: header.cwd };
   } finally {

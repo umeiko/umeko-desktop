@@ -70,6 +70,7 @@ class Backend(QObject):
     changed = Signal()
     reasoningChanged = Signal()
     reasoningDetectionChanged = Signal()
+    contextDiscovery = Property(QObject, lambda self: None, constant=True)
 
     def __init__(self):
         super().__init__()

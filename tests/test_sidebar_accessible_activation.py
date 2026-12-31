@@ -134,7 +134,7 @@ def run_probe():
                  lambda: 'Fixture session did not open: ' + repr(backend.activeSession))
         wait_for(lambda: find('sidebarRow_ungrouped') and find('sidebarRow_' + TARGET),
                  lambda: 'Sidebar rows missing\n' + '\n'.join(warnings))
-        label, target = find('sidebarRow_ungrouped'), find('sidebarRow_' + TARGET)
+        label = find('sidebarRow_ungrouped')
 
         # The section label is not selectable; pressing it must keep the session.
         press(label)
@@ -143,6 +143,10 @@ def run_probe():
         assert not window.property('pendingSidebarId'), 'Label press queued ' + repr(window.property('pendingSidebarId'))
 
         # Selection is asynchronous: background prepare, ready, then a queued commit.
+        # Background timestamp resolution may have reordered the ungrouped
+        # sessions and recycled their delegates during the label check.
+        target = find('sidebarRow_' + TARGET)
+        assert target is not None
         press(target)
         wait_for(lambda: backend.activeSession == TARGET,
                  lambda: 'Accessible press did not switch to the target session; active session is '

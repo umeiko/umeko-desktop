@@ -8,16 +8,16 @@ DropArea {
     property bool groupTarget: false
     property bool sessionDrop: false
     property var internalSession: null
-    signal sessionTransferRequested(var row, string projectId, string title)
+    signal sessionTransferRequested(var row, string projectId, string title, var anchor, bool after)
     signal groupInviteRequested(string identifier)
     signal folderOpened()
     property string targetProjectId: ""
     property string targetProjectTitle: ""
-    property string targetSessionId: ""
+    property var targetSession: null
     property bool insertAfter: false
     property real insertionY: -1
     function locate(x, y) {
-        targetSessionId = ""; insertionY = -1
+        targetSession = null; insertionY = -1
         targetProjectId = ""; targetProjectTitle = ""
         groupTarget = !!internalSession && !!groupButton?.visible
             && groupButton.contains(groupButton.mapFromItem(root, x, y))
@@ -27,10 +27,11 @@ DropArea {
         if (!listView.contains(point)) return
         const contentX = point.x + listView.contentX, contentY = point.y + listView.contentY
         let index = listView.indexAt(contentX, contentY)
-        if (index < 0 && internalSession?.projectId) {
+        if (index < 0 && internalSession) {
             // The narrow gap between two rows is a natural insertion point.
             const previous = listView.indexAt(contentX, contentY - listView.spacing)
             if (previous >= 0 && listView.sidebarRows[previous].kind === "session") index = previous
+            else index = listView.indexAt(contentX, contentY + listView.spacing)
         }
         if (index < 0) return
         const row = listView.sidebarRows[index]
@@ -38,17 +39,16 @@ DropArea {
             targetProjectId = row.typeId || ""
             return
         }
-        if (internalSession?.projectId && row.kind === "session") {
-            if (!backend.showArchived && row.projectId === internalSession.projectId
-                    && row.pinned === internalSession.pinned && row.id !== internalSession.id) {
-                const item = listView.itemAtIndex(index)
-                if (item) {
-                    targetSessionId = row.id
-                    insertAfter = contentY >= item.y + item.height / 2
-                    insertionY = item.y + (insertAfter ? item.height : 0)
-                }
-            }
-            return
+        if (internalSession && row.kind === "session") {
+            const sameProject = row.projectId === internalSession.projectId
+            if (backend.showArchived || !row.projectId || row.id === internalSession.id
+                    || (sameProject ? row.pinned !== internalSession.pinned : !internalSession.draggable)) return
+            const item = listView.itemAtIndex(index)
+            if (!item) return
+            targetSession = row
+            insertAfter = contentY >= item.y + item.height / 2
+            insertionY = item.y + (insertAfter ? item.height : 0)
+            if (sameProject) return
         }
         if (internalSession && !internalSession.draggable) return
         targetProjectId = row.kind === "project" ? row.id : row.projectId || ""
@@ -58,6 +58,22 @@ DropArea {
             return
         }
         targetProjectTitle = project ? project.title : ""
+        if (internalSession && project && row.kind === "project") {
+            const item = listView.itemAtIndex(index)
+            if (!item) return
+            insertionY = item.y + item.height
+            if (!backend.showArchived && project.hasSessions && !project.collapsed) {
+                // Dropping on a heading starts the group's list, below existing pins.
+                const first = listView.sidebarRows.findIndex(child => child.kind === "session"
+                        && child.projectId === project.id && !child.pinned)
+                if (first >= 0) {
+                    targetSession = listView.sidebarRows[first]
+                    insertAfter = false
+                    const firstItem = listView.itemAtIndex(first)
+                    if (firstItem) insertionY = firstItem.y
+                }
+            }
+        }
     }
     onEntered: drag => {
         internalSession = drag.source?.sessionRow || null
@@ -76,9 +92,25 @@ DropArea {
         locate(drag.x, drag.y)
     }
     onPositionChanged: drag => locate(drag.x, drag.y)
+    Timer {
+        // Both sidebar and picker drags can reach projects beyond the viewport.
+        interval: 16; repeat: true
+        readonly property real pointerY: root.containsDrag && root.internalSession && !root.internalSession.busy
+                                        && root.listView ? root.mapToItem(root.listView, root.drag.x, root.drag.y).y : -1
+        running: pointerY >= 0 && pointerY < root.listView.height
+                 && (pointerY < 18 || pointerY > root.listView.height - 18)
+        onTriggered: {
+            const list = root.listView
+            const limit = list.originY + Math.max(0, list.contentHeight - list.height)
+            const next = Math.max(list.originY, Math.min(limit, list.contentY + (pointerY < 18 ? -8 : 8)))
+            if (next === list.contentY) return
+            list.contentY = next
+            root.locate(root.drag.x, root.drag.y)
+        }
+    }
     function clearDrop() {
         internalSession = null
-        targetSessionId = ""; insertionY = -1
+        targetSession = null; insertionY = -1
         groupTarget = false
         targetProjectId = ""
         targetProjectTitle = ""
@@ -91,13 +123,12 @@ DropArea {
             if (groupTarget) {
                 root.groupInviteRequested(internalSession.id)
                 drop.accept(Qt.CopyAction)
-            } else if (targetSessionId) {
-                const accepted = backend.reorderProjectSession(internalSession.projectId, internalSession.id,
-                                                               targetSessionId, insertAfter)
-                drop.accepted = accepted
             } else if (targetProjectId) {
-                root.sessionTransferRequested(internalSession, targetProjectId, targetProjectTitle)
+                root.sessionTransferRequested(internalSession, targetProjectId, targetProjectTitle, targetSession, insertAfter)
                 drop.accept(Qt.CopyAction)
+            } else if (targetSession) {
+                drop.accepted = backend.reorderProjectSession(internalSession.projectId, internalSession.id,
+                                                             targetSession.id, insertAfter)
             } else drop.accepted = false
             clearDrop()
             return

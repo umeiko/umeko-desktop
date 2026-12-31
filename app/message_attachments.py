@@ -21,7 +21,30 @@ def terminal_attachment(data):
             "initialFolder": " ".join(folder.split())[:255]}
 
 
+def session_attachment(data):
+    if not isinstance(data, dict):
+        return None
+    name, path = data.get("name"), data.get("path")
+    if not isinstance(name, str) or not name.strip() or len(name) > 256:
+        return None
+    if not isinstance(path, str) or not path.lower().endswith(".md") or any(c in path for c in "\r\n\0"):
+        return None
+    item = {"kind": "session", "path": path, "name": " ".join(name.split())}
+    # Older previews saved only the snapshot. Never guess the original by title.
+    if "sessionId" in data:
+        identifier = data["sessionId"]
+        if not isinstance(identifier, str) or not identifier.strip() or any(c in identifier for c in "\r\n\0"):
+            return None
+        item["sessionId"] = identifier
+    return item
+
+
 def _attachment_line(item):
+    if item["kind"] == "session":
+        ref = {"name": item["name"], "path": item["path"]}
+        if item.get("sessionId"):
+            ref["sessionId"] = item["sessionId"]
+        return "- session: " + json.dumps(ref, ensure_ascii=False)
     if item["kind"] == "terminal":
         ref = {"widget": "terminal", "terminalId": item["path"], "name": item["name"],
                "initialFolder": item["initialFolder"]}
@@ -35,6 +58,15 @@ def split_attachments(text):
         return text, []
     attachments = []
     for line in tail.splitlines():
+        if line.startswith("- session: "):
+            try:
+                item = session_attachment(json.loads(line.removeprefix("- session: ")))
+            except (ValueError, RecursionError):
+                return text, []
+            if not item:
+                return text, []
+            attachments.append(item)
+            continue
         if line.startswith("- terminal: "):
             try:
                 ref = json.loads(line.removeprefix("- terminal: "))

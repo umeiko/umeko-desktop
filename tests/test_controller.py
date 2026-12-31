@@ -321,17 +321,17 @@ class KernelUpdateTests(unittest.TestCase):
                 rows = [{"provider": p["id"], "upstream": m["upstream"], "alias": m["alias"]}
                         for p in controller.config["providers"] for m in p["models"]]
                 rows[0].update(contextWindow="0.5M", contextWindowAuto=False, vision=False, visionAuto=False)
-                controller.saveMappings(json.dumps(rows))
-                self.assertEqual(controller.gateway.provider(provider["id"])["models"][0]["contextWindow"], 524288)
-                self.assertEqual(controller.gateway.provider(provider["id"])["models"][1]["contextWindow"], 200000)
-                # Drive the real discovery completion with a controlled catalog task.
-                # Keep worker/network scheduling outside this persistence test.
+                # Saving mappings queues catalog discovery. Capture that task before
+                # the worker can consume it, then drive completion without network I/O.
                 import queue
                 manager = controller._reasoning_discovery
                 with patch.object(manager, 'tasks', queue.Queue()):
-                    self.assertTrue(manager.refresh(provider['id']))
+                    self.assertTrue(controller.saveMappings(json.dumps(rows)))
+                    saved = controller.gateway.provider(provider["id"])["models"]
+                    self.assertEqual([m["contextWindow"] for m in saved], [524288, 200000])
                     kind, snapshot, upstream, alias, token = manager.tasks.get_nowait()
                     self.assertEqual(kind, 'catalog')
+                    self.assertEqual(snapshot["id"], provider["id"])
                     manager._finished((kind, snapshot, upstream, token,
                                        {'windows': {'k3': 300000, 'k3-256': 400000}}))
                     self.assertTrue(manager.tasks.empty())
@@ -339,6 +339,9 @@ class KernelUpdateTests(unittest.TestCase):
                 self.assertEqual([model['providerContextWindow'] for model in discovered], [300000, 400000])
                 self.assertEqual([model['contextWindow'] for model in discovered], [524288, 200000])
                 self.assertEqual([model['vision'] for model in discovered], [False, False])
+                # Reports that leave manual limits intact are saved on a timer.
+                if manager._save_discovery.isActive():
+                    manager._save_discovery.timeout.emit()
                 self.assertEqual(Store(controller.store.directory).data["providers"], controller.store.data["providers"])
                 # Invalid custom input is rejected atomically; keys and limits survive.
                 before = json.dumps(controller.store.data["providers"], sort_keys=True)
