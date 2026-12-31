@@ -557,19 +557,18 @@ def test():
                 roots = set()
                 original = workspace / '资料.md'
                 original.write_text('# Example', encoding='utf-8')
-                if backend.database.supported:
-                    assert not cowork.saveInstance('', 'data', '数据分析', str(workspace))
-                    wait(lambda: backend.database.analysisPanel and backend.desktopPlugins.page.get('id') == 'database', 'data sidebar')
-                    wait(lambda: find('databaseSetupPane') or find('databaseTabs'), 'database pane')
-                    if find('databaseSetupPane'):
-                        assert backend.database.analysisAutoSetup
-                        click('databasePaneSessionSwitch')
-                        assert not backend.database.analysisAutoSetup
-                        assert not backend.database.sessionEnabled
-                        click('databasePaneSessionSwitch')
-                        assert backend.database.analysisAutoSetup
-                for role in ('ocr', 'knowledge', 'media') + (() if backend.database.supported else ('data',)):
+                for role in ('ocr', 'knowledge', 'media', 'data'):
                     assert not cowork.saveInstance('', role, '工作区', str(workspace))
+                    if role == 'data' and backend.database.supported:
+                        wait(lambda: find('studyReferencesSection') and find('databasePaneSessionSwitch'), 'data files')
+                        assert not backend.database.analysisPanel and not backend.database.analysisAutoSetup
+                        assert not find('databaseSetupPane') and not find('databaseTabs')
+                        click('databasePaneSessionSwitch')
+                        wait(lambda: backend.database.analysisPanel and (find('databaseSetupPane') or find('databaseTabs')), 'database pane')
+                        assert backend.database.analysisAutoSetup or backend.database.sessionEnabled
+                        click('databasePaneSessionSwitch')
+                        wait(lambda: not backend.database.analysisPanel and find('studyReferencesSection'), 'back to files')
+                        assert not backend.database.analysisAutoSetup and not backend.database.sessionEnabled
                     wait(lambda: study.workspaceType == role and find('studyReferencesSection').y() == 0,
                          role + ' opens with references first')
                     assert find('coworkWorkspaceTitle').property('text') == cowork.typeDetails(role)['name']

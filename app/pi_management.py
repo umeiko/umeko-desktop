@@ -765,6 +765,7 @@ class PiManagement(QObject):
             c.store.data["agent"]["safeMode"] = old
             return c.toast.emit("恢复模式设置保存失败")
         c._restart_pi(); c.changed.emit()
+        c.database.changed.emit()
         self.scan()
 
     @Slot()

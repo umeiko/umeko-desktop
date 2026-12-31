@@ -604,6 +604,14 @@ ApplicationWindow {
     readonly property bool studyBuddyActive: !!backend.cowork.study.instanceId
     property string studySidebarInstance: ""
     property bool studySidebarExpanded: true
+    readonly property bool analysisDatabaseActive: !!backend.database.analysisPanel
+    onAnalysisDatabaseActiveChanged: Qt.callLater(syncAnalysisPane)
+    function syncAnalysisPane() {
+        // Let the toggle finish before replacing its pane. Leave previews and collapsed panes alone.
+        if (page !== "chat" || !studySidebarExpanded || !webPane.opened
+                || backend.cowork.study.workspaceType !== "data") return
+        if (webPane.mode === (analysisDatabaseActive ? "study" : "database")) showCoworkSidebar()
+    }
     function showCoworkSidebar() {
         if (backend.database.analysisPanel && backend.desktopPlugins.openPage("database")) {
             if (!webPane.opened || webPane.mode !== "database") webPane.showPlugin()
@@ -1327,7 +1335,7 @@ ApplicationWindow {
                     objectName: "newChatButton"
                     width: parent.width - sidebarSearchAction.width - parent.spacing
                     height: parent.height
-                    text: backend.cowork.active ? I18n.t("工作台") : I18n.t("新建会话")
+                    text: backend.cowork.active ? I18n.t("协同办公") : I18n.t("新建会话")
                     glyph: backend.cowork.active ? "cowork-workspace" : "plus"; hint: text
                     onClicked: window.startChat()
                     contentItem: Item {

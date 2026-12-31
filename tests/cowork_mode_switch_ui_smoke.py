@@ -11,6 +11,7 @@ os.environ.update(QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
 
 from PySide6.QtCore import QObject, QPoint, Qt
 from PySide6.QtTest import QTest
+from shiboken6 import delete
 from main import create_application
 
 
@@ -122,7 +123,8 @@ def run(output):
             wait(lambda: backend.cowork.active and label.property("text") == "返回 Umeko", "enter")
             assert button.property("hint") == "返回 Umeko"
             assert glyph.property("source").fileName() == "umeko-mode.svg"
-            assert item("newChatButton").property("text") == "工作台"
+            assert item("newChatButton").property("text") == "协同办公"
+            assert item("newChatButton").property("hint") == "协同办公"
             assert item("newChatButton").property("glyph") == "cowork-workspace"
             capture("238-zh-return-umeko.png")
             home = item("coworkHome")
@@ -159,6 +161,7 @@ def run(output):
             wait(lambda: not backend.cowork.active and backend._view is encoding, "return same session")
             assert_workspace_layout(False)
             assert item("newChatButton").property("glyph") == "plus"
+            assert item("newChatButton").property("text") == "新建会话"
             width(200)
             incoming("协同办公")
             assert label.property("lineCount") == 1, (label.width(), label.property("contentWidth"), label.parentItem().parentItem().width())
@@ -177,7 +180,8 @@ def run(output):
             assert label.property("lineCount") == 1
             click()
             wait(lambda: backend.cowork.active and label.property("text") == "Back to Umeko", "English enter")
-            assert item("newChatButton").property("text") == "Workspace"
+            assert item("newChatButton").property("text") == "Cowork"
+            assert item("newChatButton").property("hint") == "Cowork"
             check_cards()
             assert not backend.cowork.activeRole, "Explicit Cowork home was not restored"
             assert button.property("hint") == label.property("text")
@@ -190,8 +194,8 @@ def run(output):
             print("PASS: same Qt button, zh/en, default enabled, 300/200px, label containment and session restore.")
         finally:
             backend.close()
-            window.close()
-            QTest.qWait(125)
+            window.hide()
+            delete(engine)
 
 
 if __name__ == "__main__":

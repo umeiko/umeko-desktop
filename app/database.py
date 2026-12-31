@@ -790,30 +790,43 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
         cowork = getattr(self.b, '_cowork', None)
         return bool(getattr(record, 'cowork', '') and cowork and cowork.is_data_analysis(record))
 
-    def analysis_panel(self, record):
+    def _analysis_available(self, record):
         return (self.supported and self._is_analysis(record) and self._eligible(record)
                 and not getattr(record, 'history_only', False))
+
+    @Property(bool, notify=changed)
+    def analysisAvailable(self):
+        """Offer the Rubik switch even before the optional components exist."""
+        return self._analysis_available(self._current())
+
+    def _analysis_requested(self, record):
+        # A regular chat's database default must not opt a Coworker into downloads.
+        if record.database_enabled is not None:
+            return record.database_enabled
+        return self._meta(record).get('databaseEnabled') is True
+
+    def analysis_panel(self, record):
+        return (self._analysis_available(record) and self._analysis_requested(record)
+                and not self.b.store.data['agent'].get('safeMode'))
 
     @Property(bool, notify=changed)
     def analysisPanel(self):
         return self.analysis_panel(self._current())
 
     def needs_analysis_setup(self, record):
-        if (not self.analysis_panel(record) or self.installed
-                or self.b.store.data['agent'].get('safeMode')):
-            return False
-        enabled = record.database_enabled
-        return enabled if enabled is not None else self._meta(record).get('databaseEnabled', True)
+        return self.analysis_panel(record) and not self.installed
 
     @Property(bool, notify=changed)
     def analysisAutoSetup(self):
         return self.needs_analysis_setup(self._current())
 
     def enabled_for(self, record):
+        if self._is_analysis(record):
+            return self.analysis_panel(record) and self.installed
         if not self.installed or self.b.store.data['agent'].get('safeMode') or not self._eligible(record):
             return False
         if record.database_enabled is None:
-            record.database_enabled = self._meta(record).get('databaseEnabled', self._is_analysis(record) or self.defaultEnabled)
+            record.database_enabled = self._meta(record).get('databaseEnabled', self.defaultEnabled)
         return record.database_enabled
 
     @Property(bool, notify=changed)
@@ -828,7 +841,7 @@ class DatabaseManager(KnowledgeOperations, SourceOperations):
     def setSessionEnabled(self, enabled):
         record = self._current()
         # Data Analysis exposes the same per-chat preference before the first download.
-        if not self._session_supported(record) or not (self.installed or self.analysis_panel(record)):
+        if not self._session_supported(record) or not (self._analysis_available(record) or self.installed):
             return
         previous = self.enabled_for(record)
         record.database_enabled = enabled
