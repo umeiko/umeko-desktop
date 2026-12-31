@@ -441,7 +441,18 @@ class Controller(ImageProvidersMixin, AuxiliaryVisionMixin, CharactersMixin, Com
 
     @Slot(result='QVariantMap')
     def hooksView(self):
-        return self.user_hooks.inspect(self._hooks_workspace())
+        return {**self.user_hooks.inspect(self._hooks_workspace()),
+                'hasApprovals': self.user_hooks.has_approvals}
+
+    @Slot(str, 'QVariantMap', result=str)
+    def createHook(self, source, config):
+        """Save a draft through the same validation path as assistant proposals."""
+        try:
+            self.user_hooks.operation('hooks.add', {'source': source, 'config': config},
+                                      self._hooks_workspace())
+            return ''
+        except (OSError, RuntimeError, ValueError, TypeError) as error:
+            return str(error)
 
     @Slot(str, str, str, str, result=str)
     def manageHook(self, action, source, identifier, digest):
