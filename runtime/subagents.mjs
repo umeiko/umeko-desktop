@@ -350,10 +350,8 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     const originalPayload = session.agent?.onPayload;
     const originalPrepareRequest = session.agent?.prepareRequest;
     let appliedSelection;
-    const prepareRequest = async (request, signal) => {
-      const selection = modelSelections.get(identify());
-      if (!selection || signal?.aborted) return originalPrepareRequest?.(request, signal) ?? request;
-      if (selection !== appliedSelection) {
+    const applySelection = async selection => {
+      if (selection !== appliedSelection || session.model?.id !== selection.model) {
         const model = resolveModel(selection.model);
         if (!model) throw new Error("子智能体选用的模型已不在供应商配置中。");
         if (session.model?.id !== model.id) await session.setModel(model);
@@ -365,6 +363,11 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
         appliedSelection = selection;
         publishUsage(id);
       }
+    };
+    const prepareRequest = async (request, signal) => {
+      const selection = modelSelections.get(identify());
+      if (!selection || signal?.aborted) return originalPrepareRequest?.(request, signal) ?? request;
+      await applySelection(selection);
       const selectedRequest = { ...request, model: session.model };
       return originalPrepareRequest?.(selectedRequest, signal) ?? selectedRequest;
     };
@@ -382,7 +385,10 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
     if (resolveModel) session.agent.prepareRequest = prepareRequest;
     if (session.agent) session.agent.onPayload = configurePayload;
     const {policy,controller} = globalThis[Symbol.for("umeko:compaction")]?.bind(session,
-      ()=>publishUsage(identify()),event=>project(event)) ?? {};
+      ()=>publishUsage(identify()),event=>project(event),()=>{
+        const selection=modelSelections.get(identify());
+        return selection?.model===session.model?.id ? selection?.effort : "";
+      }) ?? {};
     const detachPolicy = controller ? session.subscribe(event=>controller.observeEvent(event)) : undefined;
     const queue=createInputQueue({getSession:()=>session,isRunning:()=>prompting || !session.isIdle,
       onQueue:(_steering,_followUp,items)=>{if (identify()) emit({type:"subagent_queue",id,items});},
@@ -412,7 +418,7 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
       if (mcpTools) metadata.mcpTools = mcpTools;
       contexts.set(id,metadata);
       api?.appendEntry("umeko-subagent-context",{version:1,id,context:metadata});
-      sessions.set(id,{session,queue,unsubscribe:cleanup,retryState:()=>retryState,compactionRow:()=>compaction?compactionRow:undefined,failCompaction:error=>{
+      sessions.set(id,{session,queue,applySelection,unsubscribe:cleanup,retryState:()=>retryState,compactionRow:()=>compaction?compactionRow:undefined,failCompaction:error=>{
         if(compaction)finishCompaction({errorMessage:error.message});
       }});
       pendingSessions.delete(attach);
@@ -720,6 +726,16 @@ export function createSubagentExtension({ emit, loadPackage, restoreSession, res
         try {
           session=await childSession(id);
           if (session.isStreaming || session.isCompacting) throw new Error("子代理正在工作，请稍后压缩上下文。");
+          // Pi's compact() bypasses prepareRequest. A resident child can still
+          // have the previous model when its next action is a manual summary.
+          const selection=modelSelections.get(id);
+          if (selection) {
+            const current=sessions.get(id);
+            if (current?.session!==session) throw new Error("子代理会话已切换。");
+            await current.applySelection(selection);
+            if (sessions.get(id)!==current || modelSelections.get(id)!==selection || session.model?.id!==selection.model)
+              throw new Error("子代理模型已变化，请重新压缩。");
+          }
           await session.compact();reply(true);publishContext(id);
         } catch(error) {sessions.get(id)?.failCompaction(error);publishContext(id);throw error;} finally {compacting.delete(id);publishUsage(id);}
         return;

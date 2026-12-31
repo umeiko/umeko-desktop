@@ -1,4 +1,5 @@
 import { isVisibleText } from "./visible-text.mjs";
+import { compactionPayload } from "./compaction-policy.mjs";
 
 // Rebuild the active projection without replaying a failed prompt or executing tools.
 // All preparation and validation happen in the target Pi process, before the
@@ -122,7 +123,7 @@ export function applyTurnLimit(session, limit) {
   }}});
 }
 
-export async function recoverContext({session, request, route, signal, messagesApi, archive, before, configurePayload}) {
+export async function recoverContext({session, request, route, signal, messagesApi, archive, before, configurePayload, getEffort}) {
   const manager=session.sessionManager, model=session.model;
   const head=manager.getLeafId();
   const branch=manager.getBranch();
@@ -143,7 +144,8 @@ export async function recoverContext({session, request, route, signal, messagesA
     if (++calls>maxCalls) throw fail("budget","分段请求达到安全上限，未更改上下文。");
     const stream=await session.agent.streamFunction(auth.model,context,{...options,maxTokens,
       onPayload:async payload=>{
-        const body=probe ? await configurePayload?.(payload,model) ?? payload : payload;
+        const body=probe ? await configurePayload?.(payload,model) ?? payload
+          : compactionPayload(payload,session.model?.id===model.id ? getEffort?.() : "");
         return {...body,_umeko_auxiliary:true,max_tokens:maxTokens};
       }});
     const result=await stream.result();

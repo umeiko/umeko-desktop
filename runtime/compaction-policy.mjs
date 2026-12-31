@@ -174,6 +174,16 @@ export function replayBody(payload, instruction) {
   return {...payload,_umeko_auxiliary:true,messages:[...payload.messages,{role:"user",content:instruction}]};
 }
 
+// A replay may contain an earlier chat effort. Resolve the current intent at
+// dispatch, including each Pi split-turn request and retry, without mutating
+// the cached prefix. The private gateway chooses the target's wire format.
+export function compactionPayload(payload, effort = "") {
+  const body = {...payload, _umeko_auxiliary:true, _umeko_compaction:effort};
+  delete body._umeko_reasoning_effort;
+  delete body.reasoning_effort;
+  return body;
+}
+
 async function editedFile(cwd, path) {
   const root = await realpath(cwd);
   const file = await realpath(resolve(root,path));
@@ -390,7 +400,7 @@ export function validatePlan(args) {
   return args;
 }
 
-export function registerPolicy(session, {api, config, beforeCompact, summaryModel=()=>session.model, jobs=()=>[], interactive=true, refresh=()=>{}, archiveAvailable=()=>false, resolveArchiveRef=()=>null}) {
+export function registerPolicy(session, {api, config, beforeCompact, summaryModel=()=>session.model, getEffort=()=>"", jobs=()=>[], interactive=true, refresh=()=>{}, archiveAvailable=()=>false, resolveArchiveRef=()=>null}) {
   const {agent,sessionManager:manager}=session;
   const archiveIsAvailable=typeof archiveAvailable === "function" ? archiveAvailable : () => Boolean(archiveAvailable);
   const id=manager.getSessionId();
@@ -481,9 +491,11 @@ export function registerPolicy(session, {api, config, beforeCompact, summaryMode
       throw Error("compaction-exhausted");
     }
     const options={signal,apiKey:request.apiKey,headers:request.headers,env:request.env};
+    const configureSummary=body=>compactionPayload(body,
+      target.id===model.id && target.id===session.model?.id ? getEffort() : "");
     const send=async body=>{
       const stream=await agent.streamFunction(request.model,{messages:[{role:"user",content:"Checkpoint",timestamp:0}]},
-        {...options,onPayload:()=>body});
+        {...options,onPayload:()=>configureSummary(body)});
       return stream.result();
     };
     const fallback=async()=>{
@@ -492,7 +504,7 @@ export function registerPolicy(session, {api, config, beforeCompact, summaryMode
       const stream=async (model,context,options)=>{
         const onPayload=async (payload,target)=>{
           const body=await options?.onPayload?.(payload,target) ?? payload;
-          return {...body,_umeko_auxiliary:true};
+          return configureSummary(body);
         };
         const result=await agent.streamFunction(model,context,{...options,onPayload});
         return {result:async()=>{
