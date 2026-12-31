@@ -1,5 +1,6 @@
 """Saved SSH environment names and transient connection state for the desktop."""
 import re
+from pathlib import Path
 from ipaddress import AddressValueError, IPv4Address
 
 
@@ -73,6 +74,10 @@ class RemoteEnvironments:
                 entry['authMode'] = 'password'
             elif isinstance(identity_file, str) and identity_file.strip():
                 entry['identityFile'] = identity_file.strip()
+            if item.get('localAccess') == 'directory' and isinstance(item.get('localDirectory'), str) and Path(item['localDirectory']).is_absolute():
+                entry.update(localAccess='directory', localDirectory=item['localDirectory'])
+            elif item.get('localAccess', 'ask') != 'ask':
+                entry['localAccess'] = 'deny'
             result.append(entry)
         return result
 
@@ -106,6 +111,8 @@ class RemoteEnvironments:
         environments = self.configured()
         existing = next((item for item in environments if item['name'] == name), None)
         item = {'name': name, 'host': host, 'platform': platform}
+        if existing:
+            item.update({key: existing[key] for key in ('localAccess', 'localDirectory') if key in existing})
         if password is not None:
             if not password or clean_identity:
                 raise ValueError('请输入 SSH 登录密码')
@@ -130,6 +137,25 @@ class RemoteEnvironments:
         if existing != item or password:
             self.changed()
         return next(row for row in self.rows() if row['name'] == name)
+
+    def set_local_access(self, name, host, mode, directory=''):
+        """Only the desktop settings UI can change a host's local grants."""
+        environments = self.configured()
+        row = next((item for item in environments if item['name'] == name and item['host'] == host), None)
+        if not row or mode not in ('ask', 'deny', 'directory'):
+            raise ValueError('Invalid remote environment or local access mode')
+        row.pop('localDirectory', None)
+        row.pop('localAccess', None)
+        if mode == 'directory':
+            path = Path(directory)
+            if not path.is_absolute() or not path.is_dir():
+                raise ValueError('请选择有效的本机目录')
+            row['localDirectory'] = str(path.resolve(strict=True))
+        if mode != 'ask':
+            row['localAccess'] = mode
+        self.store.data['remoteEnvironments'] = environments
+        self.store.save()
+        self.changed()
 
     def remove(self, name):
         environments = self.configured()

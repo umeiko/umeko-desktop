@@ -154,8 +154,12 @@ def tool_view(tool_id, name, arguments, cwd, result=None, *, _path_cache=None):
     path = arguments.get("path") or arguments.get("file_path") or arguments.get("filePath") or ""
     if not isinstance(path, str) or "://" in path or "\0" in path:
         path = ""
-    remote = _remote_for(cwd) if path else None
-    location = {}
+    # A local alias resolves relative paths against the desktop grant, never
+    # the project's SSH mirror. Don't synthesize links to the wrong machine.
+    if name == 'local_files' and path and not os.path.isabs(path):
+        path = ""
+    remote = _remote_for(cwd) if path and name != 'local_files' else None
+    location = {"source": "local"} if name == "local_files" else {}
     if remote:
         # The tool ran on the server: never resolve its path on this PC.
         try:

@@ -1,4 +1,5 @@
 import unittest
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -20,6 +21,26 @@ class RemoteEnvironmentSettingsTest(unittest.TestCase):
                         '-dev@10.0.0.1', 'a b@10.0.0.1', 'a' * 65 + '@10.0.0.1', 'a@host', 'a@10.0.0.256',
                         'a@10.0.01.1', 'a@10.0.0', 'a@10.0.0.1:22', 'a@::1'):
             self.assertTrue(ssh_address_error(address), address)
+
+    def test_local_grants_follow_only_the_selected_machine(self):
+        self.registry.add('lab', 'dev:2222', 'linux')
+        self.registry.add('other', 'dev', 'linux')
+        self.assertNotIn('localAccess', self.registry.rows()[0])
+        with TemporaryDirectory() as directory:
+            with self.assertRaises(ValueError):
+                self.registry.set_local_access('lab', 'dev', 'directory', directory)
+            with self.assertRaises(ValueError):
+                self.registry.set_local_access('lab', 'dev:2222', 'directory', 'relative')
+            self.registry.set_local_access('lab', 'dev:2222', 'directory', directory)
+            self.registry.add('lab', 'dev:2222', 'linux', password='fixture')
+            rows = RemoteEnvironments(self.store, self.changed).rows()
+            self.assertEqual(rows[0]['localDirectory'], str(Path(directory).resolve()))
+            self.assertNotIn('localAccess', rows[1])
+        self.registry.set_local_access('lab', 'dev:2222', 'deny')
+        self.assertNotIn('localDirectory', self.registry.rows()[0])
+        self.assertEqual(self.registry.configured()[0]['localAccess'], 'deny')
+        self.registry.set_local_access('lab', 'dev:2222', 'ask')
+        self.assertNotIn('localAccess', self.registry.configured()[0])
 
     def test_registration_and_live_reconnect_state(self):
         environment = self.registry.add('build', 'ssh-build', 'linux')

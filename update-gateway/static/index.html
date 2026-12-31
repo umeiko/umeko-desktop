@@ -445,17 +445,17 @@
     <section class="card" id="widgetRecommendations">
       <div class="card-header">
         <div>
-          <h2 class="card-title">必装 Widget 推荐</h2>
-          <p class="card-desc">手动上传可信 ZIP，下载页会自动生成安装提示词。相同 ID 的新包会替换旧包。</p>
+          <h2 class="card-title">必装插件推荐</h2>
+          <p class="card-desc">自动识别 Widget 和供应商插件，生成对应的安装提示词。仅替换同类型、同 ID 的插件。</p>
         </div>
         <a id="previewWidgets" class="btn sm" target="_blank" rel="noopener">查看下载页</a>
       </div>
       <form id="widgetPublish" class="widget-publish">
-        <label class="copy-label">Widget ZIP
+        <label class="copy-label">插件 ZIP
           <input name="file" id="widgetFile" type="file" accept=".zip" required>
         </label>
         <label class="copy-label">推荐语（可选）
-          <input type="text" name="notes" maxlength="120" id="widgetNote" placeholder="留空使用包内简介">
+          <input type="text" name="notes" maxlength="120" id="widgetNote" placeholder="留空时使用包内简介">
         </label>
         <button class="primary" type="submit" id="publishWidget">上传并推荐</button>
       </form>
@@ -549,6 +549,10 @@
         }[c]));
       }
 
+      function pluginLabel(kind) {
+        return kind === 'provider' ? '供应商插件' : 'Widget';
+      }
+
       function formatBytes(n) {
         const v = Number(n || 0);
         if (v >= 1073741824) return (v / 1073741824).toFixed(2) + ' GB';
@@ -638,11 +642,12 @@
         $('previewWidgets').href = $('downloadsUrlText').textContent + '#widgets';
         $('widgetList').innerHTML = (ov.widgets || []).map(w =>
           '<div class="widget-row"><div><strong>' + esc(w.name) + '</strong>' +
-          '<span class="badge">v' + esc(w.version) + '</span>' +
+          '<span class="badge">' + pluginLabel(w.kind) + '</span>' +
+          '<span class="card-desc"> · v' + esc(w.version) + '</span>' +
           '<p class="card-desc">' + esc(w.summary) + '</p>' +
           '<p class="card-desc">' + esc(w.id) + ' · ' + formatBytes(w.size) + '</p></div>' +
-          '<button class="sm danger" type="button" data-widget="' + esc(w.id) + '">下架</button></div>'
-        ).join('') || '<div class="empty">尚未上传 Widget</div>';
+          '<button class="sm danger" type="button" data-widget="' + esc(w.slot) + '" data-label="' + esc(pluginLabel(w.kind) + '「' + w.name + '」') + '">下架</button></div>'
+        ).join('') || '<div class="empty">尚未上传插件</div>';
         $('latestLinks').innerHTML = pkgs.map(p => {
           const url = effectiveUrl + p.latest_path;
           const name = p.format === 'msi' ? 'Windows x64 安装版' :
@@ -977,11 +982,11 @@
         try {
           const file = $('widgetFile').files[0];
           if (!file || !/\.zip$/i.test(file.name) || file.size > 128 * 1024 * 1024)
-            throw new Error('请选择不超过 128 MiB 的 Widget ZIP。');
+            throw new Error('请选择不超过 128 MiB 的插件 ZIP。');
           const {widget} = await api('/api/admin/widgets', {method: 'POST', body: new FormData(form)});
           form.reset();
           info.className = 'alert success';
-          info.textContent = widget.name + ' v' + widget.version + ' 已发布到下载页。';
+          info.textContent = pluginLabel(widget.kind) + '「' + widget.name + '」v' + widget.version + ' 已发布到下载页。';
           await loadOverview();
         } catch (err) {
           info.className = 'alert error';
@@ -993,13 +998,13 @@
       });
 
       $('widgetList').addEventListener('click', async (e) => {
-        const id = e.target.dataset.widget;
-        if (!id || !confirm('确定下架 ' + id + ' 吗？已复制的安装提示词也会失效。')) return;
+        const {widget: slot, label} = e.target.dataset;
+        if (!slot || !confirm('确定下架' + label + '吗？已复制的安装提示词也会失效。')) return;
         try {
-          await api('/api/admin/widgets/' + encodeURIComponent(id), {method: 'DELETE'});
+          await api('/api/admin/widgets/' + encodeURIComponent(slot), {method: 'DELETE'});
           $('widgetFeedback').textContent = '';
           await loadOverview();
-          toast('已下架 ' + id);
+          toast('已下架' + label);
         } catch (err) { toast(err.message); }
       });
 

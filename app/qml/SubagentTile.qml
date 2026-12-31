@@ -19,7 +19,10 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter; spacing: 5
         Text { font.family: Theme.fontFamily;
             objectName: "subagentTitle_" + (root.agent.id || "")
-            width: parent.width; text: root.displayName + (root.statusLabel ? " · " + root.statusLabel : "")
+            width: parent.width
+            text: root.displayName + (root.agent.executionTarget === "local" ? " · " + I18n.t("本机")
+                : root.agent.executionTarget === "remote" ? " · " + I18n.t("服务器") : "")
+                + (root.statusLabel ? " · " + root.statusLabel : "")
             textFormat: Text.PlainText; color: Theme.ink; font.pixelSize: Theme.font(12, visible, root.selectionController)
             maximumLineCount: 1; wrapMode: Text.NoWrap; elide: Text.ElideRight
         }

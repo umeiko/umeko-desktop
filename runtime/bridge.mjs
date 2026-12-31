@@ -47,6 +47,7 @@ import { blockedShellEnvKey, createShellSnapshots } from "./shell-snapshot.mjs";
 import { beginHygiene, createScratchManager } from "./session-scratch.mjs";
 import { createRemoteEnvironments } from "./remote-environments.mjs";
 import { createRemoteWorkspaceExtension } from "./remote-workspace-tools.mjs";
+import { createLocalAccess, LOCAL_TOOLS } from "./remote-local.mjs";
 import { createEditToolDefinition, editToolExtension } from "./edit-tool.mjs";
 import { createRemoteSessionFs, REMOTE_SESSION_FS } from "./remote-session-fs.mjs";
 import { createAuxiliaryVision, ANALYZE_IMAGE, AUTO_VISION_ENTRY, VISION_ROUTING_PROMPT, VISION_ROUTING_SOURCE_ID, VISION_ROUTING_SOURCE_NAME, automaticVisionView, visionRoutingAllowed } from "./auxiliary-vision.mjs";
@@ -701,7 +702,13 @@ function scheduleBackgroundResults() {
     });
   });
 }
+let localAccess;
 const backgroundJobs = createBackgroundJobsExtension({ canStart: () => !checkpointLocked, host: bashHost, hostScript: bashHostScript,
+  authorizeLocal: (input, signal, ctx) => {
+    if (!hasRemoteWorkspace(config?.remoteWorkspace)) return input;
+    if (!localAccess) throw new Error("Local background commands are unavailable in this remote session.");
+    return localAccess.background(input, signal, ctx);
+  },
   nativeHost: nativeCommandHost, commandHostEndpoint, commandHostAuth, commandLogProfile,
   waitForSandbox: waitForWindowsSandbox,
   getBashConfig,
@@ -1045,6 +1052,10 @@ const ui = {
 // No desktop operation or model-callable tool exposes this policy setter.
 const childUi = childPermissionUI({...ui, ...dialogActions(true)});
 globalThis[Symbol.for("umeko:tool-permission-host")] = { getPolicy: currentToolPolicy, ui: childUi,
+  localChild: () => {
+    const route = subagents.localRoute();
+    return route && localAccess.child(route);
+  },
   hooks: () => userHooks.extension(true) };
 
 globalThis[Symbol.for("umeko:tool-visibility-host")] = {
@@ -1754,6 +1765,9 @@ async function restoreSubagentSession(child, context, customTools) {
   if (!existsSync(child.outputFile)) throw new Error("子代理的原生会话文件已不存在。");
   const manager = Pi.SessionManager.open(child.outputFile);
   const cwd = manager.getCwd();
+  const localChild = child.executionTarget === "local";
+  if (localChild && (!localAccess || await localAccess.childDirectory() !== cwd))
+    throw new Error("The local subagent's workspace is no longer available. Start a new subagent.");
   if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory())
     throw new Error("子代理原有的工作目录已不存在。");
   const model = modelRuntime.getModel("umeko", context?.model || runtime.session.model?.id);
@@ -1770,11 +1784,12 @@ async function restoreSubagentSession(child, context, customTools) {
   // New children persist their exact resolved prompt and allowlist. Older
   // transcripts use the standard read-only policy for Explore/Plan.
   const readonly = ["Explore","Plan"].includes(child.type);
+  const local = localChild && localAccess.child({cwd,mutable:child.type === "general-purpose"});
   // 内置工具沿用已保存的范围，MCP 工具按当前定义重新授权。
   let tools = context?.tools?.filter(name => !isMcpTool(name)) || (readonly ? ["read","grep","find","ls","symbol_outline","find_references"] : undefined);
   const blockedTools = [...blockedToolNames(config.blockedTools), ...desktopBlockedTools()];
   let restoredMcpTools = [];
-  if (!profile) {
+  if (!profile && !local) {
     const candidates = new Set([...(context?.tools || []), ...(context?.mcpTools || [])].filter(isMcpTool));
     if (!context?.mcpTools && !candidates.size) {
       // 早期会话在 MCP 工具注册前保存权限。用当前配置核对曾成功调用的工具。
@@ -1795,8 +1810,8 @@ async function restoreSubagentSession(child, context, customTools) {
   // The mirror folder is not the project: Pi must not read its .pi folder (same as the main session).
   if (remoteProject) policy.setProjectTrusted(false);
   const loader = new Pi.DefaultResourceLoader({cwd:manager.getCwd(),agentDir:config.agentDir,settingsManager:policy,
-    ...childSkills,
-    ...(remoteProject && !isolatedPlugin && !scoped ? remoteProject.loaderOptions({ globalContextFile: localGlobalContextFile(config.agentDir), base: childSkills }) : {}),
+    ...(local ? isolatedLoaderOptions : childSkills),
+    ...(remoteProject && !local && !isolatedPlugin && !scoped ? remoteProject.loaderOptions({ globalContextFile: localGlobalContextFile(config.agentDir), base: childSkills }) : {}),
     extensionFactories: [
       compactionExtension,
       desktopPromptExtension(process.platform === "win32" && !remoteProject ? getPowerShellConfig : undefined),
@@ -1815,7 +1830,7 @@ async function restoreSubagentSession(child, context, customTools) {
       }] : []),
       { name: "tool-permissions", hidden: true, replaceable: false,
         factory: createToolPermissionExtension({getPolicy:()=>childPermissionPolicy(currentToolPolicy())}) },
-      userHooks.extension(true),
+      ...(!local ? [userHooks.extension(true)] : []),
       { name: "umeko-control", builtin: true, replaceable: false, factory: auxiliaryVision.toolExtension },
       { name: "background-jobs", builtin: true, replaceable: false, factory: childCommandExtension },
       { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => policy.getShellPath()) },
@@ -1826,7 +1841,7 @@ async function restoreSubagentSession(child, context, customTools) {
       ...(!profile ? [{name: "chatbox", builtin: true, replaceable: false, factory: pi => chatboxExtension(pi, () => config.webview || {})}] : []),
       ...(!isolatedPlugin && config?.remoteWorkspace?.environment && config?.remoteWorkspace?.remotePath ? [{
         name: "remote-workspace", hidden: true, replaceable: false,
-        factory: createRemoteWorkspaceExtension({
+        factory: local?.factory || createRemoteWorkspaceExtension({
           remoteWorkspace: config.remoteWorkspace,
           getEntry: remoteEnvironments.getEntry,
           emit,
@@ -1846,7 +1861,7 @@ async function restoreSubagentSession(child, context, customTools) {
     modelRuntime,model,settingsManager:policy,resourceLoader:loader,thinkingLevel:context?.thinkingLevel || "off",
     customTools,excludeTools:["subagent","get_subagent_result","steer_subagent","session_archive_grep","session_archive_expand",
       ...(!profile && !canDeliver ? [CHATBOX_TOOL] : []),...blockedTools],
-    tools:profile ? [...coworkSubagentTools(profile), ...customTools.map(tool => tool.name)] :
+    tools:local ? local.tools(tools) : profile ? [...coworkSubagentTools(profile), ...customTools.map(tool => tool.name)] :
       canDeliver && tools ? [...new Set([...tools, CHATBOX_TOOL])] : tools});
   const id = manager.getSessionId();
   shellSnapshots.linkChild(id, runtime.session.sessionManager.getSessionId());
@@ -1886,7 +1901,7 @@ function isolatePluginContext(input) {
 }
 
 // Bump with changes to bundled TS, desktop patches, settings or the loader contract.
-const SUBAGENT_BUNDLE_COMPAT = "25.0.5-2";
+const SUBAGENT_BUNDLE_COMPAT = "25.0.5-3";
 
 async function compatibleSubagents(url) {
   try {
@@ -1947,6 +1962,15 @@ async function init(input, testExtensions = []) {
     quickOcr:input.auxiliaryVision?.ocrFallback ? quickOcr : undefined};
   const availableModels = new Set(input.models?.map(model => model.id));
   const cwd = resolve(input.workspace || input.defaultCwd);
+  localAccess = isRemoteWorkspace && remoteWorkspaceEnabled && !input.pluginSessionPolicy &&
+    !input.globalCoordinator && !input.cowork && !input.terminalOwned && !sideWorker && !input.agent?.safeMode
+    ? createLocalAccess({
+        workspace:input.remoteWorkspace, request:umekoControl.request, toolsApi:remoteToolsApi,
+        getPolicy:currentToolPolicy, remote:remoteEnvironments, language:() => permissionPolicy.language,
+        blocked:name => [...desktopBlockedTools(),...blockedToolNames(config.blockedTools)].includes(name),
+        fallback:join(input.dataDir || dirname(cwd), "local-assistance", basename(cwd)),
+        enabled:() => config === input && !isExternalImTurn() && !closing && !permissionPolicy.safeMode,
+      }) : undefined;
   const coworkProfiles = input.cowork?.subagents?.map(profile => ({
     ...profile, model: availableModels.has(profile.model) ? profile.model : undefined,
   }));
@@ -2054,7 +2078,8 @@ async function init(input, testExtensions = []) {
     const settings = Pi.SettingsManager.inMemory({ ...nativeSettings,
       httpIdleTimeoutMs: GATEWAY_HTTP_IDLE_TIMEOUT_MS,
       retry: { ...nativeSettings.retry, ...NETWORK_RETRY, maxRetries: streamMaxRetriesFor(selectedModel?.id || input.model), provider: { ...nativeSettings.retry?.provider, maxRetries: 0 } },
-      defaultTools: [...new Set([...nativeTools, ...(remoteWorkspaceEnabled ? remoteTools : []), ...(settingsManager.getDefaultTools() || [])])],
+      defaultTools: [...new Set([...nativeTools, ...(remoteWorkspaceEnabled ? remoteTools : []),
+        ...(localAccess ? LOCAL_TOOLS : []), ...(settingsManager.getDefaultTools() || [])])],
       codemode: { ...nativeSettings.codemode, mode: "on" },
       cacheWarming: "off", compaction: { ...nativeSettings.compaction, enabled: input.agent?.autoCompaction !== false },
     }, { projectTrusted: !input.agent?.safeMode && !isolatedPlugin });
@@ -2206,7 +2231,7 @@ async function init(input, testExtensions = []) {
           { name: "chatbox", builtin: true, replaceable: false, factory: pi => chatboxExtension(pi, () => config.webview || {}, (id, items, failed) => taskDelivery("submitted", id, items, failed)) },
           { name: "generation", builtin: true, replaceable: false, factory: pi => { generationExtension(pi); multimodalToolsExtension(pi); } },
           { name: "umeko-control", builtin: true, replaceable: false, factory: pi => {
-            umekoControl.extension(pi, { runPiCommand, canRunPiCommand, globalCoordinator: Boolean(input.globalCoordinator),
+            umekoControl.extension(pi, { runPiCommand, canRunPiCommand, remoteWorkspace: input.remoteWorkspace, globalCoordinator: Boolean(input.globalCoordinator),
               manageSelf: (args, signal) => manageCoordinator({Pi, input, isExternalIm: isExternalImTurn(), session:runtime.session, run:currentRun,
                 request:(args, signal) => umekoControl.request(SUPER_AGENT, args, signal), args, signal}) });
             auxiliaryVision.toolExtension(pi, {ocrFallback:true});
@@ -2232,14 +2257,15 @@ async function init(input, testExtensions = []) {
                   !isExternalImTurn() && !windowsSandbox?.enabled && runtime?.session === boundSession,
               }));
             }
-            if (remoteWorkspaceEnabled) remoteEnvironments.extension(pi);
+            if (localAccess) localAccess.extension(pi);
+            else if (remoteWorkspaceEnabled) remoteEnvironments.extension(pi);
           } },
           { name: "background-jobs", builtin: true, replaceable: false, factory: backgroundJobs.extension },
           { name: "tool-failures", hidden: true, replaceable: false, factory: toolFailureExtension },
           { name: "shell-snapshot", hidden: true, replaceable: false, factory: shellSnapshotExtension(() => settings.getShellPath()) },
           { name: "subagents", builtin: true, replaceable: true, factory: pi =>
             // A worktree would be a local folder; remote sub-agents work in the server project instead.
-            subagents.extension(pi, { batch: input.desktopBatch ? batch : undefined,
+            subagents.extension(pi, { batch: input.desktopBatch ? batch : undefined, localAccess,
               worktrees: input.agent?.automaticWorktrees === true && !input.globalCoordinator && !input.cowork &&
               !(input.remoteWorkspace?.environment && input.remoteWorkspace?.remotePath) }) },
           { name: "output-continuation", hidden: true, replaceable: false, factory: outputContinuationExtension },

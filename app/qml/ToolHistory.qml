@@ -36,7 +36,7 @@ Column {
     spacing: 2
     visible: tools.length > 0
     onExpandedChanged: if (!expanded && selectionController) selectionController.hideDetails(messageIndex, blockOffset + 1, actualTools.length)
-    function command(name) { return name === "bash" || name === "powershell" }
+    function command(name) { return name === "bash" || name === "powershell" || name === "local_command" }
     function openFile(tool) {
         const window = root.Window.window
         if (window && typeof window.previewChatImage === "function") window.previewChatImage(fileItem(tool))
@@ -45,6 +45,7 @@ Column {
     // and source fields; older indexed rows pass the raw tool argument so the
     // desktop maps it to the server path instead of checking a local file.
     function fileItem(tool) {
+        if (tool.name === "local_files") return {kind:"file", source:"local", path:tool.path}
         if (tool.source) return {kind:"file", path:tool.path, source:tool.source, environment:tool.environment || "",
             host:tool.host || "", platform:tool.platform || "", serverPath:tool.serverPath || "", display:tool.display || ""}
         const raw = tool.arguments ? tool.arguments.path || tool.arguments.file_path || tool.arguments.filePath || "" : ""
@@ -66,6 +67,8 @@ Column {
             bash: I18n.t("运行"), powershell: I18n.t("运行"), grep: I18n.t("搜索"), find: I18n.t("查找"),
             ls: I18n.t("浏览"), codemode: I18n.t("执行代码"), tool_search: I18n.t("查找工具"),
             browser_use: I18n.t("浏览器操纵"),
+            local_command: I18n.t("本机命令"), local_files: I18n.t("本机文件"),
+            remote_command: I18n.t("远程命令"), remote_files: I18n.t("远程文件"),
             submit_to_chatbox: I18n.t("展示附件"), super_agent: I18n.t("全局智能体"), subagent: I18n.t("子代理")
         }
         return Object.prototype.hasOwnProperty.call(labels, name) ? labels[name] : name
@@ -86,6 +89,11 @@ Column {
         return ""
     }
     function toolAction(tool) {
+        if (tool.name === "local_files") {
+            const operation = tool.arguments?.action
+            const names = {list:"ls", search:"grep"}
+            return I18n.t("本机") + " · " + action(names[operation] || operation || "local_files")
+        }
         if (messageAction(tool)) return I18n.t("会话消息")
         if (sessionRouter && tool.name === "super_agent" && ["list", "requests"].includes(tool.arguments?.action))
             return I18n.t("会话与智能体")
@@ -208,7 +216,8 @@ Column {
         if (continuation(tool)) return String(args.prompt || "").replace(/\s+/g, " ").trim()
         if (tool.subagent) {
             const agent = tool.subagent
-            return [agentType(agent.type || args.type), agentState(tool.state || agent.status), agentMode(agent), I18n.t("调用工具 %1 次").replace("%1", agent.toolUses || 0), agent.task || args.task || "", agentActivity(agent.activity)].filter(value => value !== "").join(" · ").replace(/\s+/g, " ").trim()
+            const location = agent.executionTarget === "local" ? I18n.t("本机") : agent.executionTarget === "remote" ? I18n.t("服务器") : ""
+            return [location, agentType(agent.type || args.type), agentState(tool.state || agent.status), agentMode(agent), I18n.t("调用工具 %1 次").replace("%1", agent.toolUses || 0), agent.task || args.task || "", agentActivity(agent.activity)].filter(value => value !== "").join(" · ").replace(/\s+/g, " ").trim()
         }
         const value = args.command || args.code || args.pattern || args.query || args.path || ""
         return String(value).replace(/\s+/g, " ").trim()

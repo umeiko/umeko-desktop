@@ -34,7 +34,8 @@ SUPPORTED_PLATFORMS = ("windows-x64", "macos-arm64", "macos-x64", "linux-x64")
 # the Windows installer so no migration or republishing of existing ZIPs is needed.
 MSI_SLOT = "windows-x64-msi"
 MAX_ARCHIVE_BYTES = 2 * 1024 ** 3
-MAX_WIDGET_BYTES = 128 * 1024 ** 2
+MAX_PLUGIN_BYTES = 128 * 1024 ** 2
+MAX_PROVIDER_BYTES = 20 * 1024 ** 2
 SESSION_TTL_SECONDS = 24 * 3600
 FILENAME_PATTERN = re.compile(
     r"^Umeko-(?P<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-(?P<platform>windows-x64|macos-arm64|macos-x64|linux-x64)(?:-(?P<commit>[0-9a-fA-F]{7,40}))?(?P<ext>\.zip|\.tar\.gz|\.msi)$"
@@ -238,81 +239,150 @@ def inspect_archive(archive_path: Path, original_filename: str, *, platform_over
     }
 
 
-def inspect_widget(path: Path, filename: str, note: str) -> dict:
-    """Read only the public metadata. The standalone gateway never loads Widget code."""
+def _plugin_path(raw: str) -> str:
+    """Match the two desktop SDKs' portable paths, including harmless ./ markers."""
+    if not isinstance(raw, str) or any(c in raw for c in "\\:\0"):
+        raise ValueError("插件路径无效。")
+    parts = [part for part in raw.split("/") if part != "."]
+    if any(not part or part.endswith((".", " ")) or
+           re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", part, re.I) for part in parts):
+        raise ValueError("插件路径包含非法目录或文件名。")
+    return "/".join(parts)
+
+
+def _provider_summary(data: dict) -> str:
+    """Check the provider-specific metadata without loading any provider code."""
+    description = data.get("description", "")
+    if not isinstance(description, str):
+        raise ValueError("供应商插件的 description 必须是文本。")
+    capabilities = data.get("generationCapabilities", [])
+    if (not isinstance(capabilities, list) or
+            any(item not in ("image", "speech", "video", "transcription", "embedding") for item in capabilities) or
+            len(set(capabilities)) != len(capabilities) or
+            ("embedding" in capabilities and capabilities != ["embedding"])):
+        raise ValueError("供应商插件的 generationCapabilities 无效。")
+    auth = data.get("auth", {})
+    fields = auth.get("fields", []) if isinstance(auth, dict) else None
+    if not isinstance(fields, list) or len(fields) > 20:
+        raise ValueError("供应商插件的认证字段无效。")
+    seen = set()
+    for field in fields:
+        key = field.get("key") if isinstance(field, dict) else None
+        if (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", key)
+                or key in seen or not isinstance(field.get("label"), str)):
+            raise ValueError("供应商插件的认证字段无效。")
+        seen.add(key)
+    text = " ".join(description.split())
+    return text if len(text) <= 120 else text[:119] + "…"
+
+
+def _plugin_metadata(archive: zipfile.ZipFile, files: dict, data: dict, note: str) -> dict:
+    if not isinstance(data, dict) or type(data.get("apiVersion")) is not int or data["apiVersion"] != 1:
+        raise ValueError("请选择 Umeko 的 Widget 或供应商插件 ZIP，清单需声明 apiVersion 1。")
+    # The provider SDK historically omits kind. Never fall back from an invalid Widget to a provider.
+    widget = data.get("kind") == "umeko-plugin"
+    label = "Widget" if widget else "供应商插件"
+    identifier, version = data.get("id"), data.get("version")
+    id_pattern = r"[a-z0-9][a-z0-9-]{0,63}" if widget else r"[a-z][a-z0-9-]{0,63}"
+    if not isinstance(identifier, str) or not re.fullmatch(id_pattern, identifier):
+        raise ValueError(f"{label} ID 无效。")
+    numeric = r"(?:0|[1-9][0-9]*)"
+    part = rf"(?:{numeric}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+    semver = rf"{numeric}\.{numeric}\.{numeric}(?:-{part}(?:\.{part})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+    if not widget:
+        semver = r"\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?"
+    if not isinstance(version, str) or not re.fullmatch(semver, version):
+        raise ValueError(f"{label}版本号无效。")
+    name, entry = data.get("name"), data.get("entrypoint")
+    if not isinstance(name, str) or not name.strip() or len(name) > 8000:
+        raise ValueError(f"请检查{label}名称。")
+    if not isinstance(entry, str):
+        raise ValueError(f"{label}清单缺少 entrypoint。")
+    script, _, factory = entry.partition(":")
+    if not script.endswith(".py") or not factory.isidentifier() or _plugin_path(script) not in files:
+        raise ValueError(f"请检查{label}的 entrypoint 和入口脚本。")
+    if widget:
+        summary = data.get("summary")
+        if not isinstance(summary, str) or not summary.strip() or len(summary) > 20 or "\n" in summary or "\r" in summary:
+            raise ValueError("Widget 清单需要 20 字以内的单行 summary。")
+        agent = data.get("agent")
+        document = _plugin_path(agent.get("document", "")) if isinstance(agent, dict) else ""
+        if not document.lower().endswith(".md") or document not in files or not 0 < files[document].file_size <= 65536:
+            raise ValueError("Widget 的 Agent 文档须为非空 Markdown 文件，最多 64 KiB。")
+        required = [data.get("readme", "README.md")]
+        required.extend(data[key] for key in ("page", "settingsPage") if data.get(key))
+        if any(_plugin_path(key) not in files for key in required):
+            raise ValueError("ZIP 缺少 Widget 页面或说明文件。")
+    else:
+        # Provider manifests have no required kind. Avoid misclassifying a Widget missing its marker.
+        if "agent" in data and factory == "create_plugin":
+            raise ValueError("无法识别插件类型。Widget 清单需声明 kind 为 umeko-plugin。")
+        summary = _provider_summary(data)
+    for key, default in (("config", "config.json"), ("configSchema", "config.schema.json")):
+        path = _plugin_path(data.get(key, default))
+        if path not in files or not files[path].file_size or (widget and files[path].file_size > 65536):
+            raise ValueError(f"请检查{label}的 {key} 配置文件。")
+        value = json.loads(archive.read(files[path]).decode("utf-8-sig"))
+        if key == "configSchema" and not isinstance(value, dict):
+            raise ValueError("插件的配置 schema 必须是 JSON 对象。")
+    (name + summary).encode("utf-8")  # Reject unpaired JSON surrogates before writing to disk.
+    return {"kind": "widget" if widget else "provider", "id": identifier, "version": version,
+            "name": " ".join(name.split()), "summary": note or summary.strip()}
+
+
+def inspect_plugin(path: Path, filename: str, note: str) -> dict:
+    """Inspect a recommendation in place. The standalone gateway never runs plugin code."""
     if not filename.lower().endswith(".zip"):
-        raise ValueError("请上传 Widget ZIP 包。")
-    if path.stat().st_size > MAX_WIDGET_BYTES:
-        raise ValueError("Widget ZIP 超过 128 MiB。")
+        raise ValueError("请上传 Widget 或供应商插件 ZIP。")
+    if path.stat().st_size > MAX_PLUGIN_BYTES:
+        raise ValueError("插件 ZIP 超过 128 MiB。")
     note = " ".join(note.split())
     if len(note) > 120:
         raise ValueError("推荐语最多 120 个字。")
     try:
         with zipfile.ZipFile(path) as archive:
             entries = archive.infolist()
-            if len(entries) > 2048 or sum(item.file_size for item in entries) > MAX_WIDGET_BYTES:
-                raise ValueError("Widget 解压后不能超过 128 MiB 或 2048 个文件。")
+            size = sum(item.file_size for item in entries)
+            if len(entries) > 2048 or size > MAX_PLUGIN_BYTES:
+                raise ValueError("插件解压后不能超过 128 MiB 或 2048 个条目。")
             files, seen = {}, set()
             for item in entries:
-                name = item.orig_filename.rstrip("/")
-                if (not name or any(c in name for c in "\\:\0") or
-                        any(part in ("", ".", "..") for part in name.split("/")) or
-                        name.casefold() in seen or item.flag_bits & 1 or
+                name = _plugin_path(item.orig_filename.removesuffix("/"))
+                if ((not name and not item.is_dir()) or name.casefold() in seen or item.flag_bits & 1 or
                         stat.S_IFMT(item.external_attr >> 16) not in (0, stat.S_IFREG, stat.S_IFDIR)):
-                    raise ValueError("Widget ZIP 包含无效路径、重复项、链接或加密文件。")
+                    raise ValueError("插件 ZIP 包含无效路径、重复项、链接或加密文件。")
                 seen.add(name.casefold())
                 if not item.is_dir():
                     files[name] = item
-            prefix = ""
             if "manifest.json" not in files:
-                roots = [name for name in files if name.count("/") == 1 and name.endswith("/manifest.json")]
-                if len(roots) != 1:
+                roots = [name for name in files if name.endswith("/manifest.json")]
+                if len(roots) != 1 or roots[0].count("/") != 1:
                     raise ValueError("请在 ZIP 根目录或唯一的顶层文件夹中放置 manifest.json。")
                 prefix = roots[0].removesuffix("manifest.json")
                 if not all(name.startswith(prefix) for name in files):
-                    raise ValueError("ZIP 内含 Widget 目录以外的文件。")
-            manifest = files[prefix + "manifest.json"]
+                    raise ValueError("ZIP 内含插件目录以外的文件。")
+                files = {name[len(prefix):]: item for name, item in files.items()}
+            manifest = files["manifest.json"]
             if manifest.file_size > 65536:
-                raise ValueError("Widget 清单超过 64 KiB。")
+                raise ValueError("插件清单超过 64 KiB。")
             data = json.loads(archive.read(manifest).decode("utf-8-sig"))
+            if (isinstance(data, dict) and data.get("kind") != "umeko-plugin"
+                    and (len(entries) > 512 or size > MAX_PROVIDER_BYTES)):
+                raise ValueError("供应商插件解压后不能超过 20 MiB 或 512 个条目。")
+            metadata = _plugin_metadata(archive, files, data, note)
             if archive.testzip():
-                raise ValueError("Widget ZIP 完整性检查失败。")
+                raise ValueError("插件 ZIP 完整性检查失败。")
+            return metadata
     except (zipfile.BadZipFile, UnicodeError, json.JSONDecodeError, RecursionError,
             RuntimeError, EOFError, zlib.error, lzma.LZMAError, OSError) as exc:
-        raise ValueError("无法读取 Widget ZIP 或 manifest.json。") from exc
-    if not isinstance(data, dict) or data.get("kind") != "umeko-plugin" or data.get("apiVersion") != 1:
-        raise ValueError("请选择适用于 Umeko Desktop 的 Widget 包。")
-    identifier, version = data.get("id"), data.get("version")
-    if not isinstance(identifier, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", identifier):
-        raise ValueError("Widget ID 无效。")
-    # Match the desktop SDK's SemVer rules without bundling its runtime in the gateway.
-    numeric = r"(?:0|[1-9][0-9]*)"
-    part = rf"(?:{numeric}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-    semver = rf"{numeric}\.{numeric}\.{numeric}(?:-{part}(?:\.{part})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
-    if not isinstance(version, str) or not re.fullmatch(semver, version):
-        raise ValueError("Widget 版本号无效。")
-    name, summary = data.get("name"), data.get("summary")
-    if not isinstance(name, str) or not name.strip() or len(name) > 8000:
-        raise ValueError("请检查 Widget 名称。")
-    if not isinstance(summary, str) or not summary.strip() or len(summary) > 20 or "\n" in summary or "\r" in summary:
-        raise ValueError("Widget 清单需要 20 字以内的单行 summary。")
-    agent, entry = data.get("agent"), data.get("entrypoint")
-    if not isinstance(agent, dict) or not isinstance(entry, str):
-        raise ValueError("Widget 清单缺少 agent 或 entrypoint。")
-    script, _, factory = entry.partition(":")
-    if not script.endswith(".py") or not factory.isidentifier():
-        raise ValueError("请检查 Widget 的 entrypoint。")
-    configs = [data.get("config", "config.json"), data.get("configSchema", "config.schema.json")]
-    required = [script, data.get("readme", "README.md"), agent.get("document"), *configs]
-    required.extend(data[key] for key in ("page", "settingsPage") if data.get(key))
-    if any(not isinstance(key, str) or prefix + key not in files for key in required):
-        raise ValueError("ZIP 缺少 Widget 入口、配置、页面或说明文件。")
-    if any(not 0 < files[prefix + key].file_size <= 65536 for key in configs):
-        raise ValueError("Widget 配置和 schema 不能为空或超过 64 KiB。")
-    if not agent["document"].lower().endswith(".md") or not 0 < files[prefix + agent["document"]].file_size <= 65536:
-        raise ValueError("Widget 的 Agent 文档须为非空 Markdown 文件，最多 64 KiB。")
-    (name + summary).encode("utf-8")  # Reject unpaired JSON surrogates before writing to disk.
-    return {"id": identifier, "version": version, "name": " ".join(name.split()), "summary": note or summary.strip()}
+        raise ValueError("无法读取插件 ZIP、清单或配置文件。") from exc
+
+
+def _recommendation_info(row) -> dict:
+    # Keep existing Widget IDs and URLs intact. A colon is invalid in both SDKs' IDs.
+    slot = row["id"]
+    kind = "provider" if slot.startswith("provider:") else "widget"
+    return dict(row, slot=slot, kind=kind, id=slot.removeprefix("provider:"))
 
 
 def verify_password(password: str, expected_plain: str = "", expected_hash: str = "") -> bool:
@@ -544,16 +614,18 @@ class GatewayStore:
 
     def list_widgets(self) -> list[dict]:
         with self._lock, self._connect() as conn:
-            return [dict(row) for row in conn.execute("SELECT * FROM widgets ORDER BY uploaded_at DESC, rowid DESC")]
+            return [_recommendation_info(row) for row in conn.execute("SELECT * FROM widgets ORDER BY uploaded_at DESC, rowid DESC")]
 
     def publish_widget(self, staged: Path, filename: str, sha256: str, note: str = "") -> dict:
-        widget = inspect_widget(staged, filename, note)
+        plugin = inspect_plugin(staged, filename, note)
+        slot = "provider:" + plugin["id"] if plugin["kind"] == "provider" else plugin["id"]
+        stem = slot.replace(":", ".")
         # Pin copied prompts to their original bytes, even if the version label is reused.
-        widget.update(filename=f"{widget['id']}-{sha256[:16]}.zip", size=staged.stat().st_size,
+        plugin.update(slot=slot, filename=f"{stem}-{sha256[:16]}.zip", size=staged.stat().st_size,
                       sha256=sha256, uploaded_at=utc_now_iso())
-        target = self.widgets_dir / widget["filename"]
+        target = self.widgets_dir / plugin["filename"]
         with self._lock, self._connect() as conn:
-            old = conn.execute("SELECT filename, sha256 FROM widgets WHERE id=?", (widget["id"],)).fetchone()
+            old = conn.execute("SELECT filename, sha256 FROM widgets WHERE id=?", (slot,)).fetchone()
             same = old and old["filename"] == target.name
             if same and old["sha256"] != sha256:
                 raise ValueError("文件摘要前缀冲突，请检查上传包。")
@@ -563,7 +635,7 @@ class GatewayStore:
             try:
                 conn.execute("""INSERT OR REPLACE INTO widgets
                     (id, name, version, summary, filename, size, sha256, uploaded_at)
-                    VALUES (:id, :name, :version, :summary, :filename, :size, :sha256, :uploaded_at)""", widget)
+                    VALUES (:slot, :name, :version, :summary, :filename, :size, :sha256, :uploaded_at)""", plugin)
                 conn.commit()
             except sqlite3.Error:
                 if not same:
@@ -571,14 +643,14 @@ class GatewayStore:
                 raise
             if old and not same:
                 self._remove_file(self.widgets_dir / old["filename"])
-        return widget
+        return plugin
 
-    def delete_widget(self, identifier: str) -> bool:
+    def delete_widget(self, slot: str) -> bool:
         with self._lock, self._connect() as conn:
-            old = conn.execute("SELECT filename FROM widgets WHERE id=?", (identifier,)).fetchone()
+            old = conn.execute("SELECT filename FROM widgets WHERE id=?", (slot,)).fetchone()
             if not old:
                 return False
-            conn.execute("DELETE FROM widgets WHERE id=?", (identifier,))
+            conn.execute("DELETE FROM widgets WHERE id=?", (slot,))
             conn.commit()
             self._remove_file(self.widgets_dir / old["filename"])
         return True
@@ -600,7 +672,7 @@ class GatewayStore:
                 if row:
                     path = (self.widgets_dir / row["filename"]).resolve()
                     if path.is_relative_to(self.widgets_dir) and path.is_file():
-                        return dict(row, platform="widgets"), path
+                        return dict(_recommendation_info(row), platform="widgets"), path
             return None
         if platform not in SUPPORTED_PLATFORMS:
             return None

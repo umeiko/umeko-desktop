@@ -84,6 +84,14 @@ class ToolViewTests(unittest.TestCase):
         self.addCleanup(transcripts.set_remote_lookup, None)
         self.addCleanup(self.tmp.cleanup)
 
+    def test_desktop_tool_paths_never_resolve_to_the_remote_mirror(self):
+        path = str(Path(self.mirror).parent / 'desktop.txt')
+        for raw, expected in ((path, path), ('desktop.txt', '')):
+            row = transcripts.tool_view('1', 'local_files', {'action':'read', 'path':raw}, self.mirror)
+            self.assertEqual(row['source'], 'local')
+            self.assertEqual(row['path'], expected)
+            self.assertNotIn('serverPath', row)
+
     def test_linux_tool_paths_become_server_paths(self):
         relative = transcripts.tool_view('1', 'read', {'path': 'src/中文 目录/main.py'}, self.mirror)
         self.assertEqual(relative['path'], '/home/umeko-dev/app/src/中文 目录/main.py')

@@ -279,6 +279,12 @@ export function createRemoteFiles(connection, dependencies = {}) {
           const meta = await metadata(source);
           if (meta.isSymlink) throw new Error('Folder transfers do not follow symbolic links');
           if (meta.isDirectory) {
+            // An existing junction under the local destination could otherwise
+            // redirect a recursive download outside the approved folder.
+            const existing = await fs.lstat(destination).catch(error => {
+              if (error.code !== 'ENOENT') throw error;
+            });
+            if (existing?.isSymbolicLink()) throw new Error('Folder transfers do not follow symbolic links');
             await fs.mkdir(destination, { recursive: true }); counters.directories++;
             for (const row of (await directory(source)).entries) {
               childPath(source, row.fileName);

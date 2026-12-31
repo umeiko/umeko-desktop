@@ -38,7 +38,7 @@ from gateway_core import (
     AuthManager,
     GatewayStore,
     MAX_ARCHIVE_BYTES,
-    MAX_WIDGET_BYTES,
+    MAX_PLUGIN_BYTES,
     PROTOCOL_VERSION,
     SUPPORTED_PLATFORMS,
     normalize_base_path,
@@ -414,11 +414,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if sub.startswith("/api/admin/widgets/"):
             if not self._require_auth():
                 return
-            identifier = sub.removeprefix("/api/admin/widgets/")
-            if not self.server.store.delete_widget(identifier):
-                self._send_json(404, {"ok": False, "error": "未找到该 Widget。"})
+            slot = urllib.parse.unquote(sub.removeprefix("/api/admin/widgets/"))
+            if not self.server.store.delete_widget(slot):
+                self._send_json(404, {"ok": False, "error": "未找到该推荐插件。"})
                 return
-            self._send_json(200, {"ok": True, "id": identifier})
+            self._send_json(200, {"ok": True, "id": slot.removeprefix("provider:"), "slot": slot})
             return
         if sub.startswith("/api/admin/packages/"):
             if not self._require_auth():
@@ -439,12 +439,23 @@ class GatewayHandler(BaseHTTPRequestHandler):
             content_length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             content_length = 0
-        limit = MAX_WIDGET_BYTES if widget else MAX_ARCHIVE_BYTES
+        limit = MAX_PLUGIN_BYTES if widget else MAX_ARCHIVE_BYTES
         if content_length <= 0 or content_length > limit + 4 * 1024 * 1024:
             size = "128 MiB" if widget else "2 GiB"
             self._send_json(400, {"ok": False, "error": f"上传内容为空或超出 {size} 大小限制。"})
             return
 
+        # Finish staging cleanup before the client can observe the response.
+        try:
+            result = self._publish_upload(prefix, content_length, widget=widget)
+        except ValueError as err:
+            self._send_json(400, {"ok": False, "error": str(err)})
+        except OSError as err:
+            self._send_json(500, {"ok": False, "error": f"保存安装包失败：{err}"})
+        else:
+            self._send_json(200, result)
+
+    def _publish_upload(self, prefix: str, content_length: int, *, widget: bool) -> dict:
         content_type = self.headers.get("Content-Type", "")
         staged = self.server.store.tmp_dir / f"upload-{secrets.token_hex(12)}.part"
         try:
@@ -475,8 +486,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 raise ValueError("SHA-256 与预期值不一致，未替换当前安装包。")
             if widget:
                 published = self.server.store.publish_widget(staged, filename, sha256, notes)
-                self._send_json(200, {"ok": True, "widget": published})
-                return
+                return {"ok": True, "widget": published}
             published = self.server.store.publish_package(
                 staged,
                 filename,
@@ -485,18 +495,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 platform_override=platform_override,
                 version_override=version_override,
             )
-            self._send_json(
-                200,
-                {
-                    "ok": True,
-                    "package": published,
-                    "effective_public_url": self._effective_public_url(prefix),
-                },
-            )
-        except ValueError as err:
-            self._send_json(400, {"ok": False, "error": str(err)})
-        except OSError as err:
-            self._send_json(500, {"ok": False, "error": f"保存安装包失败：{err}"})
+            return {
+                "ok": True,
+                "package": published,
+                "effective_public_url": self._effective_public_url(prefix),
+            }
         finally:
             staged.unlink(missing_ok=True)
 
@@ -628,11 +631,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
         widgets = []
         for widget in self.server.store.list_widgets():
             name = escape(widget["name"])
+            kind = widget["kind"]
+            label, icon = ("供应商插件", "plug") if kind == "provider" else ("Widget", "puzzle")
             widgets.append(
-                f'<article class="widget" data-id="{escape(widget["id"])}" '
-                f'data-file="widgets/{escape(widget["filename"])}" data-sha256="{widget["sha256"]}">'
-                '<div class="widget-info"><svg aria-hidden="true"><use href="#puzzle"/></svg>'
-                f'<div><h3>{name} <small>v{escape(widget["version"])}</small></h3>'
+                f'<article class="widget" data-kind="{kind}" data-id="{escape(widget["id"])}" '
+                f'data-version="{escape(widget["version"])}" data-file="widgets/{escape(widget["filename"])}" '
+                f'data-sha256="{widget["sha256"]}">'
+                f'<div class="widget-info"><svg aria-hidden="true"><use href="#{icon}"/></svg>'
+                f'<div><h3>{name} <span class="plugin-type">{label}</span> <small>v{escape(widget["version"])}</small></h3>'
                 f'<p>{escape(widget["summary"])}</p></div></div>'
                 '<div class="prompt"><input readonly aria-label="安装提示词" spellcheck="false">'
                 f'<button type="button" aria-label="复制提示词 · {name}">'
