@@ -193,9 +193,10 @@ Rectangle {
     }
     property double clock: Date.now()
     function activityText(row) {
-        if(row.state==="quota_paused")return Umeko.I18n.t("模型额度不足，等待切换")
-        const seconds=row.busySince?Math.max(0,Math.floor((clock-row.busySince)/1000)):0
-        return row.busy?"busy: "+Math.floor(seconds/60)+"min"+String(seconds%60).padStart(2,"0")+"s":"idle"
+        if (row.state === "quota_paused") return Umeko.I18n.t("模型额度不足，等待切换")
+        if (!row.busy) return row.queued ? Umeko.I18n.t("排队中") : Umeko.I18n.t("空闲")
+        const elapsed = row.busySince ? Math.max(0, Math.floor((clock - row.busySince) / 1000)) : 0
+        return Umeko.I18n.t("运行中") + " " + Math.floor(elapsed / 60) + ":" + String(elapsed % 60).padStart(2, "0")
     }
     Timer {interval:1000;repeat:true;running:root.sdk.active;onTriggered:root.clock=Date.now()}
     readonly property var current: state.agents.find(row => row.id===selected) || ({})
@@ -389,13 +390,13 @@ Rectangle {
                 }
                 if(data.unchanged){root.showPetAssistantSettings();return}
                 root.state = data
-                if (root.selected && !data.agents.some(agent => agent.id === root.selected)) {
-                    if (createDialog.opened && root.editing === root.selected) createDialog.close()
+                if (createDialog.opened && root.editing && !data.agents.some(agent => agent.id === root.editing))
+                    createDialog.close()
+                if (root.selected && !data.agents.some(agent => agent.id === root.selected))
                     root.openAgent("")
-                }
                 root.showPetAssistantSettings()
             } else {
-                if(method==="create"){root.openAgent(value.result.id);root.section="agents";createDialog.close()}
+                if(method==="create"){directory.resetFilters();root.openAgent(value.result.id);root.section="agents";createDialog.close()}
                 if(method==="update" || method==="setModel")createDialog.close()
                 if (sent) {
                     if (Number.isInteger(sent.revision) && root.selected === sent.agent && root.editorRevision === sent.editorRevision) {
@@ -411,7 +412,7 @@ Rectangle {
                     }
                 }
                 if (method === "clearHistory") clearHistoryDialog.close()
-                if(method==="delete"){root.openAgent("");deleteDialog.close()}
+                if(method==="delete"){if (root.selected === root.deleteId) root.openAgent("");deleteDialog.close()}
                 root.refresh()
             }
         }
@@ -440,34 +441,139 @@ Rectangle {
         placeholderTextColor:root.c.muted;implicitHeight:42;leftPadding:12;rightPadding:12
         background:Rectangle {radius:10;color:root.c.bg;border.color:parent.activeFocus?root.c.accent:root.c.line}
     }
-    ColumnLayout {
-        anchors.fill:parent;anchors.margins:18;spacing:14
-        RowLayout {
-            visible: root.section !== "group" || !!root.selected
-            Layout.fillWidth:true;spacing:10
-            SmallButton {visible:!!root.selected;glyphName:"chevron-left";Accessible.name:Umeko.I18n.t("返回");onClicked:{root.openAgent("")}}
-            Image {visible:!!root.selected;source:root.current.portrait || "";Layout.preferredWidth:38;Layout.preferredHeight:38;fillMode:Image.PreserveAspectFit;sourceSize.width:76;sourceSize.height:76}
-            ColumnLayout {
-                Layout.fillWidth:true;spacing:3
-                RowLayout {Layout.fillWidth:true;spacing:6
-                    LabelText {objectName:"globalSubagentsHeading";text:root.selected?(root.current.name || Umeko.I18n.t("全局智能体")):Umeko.I18n.t("全局智能体");font.pixelSize:19*root.sdk.scale;font.weight:Font.DemiBold;Layout.fillWidth:true}
-                    ToolButton {
-                        visible: !root.selected
-                        id:helpButton;objectName:"globalSubagentsHelpButton";Layout.preferredWidth:28;Layout.preferredHeight:28
-                        Accessible.name:Umeko.I18n.t("使用说明")
-                        background:Rectangle {radius:8;color:helpButton.hovered?root.c.hover:"transparent"}
-                        contentItem:Item {Rectangle {anchors.centerIn:parent;width:16;height:16;radius:8;color:"transparent";border.color:root.c.muted
-                            Text {anchors.centerIn:parent;text:"?";color:root.c.muted;font.pixelSize:12}
-                        }}
-                        onClicked:helpPopup.open()
-                    }
-                }
-                LabelText {visible:!!root.selected;text:root.activityText(root.current);color:root.c.muted;font.pixelSize:12*root.sdk.scale;Layout.fillWidth:true}
+    component SectionTab: AbstractButton {
+        id: tab
+        required property string target
+        readonly property bool activeTab: root.section === target
+        Layout.fillHeight: true
+        implicitWidth: titleRow.implicitWidth + 8
+        Accessible.role: Accessible.PageTab
+        Accessible.selected: activeTab
+        Accessible.name: text
+        onClicked: root.section = target
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        contentItem: Row {
+            id: titleRow
+            spacing: 6
+            LabelText {
+                anchors.verticalCenter: parent.verticalCenter
+                text: tab.text
+                font.pixelSize: Math.min(Umeko.Theme.font(14), Math.floor(tabs.width / 15))
+                color: tab.activeTab || tab.hovered ? root.c.ink : root.c.muted
+                font.weight: tab.activeTab ? Font.DemiBold : Font.Medium
             }
-            SmallButton {objectName:"newGlobalAgentButton";visible:!root.selected;text:Umeko.I18n.t("＋ 创建");primary:true;onClicked:root.form("")}
+            Rectangle {
+                visible: tab.target === "agents" && tabs.width >= Umeko.Theme.control(235)
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(height, number.implicitWidth + 11)
+                height: Umeko.Theme.control(19)
+                radius: height / 2
+                color: tab.activeTab ? root.c.accentBg : root.c.hover
+                LabelText {
+                    id: number
+                    anchors.centerIn: parent
+                    text: root.state.agents.length
+                    font.pixelSize: Umeko.Theme.font(11)
+                    font.weight: Font.Medium
+                    color: tab.activeTab ? root.c.accent : root.c.muted
+                }
+            }
+        }
+        background: Rectangle {
+            color: "transparent"
+            border.color: tab.visualFocus ? root.c.accent : "transparent"
+            radius: 6
+            Rectangle {
+                visible: tab.activeTab
+                anchors.bottom: parent.bottom
+                height: 2
+                width: titleRow.implicitWidth
+                radius: 1
+                color: root.c.accent
+            }
+        }
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 16
+        anchors.topMargin: root.selected ? 16 : 0
+        spacing: 12
+        Item {
+            visible: !root.selected
+            Layout.fillWidth: true
+            Layout.preferredHeight: Umeko.Theme.control(50)
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: root.c.line }
+            RowLayout {
+                id: tabs
+                anchors.fill: parent
+                spacing: 8
+                SectionTab {
+                    objectName: "globalSubagentsTabButton"
+                    target: "agents"
+                    text: Umeko.I18n.t("智能体")
+                }
+                SectionTab {
+                    objectName: "groupChatTabButton"
+                    target: "group"
+                    text: Umeko.I18n.t("群聊")
+                }
+                Item { Layout.fillWidth: true }
+                Umeko.ActionButton {
+                    objectName: "globalSubagentsHelpButton"
+                    visible: root.section === "agents"
+                    Layout.preferredWidth: Math.min(42, Umeko.Theme.control(30))
+                    Layout.preferredHeight: Layout.preferredWidth
+                    glyph: "help"
+                    quiet: true
+                    hint: Umeko.I18n.t("使用说明")
+                    Accessible.name: hint
+                    onClicked: helpPopup.open()
+                }
+                Umeko.ActionButton {
+                    objectName: "newGlobalAgentButton"
+                    visible: root.section === "agents"
+                    Layout.preferredHeight: Umeko.Theme.control(32)
+                    primary: true
+                    glyph: "plus"
+                    text: tabs.width < Umeko.Theme.control(310) ? "" : Umeko.I18n.t("创建")
+                    hint: Umeko.I18n.t("创建全局智能体")
+                    Accessible.name: hint
+                    onClicked: root.form("")
+                }
+            }
+        }
+        RowLayout {
+            visible: !!root.selected
+            Layout.fillWidth: true
+            spacing: 10
+            SmallButton { glyphName: "chevron-left"; Accessible.name: Umeko.I18n.t("返回"); onClicked: root.openAgent("") }
+            Image {
+                source: root.current.portrait || ""
+                Layout.preferredWidth: 38; Layout.preferredHeight: 38
+                fillMode: Image.PreserveAspectFit
+                sourceSize.width: 76; sourceSize.height: 76
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 3
+                LabelText {
+                    objectName: "globalSubagentsHeading"
+                    text: root.current.name || Umeko.I18n.t("全局智能体")
+                    font.pixelSize: 19 * root.sdk.scale
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                }
+                LabelText {
+                    text: root.activityText(root.current)
+                    color: root.c.muted
+                    font.pixelSize: 12 * root.sdk.scale
+                    Layout.fillWidth: true
+                }
+            }
             Umeko.ActionButton {
                 objectName: "openGlobalAgentSettings"
-                visible: !!root.selected && !root.current.busy && root.current.state !== "quota_paused"
+                visible: !root.current.busy && root.current.state !== "quota_paused"
                 quiet: true
                 glyph: "settings"
                 hint: Umeko.I18n.t("设置")
@@ -476,42 +582,16 @@ Rectangle {
                 onClicked: root.form(root.selected)
             }
         }
-        Flow {
-            Layout.fillWidth: true
-            visible: !root.selected
-            spacing: 6
-            SmallButton {objectName:"globalSubagentsTabButton";text:Umeko.I18n.t("全局智能体  %1").arg(root.state.agents.length);primary:root.section==="agents";onClicked:root.section="agents"}
-            SmallButton {objectName:"groupChatTabButton";text:Umeko.I18n.t("群聊");primary:root.section==="group";onClicked:root.section="group"}
-        }
         LabelText {visible:!!root.error || !!root.state.error;text:root.error || root.state.error || "";color:root.c.danger;wrapMode:Text.Wrap;elide:Text.ElideNone;Layout.fillWidth:true}
         StackLayout {
             Layout.fillWidth:true;Layout.fillHeight:true
             currentIndex:root.selected?1:root.section==="agents"?0:2
-            Item {
-                ColumnLayout {anchors.centerIn:parent;spacing:12;visible:!root.state.agents.length
-                    LabelText {text:Umeko.I18n.t("暂无全局智能体");color:root.c.muted;Layout.alignment:Qt.AlignHCenter}
-                    SmallButton {objectName:"createFirstGlobalAgentButton";text:Umeko.I18n.t("创建第一个全局智能体");primary:true;Layout.alignment:Qt.AlignHCenter;onClicked:root.form("")}
-                }
-                ListView {
-                    objectName:"globalAgentsList"
-                    // An empty Flickable still grabs presses over the empty-state button.
-                    visible:count>0
-                    anchors.fill:parent;spacing:10;clip:true;model:root.state.agents
-                    delegate:Rectangle {
-                        required property var modelData
-                        width:ListView.view.width;height:88;radius:14;color:agentHover.hovered?root.c.hover:root.c.bg;border.color:root.c.line
-                        HoverHandler {id:agentHover}
-                        TapHandler {onTapped:root.openAgent(modelData.id)}
-                        RowLayout {anchors.fill:parent;anchors.margins:14;spacing:14
-                            Image {source:modelData.portrait;Layout.preferredWidth:54;Layout.preferredHeight:54;fillMode:Image.PreserveAspectFit;sourceSize.width:108;sourceSize.height:108}
-                            ColumnLayout {Layout.fillWidth:true;spacing:5
-                                LabelText {text:modelData.name;Layout.fillWidth:true;font.weight:Font.Medium}
-                                LabelText {text:root.activityText(modelData)+(modelData.queued?Umeko.I18n.t(" · 待处理 %1").arg(modelData.queued):"");color:root.c.accent;font.pixelSize:12*root.sdk.scale;Layout.fillWidth:true}
-                            }
-                            Umeko.Glyph {name:"chevron-right";color:root.c.muted;Layout.preferredWidth:16*root.sdk.scale;Layout.preferredHeight:16*root.sdk.scale}
-                        }
-                    }
-                }
+            AgentDirectory {
+                id: directory
+                agents: root.state.agents
+                onOpenAgent: id => root.openAgent(id)
+                onConfigure: id => root.form(id)
+                activityText: row => root.activityText(row)
             }
             ColumnLayout {
                 spacing:12

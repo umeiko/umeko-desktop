@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 work=tempfile.TemporaryDirectory(prefix='umeko-global-ui-');base=Path(work.name)
 os.environ.update(UMEKO_DATA_DIR=str(base/'profile'),PI_CODING_AGENT_DIR=str(base/'agent'),UMEKO_LANGUAGE='zh',QT_QPA_PLATFORM='offscreen',QT_QUICK_BACKEND='software')
-from PySide6.QtCore import QCoreApplication,QMetaObject,QObject,Qt,QUrl
+from PySide6.QtCore import QCoreApplication,QMetaObject,QObject,QPoint,QPointF,Qt,QUrl
 QCoreApplication.setAttribute(Qt.AA_DontUseNativeDialogs)
 from PySide6.QtTest import QTest
 from chat_input_keys import check_newline_and_ime
@@ -57,6 +57,57 @@ def wait(check,message,ms=20000):
 def click(name):
     wait(lambda:find(name) is not None,'Missing '+name);item=find(name)
     QTest.mouseClick(window,Qt.LeftButton,Qt.NoModifier,item.mapToScene(item.boundingRect().center()).toPoint());QTest.qWait(80)
+def check_directory():
+    ids = [g.handle("create", {"name": f"成员 {i:02d}", "model": "fixture-alt" if i == 15 else "fixture"})["id"]
+           for i in range(16)]
+    listing = find("globalAgentsList")
+    bar = find("globalAgentsBar")
+    wait(lambda: listing.property("count") == 16 and bar.isVisible() and bar.opacity() > .95
+         and find("webPane").property("live"),
+         "Missing scrollbar for a full directory")
+    assert bar.width() >= 14
+    old_size = window.size()
+    # The rightmost 10 pixels of an unmaximized window are a resize target.
+    for x in (2, bar.width() - 2):
+        point = bar.mapToScene(QPointF(x, 16)).toPoint()
+        QTest.mouseMove(window, point)
+        QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, point)
+        assert bar.property("pressed"), "Scrollbar press lost to the window or a row"
+        QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, point)
+
+    start = bar.mapToScene(QPointF(bar.width() / 2, 16)).toPoint()
+    end = start + QPoint(0, int(bar.height() * 0.35))
+    QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start)
+    QTest.mouseMove(window, end)
+    wait(lambda: listing.property("contentY") > 50, "Dragging did not scroll")
+    y = listing.property("contentY")
+    g.changed(False)
+    wait(lambda: evaluate(page, "state.revision")[0] == g._revision, "Widget snapshot did not update")
+    QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, end)
+    assert abs(listing.property("contentY") - y) < 1 and not page.property("selected")
+    assert window.size() == old_size
+    click("groupChatTabButton")
+    click("globalSubagentsTabButton")
+    assert abs(listing.property("contentY") - y) < 1
+
+    search = find("globalAgentSearch")
+    search.setProperty("text", "FIXTURE-ALT")
+    wait(lambda: listing.property("count") == 1 and not bar.isVisible(), "Model search failed")
+    click("globalAgentEdit_" + ids[-1])
+    wait(lambda: find("createGlobalAgentDialog").property("opened"), "Missing row settings")
+    assert page.property("editing") == ids[-1] and not page.property("selected")
+    click("cancelGlobalCreation")
+    find("globalAgentStatusFilter").setProperty("currentIndex", 1)
+    wait(lambda: find("resetGlobalAgentFilters").isVisible(), "Missing no-match state")
+    click("resetGlobalAgentFilters")
+    wait(lambda: listing.property("count") == 16, "Reset did not restore the list")
+    search.setProperty("text", "成员 07")
+    wait(lambda: listing.property("count") == 1, "Name search failed")
+    click("globalAgentRow_" + ids[7])
+    wait(lambda: page.property("selected") == ids[7], "Wrong conversation after filtering")
+    evaluate(page, 'openAgent("")')
+    assert search.property("text") == "成员 07"
+
 out=ROOT/'build/global-agents-ui';out.mkdir(parents=True,exist_ok=True)
 try:
     window.resize(1580,1000);b.selectCharacter('komari');b.changed.emit();g=b.desktopPlugins.global_agents
@@ -228,7 +279,9 @@ try:
     # Context and appearance survive stopping and rebuilding this service.
     g.save();assert json.loads(g.registry.read_text())['agents'][0]['sessionFile']==coordinator.file
     evaluate(page, 'openAgent("")');QTest.qWait(800)
-    assert find('globalSubagentsHeading').property('text')=='全局智能体'
+    assert find('webPaneTitle').property('text')=='全局智能体'
+    assert find('globalSubagentsTabButton').property('text')=='智能体'
+    assert not find('globalSubagentsHeading').isVisible()
     assert find('globalSubagentsHelpButton').isVisible()
     window.grabWindow().save(str(out/'list.png'))
     assert find('agentBusTabButton') is None and find('allowAutomaticGlobalCreation') is None
@@ -438,6 +491,7 @@ try:
     wait(lambda:find('createFirstGlobalAgentButton').isVisible() and not find('globalAgentsList').isVisible(),'Deleting the final agent did not restore the empty state')
     click('createFirstGlobalAgentButton');assert find('createGlobalAgentDialog').property('opened')
     click('cancelGlobalCreation')
+    check_directory()
     assert not [w for w in warnings if 'global-agents/qml' in w],warnings
     print('PASS: real Widget creation, current-character default, native cross-session dispatch/reply/wakeup, scoped tools, durable contexts and direct agent creation and queue management.')
 finally:

@@ -386,13 +386,13 @@ try:
     backend.setLanguage('en')
     assert find('webPaneTitle').property('text') == 'Version Control'
     assert manager.openPage('global-agents')
-    wait(lambda:(heading := find('globalSubagentsHeading')) and heading.isVisible()
-         and heading.property('text') == 'Super Agent','Super Agent heading did not localize')
+    wait(lambda:(heading := find('webPaneTitle')) and heading.isVisible()
+         and heading.property('text') == 'Super Agent' and (tab := find('globalSubagentsTabButton')) and tab.property('text') == 'Agents','Super Agent heading did not localize')
     assert find('agentBusRequestsTabButton') is None
     wait(lambda:(button := find('groupChatTabButton')) and button.property('text') == 'Group chat',
          'Group chat tab did not localize')
     backend.setLanguage('zh')
-    wait(lambda:find('globalSubagentsHeading').property('text') == '全局智能体',
+    wait(lambda:find('webPaneTitle').property('text') == '全局智能体' and find('globalSubagentsTabButton').property('text') == '智能体',
          'Super Agent heading did not follow the language switch')
     window.setProperty('page','settings');QTest.qWait(200);assert not manager.page;assert not find('webPane').property('opened')
     window.setProperty('page','chat');assert manager.openPage('file-tree');QTest.qWait(200);backend.newSession();QTest.qWait(250);assert not manager.page and set(manager.workers)=={'desktop-pet','global-agents','scheduled-tasks','terminal','change-review'}
