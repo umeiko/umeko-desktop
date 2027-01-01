@@ -15,7 +15,7 @@ Popup {
     Overlay.modal: Rectangle { color: "#66000000" }
     contentItem: ColumnLayout {
         spacing: 18
-        Text { font.family: Theme.fontFamily; text: I18n.t("安装更新？"); color: Theme.ink; font.pixelSize: Theme.font(18, visible); font.weight: Font.DemiBold }
+        Text { font.family: Theme.fontFamily; text: I18n.t("安装更新？"); color: Theme.ink; font.pixelSize: Theme.settingsTitleSize(visible); font.weight: Font.DemiBold }
         Text {
             objectName: "appInstallConfirmationBody"
             font.family: Theme.fontFamily
@@ -26,12 +26,12 @@ Popup {
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             color: Theme.muted
-            font.pixelSize: Theme.font(13, visible)
+            font.pixelSize: Theme.settingsBodySize(visible)
         }
         RowLayout {
             Layout.alignment: Qt.AlignRight; spacing: 10
-            ActionButton { objectName: "cancelAppInstallButton"; text: I18n.t("取消"); onClicked: root.close() }
-            ActionButton { objectName: "confirmAppInstallButton"; text: I18n.t("停止并安装"); primary: true; onClicked: { root.close(); root.about.installUpdate(true) } }
+            SettingsAction { objectName: "cancelAppInstallButton"; text: I18n.t("取消"); onClicked: root.close() }
+            SettingsAction { objectName: "confirmAppInstallButton"; text: I18n.t("停止并安装"); primary: true; onClicked: { root.close(); root.about.installUpdate(true) } }
         }
     }
 }

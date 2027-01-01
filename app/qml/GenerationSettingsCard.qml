@@ -113,27 +113,76 @@ SectionCard {
     readonly property var speechSpeedRange: account?.speechSpeedRange || [0.25, 4]
     Component.onCompleted: { load(); toolPromptInstructions.text = savedImagePromptInstructions; loaded = true }
 
+    component ParameterGrid: GridLayout {
+        Layout.fillWidth: true
+        columns: width >= Theme.control(460) ? 2 : 1
+        columnSpacing: 12; rowSpacing: Theme.space(12)
+        readonly property real fieldWidth: columns === 1 ? width : Math.min(Theme.control(370), width * .62)
+    }
+    component ParameterInput: SettingsField {
+        Layout.fillWidth: true; Layout.minimumWidth: 0
+        Layout.preferredWidth: parent.fieldWidth; Layout.maximumWidth: parent.fieldWidth
+    }
+    component ParameterLabel: Text {
+        Layout.fillWidth: true
+        wrapMode: Text.Wrap
+        color: Theme.settingsInk
+        font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize()
+    }
+
     ColumnLayout {
         width: parent.width; spacing: 12
-        RowLayout {
-            Layout.fillWidth: true; spacing: 12
-            Text {
-                Layout.fillWidth: true
-                text: root.modelLabel; color: Theme.ink
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold
+        ParameterGrid {
+            SettingsLabel {
+                text: root.modelLabel; font.weight: Font.Medium
+                help: root.kind === "decision"
+                    ? I18n.t("支持 Gemini Decisions API（gemini-decision-2 / 1），主模型可调用 fast_decision 进行毫秒级封闭集合判定、分类与打分。")
+                    : root.kind === "embedding"
+                    ? I18n.t("配置后自动通过本地 OpenAI 兼容网关 /v1/embeddings 暴露所选嵌入模型；已添加的 OpenAI / Gemini 账号可直接复用。")
+                    : ["image", "speech", "video"].includes(root.kind)
+                    ? I18n.t("参数支持因模型而异，留空使用供应商默认值。") : ""
+            }
+            SettingsPicker {
+                id: modelPicker
+                Layout.minimumWidth: 0; Layout.preferredWidth: parent.fieldWidth
+                Layout.maximumWidth: parent.fieldWidth
+                objectName: root.kind + "GenerationModel"; Layout.fillWidth: true
+                enabled: root.choices.length > 1
+                plainText: true
+                model: root.choices.map(row => row.label)
+                onModelChanged: Qt.callLater(root.syncPickers)
+                onActivated: index => {
+                    if (index < 0 || index >= root.choices.length) return
+                    const next = root.choices[index]
+                    root.save({providerId: next.providerId, model: next.model})
+                }
+                Accessible.name: root.modelLabel
             }
         }
         RowLayout {
             visible: root.toolName !== ""
             Layout.fillWidth: true
             spacing: 8
-            Switch {
-                objectName: root.kind + "ToolEnabled"
+            Text {
+                id: toolLabel
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                color: Theme.settingsInk
+                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize()
                 text: root.kind === "image" ? I18n.t("启用图像生成工具")
                     : root.kind === "speech" ? I18n.t("启用语音生成工具")
                     : root.kind === "video" ? I18n.t("启用视频生成工具")
                     : root.kind === "decision" ? I18n.t("启用快速决策工具")
                     : I18n.t("启用音频识别工具")
+            }
+            Text {
+                objectName: root.kind + "ToolName"
+                text: root.toolName
+                color: Theme.muted
+                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
+            }
+            Toggle {
+                objectName: root.kind + "ToolEnabled"
+                Accessible.name: toolLabel.text
                 enabled: root.toolReady
                 checked: root.toolReady && root.saved.toolEnabled === true
                 onClicked: {
@@ -142,15 +191,8 @@ SectionCard {
                     root.save({toolEnabled: value})
                 }
             }
-            Text {
-                objectName: root.kind + "ToolName"
-                text: root.toolName
-                color: Theme.muted
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
-            }
-            Item { Layout.fillWidth: true }
         }
-        ActionButton {
+        SettingsAction {
             visible: root.kind === "speech"
             quiet: true
             text: I18n.t("本地引擎") + " · Haidass Irodori-TTS v5 / Qwen3-TTS / GPT-SoVITS"
@@ -251,9 +293,9 @@ SectionCard {
                             spacing: 8
                             Text {
                                 text: I18n.t("本地引擎"); font.family: Theme.fontFamily; color: Theme.muted
-                                font.pixelSize: Theme.font(12, visible)
+                                font.pixelSize: Theme.settingsBodySize(visible)
                             }
-                            Picker {
+                            SettingsPicker {
                                 id: enginePicker
                                 objectName: root.kind === "speech" ? "speechLocalEngine" : ""
                                 Layout.fillWidth: true
@@ -267,7 +309,7 @@ SectionCard {
                             Layout.fillWidth: parent.columns === 1
                             Layout.preferredWidth: parent.columns === 1 ? -1 : parent.actionRowWidth
                             spacing: 8
-                            ActionButton {
+                            SettingsAction {
                                 id: speechEngineActionBtn
                                 objectName: root.kind === "speech" ? "speechLocalEngineAction" : ""
                                 text: !engines.provider?.available ? I18n.t("暂不可用")
@@ -287,14 +329,14 @@ SectionCard {
                                     if (needsDownload) engines.openManager()
                                 }
                             }
-                            ActionButton {
+                            SettingsAction {
                                 id: speechCapBtn
                                 objectName: root.kind === "speech" ? "openSpeechLocalCapabilities" : ""
                                 text: I18n.t("本地能力管理")
                                 quiet: true
                                 onClicked: engines.openManager()
                             }
-                            ActionButton {
+                            SettingsAction {
                                 id: speechCloneBtn
                                 text: I18n.t("克隆音色"); objectName: root.kind === "speech" ? "openPluginVoiceClone" : ""
                                 onClicked: cloneLoader.active = true
@@ -313,7 +355,7 @@ SectionCard {
                             wrapMode: Text.Wrap
                             color: engines.hasError ? Theme.danger : (engines.isCurrentActive || engines.isCurrentDeploying) ? Theme.accent : Theme.muted
                             font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(11, visible)
+                            font.pixelSize: Theme.settingsMetaSize(visible)
                         }
                         ProgressBar {
                             Layout.fillWidth: true
@@ -331,7 +373,7 @@ SectionCard {
                 }
             }
         }
-        ActionButton {
+        SettingsAction {
             objectName: root.kind === "speech" ? "toggleExternalIrodoriService" : ""
             visible: root.kind === "speech" && !root.isIrodoriAccount
             quiet: true
@@ -349,43 +391,31 @@ SectionCard {
                 }
             }
         }
-        Picker {
-            id: modelPicker
-            objectName: root.kind + "GenerationModel"; Layout.fillWidth: true
-            enabled: root.choices.length > 1
-            plainText: true
-            model: root.choices.map(row => row.label)
-            onModelChanged: Qt.callLater(root.syncPickers)
-            onActivated: index => {
-                if (index < 0 || index >= root.choices.length) return
-                const next = root.choices[index]
-                root.save({providerId: next.providerId, model: next.model})
+        ParameterGrid {
+            visible: root.kind === "image" && !!root.account
+            ParameterLabel { text: I18n.t("尺寸") }
+            ParameterInput {
+                id: size; objectName: root.kind === "image" ? "imageGenerationSize" : ""
+                placeholderText: root.imagePreset?.protocol === "gemini"
+                    ? (root.imageLimits?.sizeTiers.length ? "16:9  ·  " + root.imageLimits.sizeTiers.join(" / ") : "1:1 / 16:9 / 9:16")
+                    : root.imageLimits && root.imageLimits.sizeTiers.length ? root.imageLimits.sizeTiers.join(" / ") : I18n.t("供应商默认")
+                Accessible.name: I18n.t("尺寸"); onEditingFinished: root.saveField("size", size, false)
             }
-            Accessible.name: root.modelLabel
-        }
-        RowLayout {
-            visible: root.kind === "image" && !!root.account; Layout.fillWidth: true; spacing: 12
-            ColumnLayout {
-                Layout.fillWidth: true; Layout.preferredWidth: 240; Layout.minimumWidth: 80; spacing: 6
-                Text { text: I18n.t("尺寸"); font.family: Theme.fontFamily; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-                InputField {
-                    id: size; objectName: root.kind === "image" ? "imageGenerationSize" : ""; Layout.fillWidth: true
-                    placeholderText: root.imagePreset?.protocol === "gemini"
-                        ? (root.imageLimits?.sizeTiers.length ? "16:9  ·  " + root.imageLimits.sizeTiers.join(" / ") : "1:1 / 16:9 / 9:16")
-                        : root.imageLimits && root.imageLimits.sizeTiers.length ? root.imageLimits.sizeTiers.join(" / ") : I18n.t("供应商默认")
-                    Accessible.name: I18n.t("尺寸"); onEditingFinished: root.saveField("size", size, false)
-                }
-            }
-            ColumnLayout {
+            ParameterLabel { visible: !root.imagePreset; text: I18n.t("质量") }
+            ParameterInput {
+                id: quality; objectName: root.kind === "image" ? "imageGenerationQuality" : ""
                 visible: !root.imagePreset
-                Layout.fillWidth: true; Layout.preferredWidth: 240; Layout.minimumWidth: 80; spacing: 6
-                Text { text: I18n.t("质量"); font.family: Theme.fontFamily; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-                InputField { id: quality; objectName: root.kind === "image" ? "imageGenerationQuality" : ""; Layout.fillWidth: true; placeholderText: I18n.t("供应商默认"); Accessible.name: I18n.t("质量"); onEditingFinished: root.saveField("quality", quality, false) }
+                placeholderText: I18n.t("供应商默认")
+                Accessible.name: I18n.t("质量")
+                onEditingFinished: root.saveField("quality", quality, false)
             }
-            ColumnLayout {
-                Layout.fillWidth: false; Layout.preferredWidth: 90; Layout.maximumWidth: 90; spacing: 6
-                Text { text: I18n.t("数量"); font.family: Theme.fontFamily; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-                InputField { id: count; objectName: root.kind === "image" ? "imageGenerationCount" : ""; Layout.fillWidth: true; readOnly: !!root.imageLimits && root.imageLimits.maxCount === 1; validator: IntValidator { bottom: 1; top: root.imageLimits ? root.imageLimits.maxCount : 10 } Accessible.name: I18n.t("数量"); onEditingFinished: root.saveField("count", count, true) }
+            ParameterLabel { text: I18n.t("数量") }
+            ParameterInput {
+                id: count; objectName: root.kind === "image" ? "imageGenerationCount" : ""
+                readOnly: !!root.imageLimits && root.imageLimits.maxCount === 1
+                validator: IntValidator { bottom: 1; top: root.imageLimits ? root.imageLimits.maxCount : 10 }
+                Accessible.name: I18n.t("数量")
+                onEditingFinished: root.saveField("count", count, true)
             }
         }
         ColumnLayout {
@@ -398,13 +428,8 @@ SectionCard {
             }
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
-                Text {
-                    Layout.fillWidth: true
-                    text: I18n.t("模型首次调用 image_gen 时会先读取说明。")
-                    color: Theme.muted; wrapMode: Text.Wrap
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
-                }
-                ActionButton {
+                Item { Layout.fillWidth: true }
+                SettingsAction {
                     objectName: "saveImageToolPromptInstructions"
                     text: I18n.t("保存")
                     enabled: toolPromptInstructions.text.trim() !== root.savedImagePromptInstructions
@@ -415,58 +440,57 @@ SectionCard {
                 }
             }
         }
-        RowLayout {
-            visible: root.kind === "speech" && !!root.account; Layout.fillWidth: true; spacing: 14
-            ColumnLayout {
-                Layout.fillWidth: true; spacing: 6
-                Text { text: I18n.t("音色"); font.family: Theme.fontFamily; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-                Picker {
-                    id: voicePicker
-                    objectName: root.kind === "speech" ? "speechGenerationVoicePicker" : ""
-                    enabled: root.voiceChoices.length > 1 || root.offeredVoices.length > 0
-                    Layout.fillWidth: true
-                    plainText: true
-                    model: root.voiceChoices.map(row => row.label)
-                    onModelChanged: Qt.callLater(root.syncPickers)
-                    onActivated: index => {
-                        if (index >= 0 && index < root.voiceChoices.length)
-                            root.save({voice: root.voiceChoices[index].id})
-                    }
-                    Accessible.name: I18n.t("音色")
+        ParameterGrid {
+            visible: root.kind === "speech" && !!root.account
+            SettingsLabel { text: I18n.t("音色"); help: I18n.t("在供应商设置中添加音色。") }
+            SettingsPicker {
+                id: voicePicker
+                objectName: root.kind === "speech" ? "speechGenerationVoicePicker" : ""
+                enabled: root.voiceChoices.length > 1 || root.offeredVoices.length > 0
+                Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: parent.fieldWidth; Layout.maximumWidth: parent.fieldWidth
+                plainText: true
+                model: root.voiceChoices.map(row => row.label)
+                onModelChanged: Qt.callLater(root.syncPickers)
+                onActivated: index => {
+                    if (index >= 0 && index < root.voiceChoices.length)
+                        root.save({voice: root.voiceChoices[index].id})
                 }
-                Text {
-                    visible: root.offeredVoices.length === 0
-                    Layout.fillWidth: true
-                    text: I18n.t("在供应商设置中添加音色。")
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
-                    color: Theme.muted; wrapMode: Text.Wrap
-                }
+                Accessible.name: I18n.t("音色")
             }
-            ColumnLayout {
-                Layout.fillWidth: false; Layout.preferredWidth: 100; Layout.maximumWidth: 100; spacing: 6
-                Text { text: I18n.t("语速"); font.family: Theme.fontFamily; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-                InputField { id: speed; objectName: root.kind === "speech" ? "speechGenerationSpeed" : ""; Layout.fillWidth: true; validator: DoubleValidator { bottom: root.speechSpeedRange[0]; top: root.speechSpeedRange[1]; locale: "C" } Accessible.name: I18n.t("语速"); onEditingFinished: root.saveField("speed", speed, true) }
+            ParameterLabel { text: I18n.t("语速") }
+            ParameterInput {
+                id: speed; objectName: root.kind === "speech" ? "speechGenerationSpeed" : ""
+                validator: DoubleValidator { bottom: root.speechSpeedRange[0]; top: root.speechSpeedRange[1]; locale: "C" }
+                Accessible.name: I18n.t("语速")
+                onEditingFinished: root.saveField("speed", speed, true)
             }
         }
-        RowLayout {
-            visible: root.kind === "video" && !!root.account; Layout.fillWidth: true; spacing: 14
-            ColumnLayout {
-                Layout.fillWidth: true; spacing: 6
-                Text { text: I18n.t("时长（秒）"); font.family: Theme.fontFamily; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-                InputField { id: seconds; objectName: root.kind === "video" ? "videoGenerationSeconds" : ""; Layout.fillWidth: true; placeholderText: I18n.t("供应商默认"); validator: RegularExpressionValidator { regularExpression: /[0-9]+/ } Accessible.name: I18n.t("时长（秒）"); onEditingFinished: root.saveField("seconds", seconds, false) }
+        ParameterGrid {
+            visible: root.kind === "video" && !!root.account
+            ParameterLabel { text: I18n.t("时长（秒）") }
+            ParameterInput {
+                id: seconds; objectName: root.kind === "video" ? "videoGenerationSeconds" : ""
+                placeholderText: I18n.t("供应商默认")
+                validator: RegularExpressionValidator { regularExpression: /[0-9]+/ }
+                Accessible.name: I18n.t("时长（秒）")
+                onEditingFinished: root.saveField("seconds", seconds, false)
             }
-            ColumnLayout {
-                Layout.fillWidth: true; spacing: 6
-                Text { text: I18n.t("分辨率（宽x高）"); font.family: Theme.fontFamily; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-                InputField { id: videoSize; objectName: root.kind === "video" ? "videoGenerationSize" : ""; Layout.fillWidth: true; placeholderText: I18n.t("供应商默认，例如 1280x720"); validator: RegularExpressionValidator { regularExpression: /[0-9]+x[0-9]+/ } Accessible.name: I18n.t("分辨率（宽x高）"); onEditingFinished: root.saveField("size", videoSize, false) }
+            ParameterLabel { text: I18n.t("分辨率（宽x高）") }
+            ParameterInput {
+                id: videoSize; objectName: root.kind === "video" ? "videoGenerationSize" : ""
+                placeholderText: I18n.t("供应商默认，例如 1280x720")
+                validator: RegularExpressionValidator { regularExpression: /[0-9]+x[0-9]+/ }
+                Accessible.name: I18n.t("分辨率（宽x高）")
+                onEditingFinished: root.saveField("size", videoSize, false)
             }
         }
-        RowLayout {
+        ParameterGrid {
             visible: (root.kind === "image" || root.kind === "speech") && !!root.account
-            Layout.fillWidth: true; spacing: 14
-            Text { text: I18n.t("输出格式"); font.family: Theme.fontFamily; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-            Picker {
-                id: format; objectName: root.kind + "GenerationFormat"; Layout.preferredWidth: 150
+            ParameterLabel { text: I18n.t("输出格式") }
+            SettingsPicker {
+                id: format; objectName: root.kind + "GenerationFormat"
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                Layout.preferredWidth: parent.fieldWidth; Layout.maximumWidth: parent.fieldWidth
                 enabled: root.formats.length > 1
                 model: root.formats.map(f => f || I18n.t("供应商默认"))
                 onModelChanged: Qt.callLater(root.syncPickers)
@@ -475,37 +499,24 @@ SectionCard {
                 }
                 Accessible.name: root.title + " " + I18n.t("输出格式")
             }
-            Text { text: I18n.t("参数支持因模型而异，留空使用供应商默认值。"); font.family: Theme.fontFamily; color: Theme.muted; font.pixelSize: Theme.font(10, visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
         }
-        RowLayout {
+        ParameterGrid {
             visible: root.kind === "embedding" && !!root.account
-            Layout.fillWidth: true; spacing: 14
-            ColumnLayout {
-                Layout.fillWidth: true; spacing: 6
-                Text { text: I18n.t("默认向量维度（可选）"); font.family: Theme.fontFamily; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
-                InputField {
-                    id: embeddingDims
-                    objectName: root.kind === "embedding" ? "embeddingDimensions" : ""
-                    Layout.fillWidth: true
-                    placeholderText: I18n.t("供应商默认，例如 1536")
-                    validator: RegularExpressionValidator { regularExpression: /[0-9]+/ }
-                    onEditingFinished: root.saveField("dimensions", embeddingDims, false)
-                }
+            ParameterLabel { text: I18n.t("默认向量维度（可选）") }
+            ParameterInput {
+                id: embeddingDims
+                objectName: root.kind === "embedding" ? "embeddingDimensions" : ""
+                placeholderText: I18n.t("供应商默认，例如 1536")
+                validator: RegularExpressionValidator { regularExpression: /[0-9]+/ }
+                onEditingFinished: root.saveField("dimensions", embeddingDims, false)
             }
         }
         Text {
-            visible: root.kind === "video" && !!root.account
-            text: I18n.t("参数支持因模型而异，留空使用供应商默认值。")
-            font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); color: Theme.muted; Layout.fillWidth: true; wrapMode: Text.Wrap
-        }
-        Text {
-            visible: root.kind !== "transcription" && !!root.account
+            visible: ["image", "speech", "video"].includes(root.kind) && !!root.account
             text: root.kind === "image" ? I18n.t("图片提示词会发送给所选供应商。「询问」模式下，生成前会确认。")
                 : root.kind === "video" ? I18n.t("视频提示词会发送给所选供应商，生成前逐次确认。")
-                : root.kind === "decision" ? I18n.t("支持 Gemini Decisions API（gemini-decision-2 / 1），主模型可调用 fast_decision 进行毫秒级封闭集合判定、分类与打分。")
-                : root.kind === "embedding" ? I18n.t("配置后自动通过本地 OpenAI 兼容网关 /v1/embeddings 暴露所选嵌入模型；已添加的 OpenAI / Gemini 账号可直接复用。")
                 : I18n.t("朗读文本会发送给所选供应商。「询问」模式下，生成前会确认。")
-            font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); color: Theme.muted; Layout.fillWidth: true; wrapMode: Text.Wrap
+            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible); color: Theme.muted; Layout.fillWidth: true; wrapMode: Text.Wrap
         }
     }
 }

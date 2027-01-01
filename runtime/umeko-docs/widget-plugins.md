@@ -27,7 +27,7 @@ Widget 可以用 `settingsPage` 声明包内的 QML 设置页，根项同样声�
 
 设置页可用 `sdk.saveConfig(object)` 保存完整配置，返回请求 ID，通过 `sdk.configSaved(id,value)` 接收成功或失败；保存成功后 `sdk.config` 更新。清单可选 `liveConfig:true`：宿主先校验并保存配置，再更新运行中 worker 的 `context.config`，发送 `Plugin.on_event("config.changed",config)`，进程和临时状态保持不变。未声明时保存配置会重启服务。耗时的 `handle` 结束后才处理配置帧。
 
-从“设置 → 插件 (Widgets) → 导出 SDK 和示例”取得当前版本的 SDK、协议和完整示例。先阅读导出包的 `README.md`，以其中接口为准。典型结构：
+从“设置 → 插件 → 更多操作 → 导出 SDK 和示例”取得当前版本的 SDK、协议和完整示例。先阅读导出包的 `README.md`，以其中接口为准。典型结构：
 
 ```text
 my-widget/
@@ -46,7 +46,7 @@ python -m umeko_plugin_sdk validate my-widget
 python -m umeko_plugin_sdk pack my-widget my-widget.zip
 ```
 
-在“设置 → 插件 (Widgets)”导入 ZIP，启用当前会话，再从聊天右下角的插件按钮打开。源码仓库中可直接参考 `umeko-plugins/file-tree` 和 `umeko-plugins/git-viewer`；安装版使用导出包中的示例，在自己的工作目录中开发。
+在“设置 → 插件”导入 ZIP，启用当前会话，再从聊天右下角的插件按钮打开。源码仓库中可直接参考 `umeko-plugins/file-tree` 和 `umeko-plugins/git-viewer`；安装版使用导出包中的示例，在自己的工作目录中开发。
 
 Widget 管理和通用通信使用 `umeko_desktop` 的 `widgets.*` 操作；`plugins.import`、`plugins.login`、`plugins.resource` 等属于 Provider 插件。每个 Widget ZIP 必须包含 20 字以内的单行 `summary`、`agent.document` 指向的完整非空 Markdown，以及 `agent.methods` 公开方法清单；文档最多 64 KiB。缺少这些材料时安装会被拒绝。
 

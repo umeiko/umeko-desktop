@@ -8,6 +8,7 @@ Button {
     property bool quiet: false
     property bool destructive: false
     property string hint: ""
+    property int labelPixelSize: Theme.font(12, visible, selectionController)
     property color textColor:primary?Theme.buttonText:destructive?Theme.danger:Theme.ink
     property color glyphColor:primary?Theme.buttonText:destructive?Theme.danger:interactionHovered?Theme.accent:Theme.iconMuted
     property var selectionController: null
@@ -43,7 +44,7 @@ Button {
                 width: Theme.icon(17); height: Theme.icon(17)
                 anchors.verticalCenter: parent.verticalCenter
             }
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: control.text; visible: text.length > 0; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.font(12, visible, control.selectionController)
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: control.text; visible: text.length > 0; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: control.labelPixelSize
                 color: control.textColor }
         }
     }

@@ -44,6 +44,8 @@ try:
     flick.setProperty('contentY',max(0,min(y-100,flick.property('contentHeight')-flick.height())));QTest.qWait(300)
     output=ROOT/'artifacts/screenshots/66-primary-icon.png';output.parent.mkdir(parents=True,exist_ok=True);assert window.grabWindow().save(str(output))
     window.setProperty('page','settings');window.setProperty('settingsTab',5);QTest.qWait(150)
+    click('manageThemesButton')
+    assert find('importThemeButton').isVisible() and find('openThemeStoreButton').isVisible()
     click('copyThemePrompt');prompt=app.clipboard().text()
     assert 'umeko-theme' in prompt and '#RRGGBB' in prompt and 'buttonText' in prompt
     theme=json.JSONDecoder().raw_decode(prompt[prompt.index('{'):])[0]
@@ -61,6 +63,8 @@ try:
     invalid=dict(theme,colors={'bg':'not a color'});file.write_text(json.dumps(invalid),encoding='utf-8')
     assert not backend.importTheme(str(file));assert backend.config['theme']=='custom:moon-violet'
     output=ROOT/'artifacts/screenshots/64-custom-themes.png';output.parent.mkdir(parents=True,exist_ok=True);QTest.qWait(250);assert window.grabWindow().save(str(output))
+    click('themeMore_custom:moon-violet')
+    assert find('exportTheme_custom:moon-violet').isVisible()
     click('deleteTheme_custom:moon-violet');assert not backend.customThemes and backend.config['theme']=='dark'
     assert not Store().data['themes']
     backend.setTheme('yanami');window.setProperty('page','chat')

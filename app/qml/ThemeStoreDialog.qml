@@ -149,7 +149,7 @@ PidPopup {
         leftPadding: 13
         rightPadding: 13
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.font(12, visible)
+        font.pixelSize: Theme.settingsMetaSize(visible)
         font.weight: active ? Font.DemiBold : Font.Normal
         Accessible.role: Accessible.RadioButton
         Accessible.name: text
@@ -184,7 +184,7 @@ PidPopup {
             Glyph { name: "layers"; width: Theme.icon(20); height: width; color: Theme.accent }
             Text {
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(18, visible)
+                font.pixelSize: Theme.settingsTitleSize(visible)
                 font.weight: Font.DemiBold
                 color: Theme.ink
                 text: I18n.t("界面皮肤商店")
@@ -198,7 +198,7 @@ PidPopup {
                     id: countText
                     anchors.centerIn: parent
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(11, visible)
+                    font.pixelSize: Theme.settingsMetaSize(visible)
                     font.weight: Font.Medium
                     color: Theme.accent
                     text: root.filteredItems.length + " / " + root.allItems.length
@@ -219,7 +219,7 @@ PidPopup {
                 valueRole: "id"
                 currentIndex: Math.max(0, root.repoFilterModel.findIndex(r => r.id === root.repoFilter))
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(12, visible)
+                font.pixelSize: Theme.settingsMetaSize(visible)
                 onActivated: {
                     root.repoFilter = currentValue || ""
                 }
@@ -277,7 +277,7 @@ PidPopup {
                     highlighted: repoFilterBox.highlightedIndex === index
                     contentItem: Text {
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(12, visible)
+                        font.pixelSize: Theme.settingsMetaSize(visible)
                         color: Theme.ink
                         elide: Text.ElideRight
                         textFormat: Text.PlainText
@@ -360,7 +360,7 @@ PidPopup {
                         objectName: "themeStoreSearchField"
                         Layout.fillWidth: true
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(12, visible)
+                        font.pixelSize: Theme.settingsMetaSize(visible)
                         color: Theme.ink
                         selectionColor: Theme.selectionBg
                         selectedTextColor: Theme.selectionText
@@ -417,7 +417,7 @@ PidPopup {
                     objectName: "themeStoreNotice"
                     Layout.fillWidth: true
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(12, visible)
+                    font.pixelSize: Theme.settingsMetaSize(visible)
                     color: root.storeError.length > 0 ? Theme.danger : Theme.ink
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
@@ -552,7 +552,7 @@ PidPopup {
                                         id: modeBadge
                                         anchors.centerIn: parent
                                         font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.font(9.5, visible)
+                                        font.pixelSize: Theme.settingsMetaSize(visible)
                                         font.weight: Font.DemiBold
                                         color: cardSlot.modelData.isDark ? "#F8FAFC" : "#111827"
                                         text: cardSlot.modelData.hasVariants ? I18n.t("浅/深双色")
@@ -574,7 +574,7 @@ PidPopup {
                                         id: statusBadge
                                         anchors.centerIn: parent
                                         font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.font(9.5, visible)
+                                        font.pixelSize: Theme.settingsMetaSize(visible)
                                         font.weight: Font.DemiBold
                                         color: cardSlot.modelData.active || cardSlot.modelData.updateAvailable ? Theme.buttonText : Theme.ink
                                         text: cardSlot.modelData.updateAvailable ? I18n.t("可更新")
@@ -610,7 +610,7 @@ PidPopup {
                                         Item { Layout.fillWidth: true }
                                         Text {
                                             font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.font(9.5, visible)
+                                            font.pixelSize: Theme.settingsMetaSize(visible)
                                             color: Theme.muted
                                             elide: Text.ElideRight
                                             textFormat: Text.PlainText
@@ -627,7 +627,7 @@ PidPopup {
                                 Text {
                                     Layout.fillWidth: true
                                     font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.font(13, visible)
+                                    font.pixelSize: Theme.settingsBodySize(visible)
                                     font.weight: Font.DemiBold
                                     color: Theme.ink
                                     textFormat: Text.PlainText
@@ -636,7 +636,7 @@ PidPopup {
                                 }
                                 Text {
                                     font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.font(10, visible)
+                                    font.pixelSize: Theme.settingsMetaSize(visible)
                                     color: Theme.muted
                                     textFormat: Text.PlainText
                                     text: "v" + (cardSlot.modelData.version || "1.0.0")
@@ -647,7 +647,7 @@ PidPopup {
                             Text {
                                 Layout.fillWidth: true
                                 font.family: Theme.fontFamily
-                                font.pixelSize: Theme.font(10.5, visible)
+                                font.pixelSize: Theme.settingsMetaSize(visible)
                                 color: Theme.muted
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
@@ -664,7 +664,7 @@ PidPopup {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 font.family: Theme.fontFamily
-                                font.pixelSize: Theme.font(11, visible)
+                                font.pixelSize: Theme.settingsMetaSize(visible)
                                 color: Theme.muted
                                 textFormat: Text.PlainText
                                 wrapMode: Text.Wrap
@@ -693,7 +693,7 @@ PidPopup {
                                     Text {
                                         Layout.fillWidth: true
                                         font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.font(11, visible)
+                                        font.pixelSize: Theme.settingsMetaSize(visible)
                                         color: Theme.muted
                                         elide: Text.ElideRight
                                         text: I18n.t("安装中…")
@@ -743,7 +743,7 @@ PidPopup {
                                         Glyph { name: "check"; width: Theme.icon(13); height: width; color: Theme.accent; anchors.verticalCenter: parent.verticalCenter }
                                         Text {
                                             font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.font(11, visible)
+                                            font.pixelSize: Theme.settingsMetaSize(visible)
                                             font.weight: Font.Medium
                                             color: Theme.accent
                                             text: I18n.t("当前使用中")
@@ -797,7 +797,7 @@ PidPopup {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(14, visible)
+                    font.pixelSize: Theme.settingsBodySize(visible)
                     font.weight: Font.DemiBold
                     color: Theme.ink
                     text: I18n.t("没有找到符合条件的界面皮肤")
@@ -807,7 +807,7 @@ PidPopup {
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(12, visible)
+                    font.pixelSize: Theme.settingsMetaSize(visible)
                     color: Theme.muted
                     text: I18n.t("试试清空搜索词、切换筛选条件，或在「皮肤仓库」中启用更多仓库来源。")
                 }

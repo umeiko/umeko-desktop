@@ -7,9 +7,9 @@ ColumnLayout {
     property alias text: editor.text
     property alias inputName: editor.objectName
 
-    Text {
+    SettingsLabel {
         text: I18n.t("提示词说明")
-        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+        help: I18n.t("模型首次调用 image_gen 时会先读取说明。")
     }
     ScrollView {
         Layout.fillWidth: true
@@ -23,7 +23,7 @@ ColumnLayout {
             Accessible.name: I18n.t("提示词说明")
             color: Theme.ink; placeholderTextColor: Theme.muted
             selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText
-            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
             textFormat: TextEdit.PlainText
             wrapMode: TextEdit.Wrap; selectByMouse: true; padding: 10
             background: null

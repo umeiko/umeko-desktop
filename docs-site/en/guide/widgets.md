@@ -4,7 +4,7 @@ A Widget is an Umeko desktop plugin: a side page, a headless service or a constr
 
 ## Open and manage {#open-and-manage}
 
-Open enabled plugins through Widgets at the bottom-right of chat. **Settings → Plugins (Widgets)** lets you import trusted ZIPs, install from Git, configure or disable Widgets, and export the SDK with examples.
+Open enabled plugins through Widgets at the bottom-right of chat. **Settings → Plugins** lets you import trusted ZIPs, install from Git, configure or disable Widgets, and export the SDK with examples.
 
 [![Plugin management and Desktop Companion entry](/images/widgets-en.png)](/images/widgets-en.png)
 

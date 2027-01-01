@@ -20,7 +20,7 @@
 
 [![主题卡片、图标风格和聊天背景](/images/themes-zh.png)](/images/themes-zh.png)
 
-*从「界面皮肤商店」挑选主题，再试试「单线」或「柔彩」图标。教程使用的[纯白主题](/examples/pure-white.umeko-theme.json)也可以下载导入。*
+*从「管理主题 → 主题商店」挑选主题，再试试「单线」或「柔彩」图标。教程使用的[纯白主题](/examples/pure-white.umeko-theme.json)也可以下载导入。*
 
 [![主角色选择和人设包导入](/images/characters-zh.png)](/images/characters-zh.png)
 
@@ -28,7 +28,7 @@
 
 ## 制作和导入主题 {#create-and-import-themes}
 
-从外观设置复制「制作提示词」，或直接对 Agent 说：
+在 **外观 → 管理主题** 中选择「导入主题」或「复制主题制作提示词」。自定义主题名称旁的「…」可导出或删除该主题。也可以直接请 Agent 制作主题。
 
 > 生成一个纯白、低饱和绿色强调的主题，保证文字清晰，并应用它。保留当前角色。
 

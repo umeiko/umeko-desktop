@@ -165,7 +165,7 @@ PidPopup {
         wrapMode: Text.Wrap
         color: Theme.muted
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.font(12)
+        font.pixelSize: Theme.settingsMetaSize()
     }
 
     onOpened: if (manager.rows.length === 0) manager.refresh()
@@ -339,7 +339,7 @@ PidPopup {
                 text: I18n.t(confirmMove.running || confirmMove.loaded ? "停用本地能力并迁移？" : "迁移本地能力？")
                 color: Theme.ink
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(16)
+                font.pixelSize: Theme.settingsBodySize()
                 font.weight: Font.DemiBold
             }
             Repeater {
@@ -353,7 +353,7 @@ PidPopup {
                         text: I18n.t(index === 0 ? "当前位置" : "新位置")
                         color: Theme.muted
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(12)
+                        font.pixelSize: Theme.settingsMetaSize()
                     }
                     Text {
                         Layout.fillWidth: true
@@ -364,7 +364,7 @@ PidPopup {
                         elide: Text.ElideRight
                         color: Theme.ink
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(13)
+                        font.pixelSize: Theme.settingsBodySize()
                     }
                 }
             }
@@ -385,14 +385,14 @@ PidPopup {
                                 color: Theme.ink
                                 elide: Text.ElideRight
                                 font.family: Theme.fontFamily
-                                font.pixelSize: Theme.font(13)
+                                font.pixelSize: Theme.settingsBodySize()
                             }
                             Text {
                                 objectName: "moveActivity_" + modelData
                                 text: root.activityLabel(root.activity.providers[modelData])
                                 color: root.activity.providers[modelData] === "running" ? Theme.accent : Theme.muted
                                 font.family: Theme.fontFamily
-                                font.pixelSize: Theme.font(12)
+                                font.pixelSize: Theme.settingsMetaSize()
                             }
                         }
                     }
@@ -406,7 +406,7 @@ PidPopup {
                 color: Theme.danger
                 wrapMode: Text.Wrap
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(12)
+                font.pixelSize: Theme.settingsMetaSize()
             }
             Text {
                 Layout.fillWidth: true
@@ -416,7 +416,7 @@ PidPopup {
                 color: Theme.muted
                 wrapMode: Text.Wrap
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(12)
+                font.pixelSize: Theme.settingsMetaSize()
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -474,7 +474,7 @@ PidPopup {
                 color: Theme.ink
                 wrapMode: Text.Wrap
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(16)
+                font.pixelSize: Theme.settingsBodySize()
                 font.weight: Font.DemiBold
             }
             Text {
@@ -484,7 +484,7 @@ PidPopup {
                 color: Theme.danger
                 wrapMode: Text.Wrap
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(13)
+                font.pixelSize: Theme.settingsBodySize()
             }
             Text {
                 Layout.fillWidth: true
@@ -494,7 +494,7 @@ PidPopup {
                 color: Theme.muted
                 wrapMode: Text.Wrap
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(13)
+                font.pixelSize: Theme.settingsBodySize()
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -559,7 +559,7 @@ PidPopup {
                 text: I18n.t(confirmRemoval.legacyOnly ? "删除旧版文件？" : "删除本地组件？")
                 color: Theme.ink
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(15)
+                font.pixelSize: Theme.settingsBodySize()
                 font.weight: Font.DemiBold
             }
             Text {
@@ -571,7 +571,7 @@ PidPopup {
                 wrapMode: Text.Wrap
                 color: Theme.ink
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(13)
+                font.pixelSize: Theme.settingsBodySize()
             }
             Text {
                 Layout.fillWidth: true
@@ -581,7 +581,7 @@ PidPopup {
                 wrapMode: Text.WrapAnywhere
                 color: Theme.muted
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(11)
+                font.pixelSize: Theme.settingsMetaSize()
             }
             Text {
                 Layout.fillWidth: true
@@ -591,7 +591,7 @@ PidPopup {
                 wrapMode: Text.Wrap
                 color: Theme.muted
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(12)
+                font.pixelSize: Theme.settingsMetaSize()
             }
             RowLayout {
                 Layout.fillWidth: true
@@ -635,7 +635,7 @@ PidPopup {
                 color: Theme.ink
                 elide: Text.ElideRight
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(17)
+                font.pixelSize: Theme.settingsBodySize()
                 font.weight: Font.DemiBold
             }
             InputField {
@@ -713,7 +713,7 @@ PidPopup {
                 color: Theme.muted
                 elide: Text.ElideRight
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(12)
+                font.pixelSize: Theme.settingsMetaSize()
             }
             ActionButton {
                 visible: root.packageId === "data-qa"
@@ -796,7 +796,7 @@ PidPopup {
             Layout.fillWidth: true
             visible: root.packageId === "computer-use"
             color: Theme.muted
-            font.pixelSize: Theme.font(12)
+            font.pixelSize: Theme.settingsMetaSize()
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             text: root.components.some(root.ready)
@@ -809,7 +809,7 @@ PidPopup {
             Layout.fillWidth: true
             visible: root.packageId === "data-qa" || root.packageId === "presentation-video" || root.packageId === "speech-irodori-service"
             color: Theme.muted
-            font.pixelSize: Theme.font(12)
+            font.pixelSize: Theme.settingsMetaSize()
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             text: root.packageId === "speech-irodori-service"
@@ -858,7 +858,7 @@ PidPopup {
             color: Theme.muted
             wrapMode: Text.WrapAnywhere
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(12)
+            font.pixelSize: Theme.settingsMetaSize()
         }
         Rectangle {
             visible: storage.visible
@@ -886,7 +886,7 @@ PidPopup {
                         text: I18n.t("存储位置")
                         color: Theme.ink
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(13)
+                        font.pixelSize: Theme.settingsBodySize()
                         font.weight: Font.DemiBold
                     }
                     Text {
@@ -897,7 +897,7 @@ PidPopup {
                         elide: Text.ElideMiddle
                         color: Theme.muted
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(12)
+                        font.pixelSize: Theme.settingsMetaSize()
                         HoverHandler { id: pathHover }
                         HoverTip { active: pathHover.hovered; text: parent.text }
                     }
@@ -950,14 +950,14 @@ PidPopup {
                     wrapMode: Text.WrapAnywhere
                     color: root.move.state === "incomplete" ? Theme.danger : Theme.accent
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(12)
+                    font.pixelSize: Theme.settingsMetaSize()
                 }
                 Text {
                     visible: root.move.state !== "incomplete"
                     text: Math.floor(100 * (root.move.fraction || 0)) + "%"
                     color: Theme.muted
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(12)
+                    font.pixelSize: Theme.settingsMetaSize()
                 }
             }
             ProgressBar {
@@ -998,7 +998,7 @@ PidPopup {
                     : root.packageId === "remote-engine" ? "目标服务器平台组件" : "必需组件")
                 color: Theme.muted
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(12)
+                font.pixelSize: Theme.settingsMetaSize()
                 font.weight: Font.DemiBold
             }
             SectionCard {
@@ -1043,7 +1043,7 @@ PidPopup {
                             elide: Text.ElideRight
                             color: Theme.ink
                             font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(14)
+                            font.pixelSize: Theme.settingsBodySize()
                             font.weight: Font.DemiBold
                         }
                         Text {
@@ -1051,7 +1051,7 @@ PidPopup {
                                 : (!row.ready && !!row.asset.legacyPaths ? I18n.t("可下载版本") + " " : "") + "v" + row.asset.version
                             color: Theme.muted
                             font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(12)
+                            font.pixelSize: Theme.settingsMetaSize()
                         }
                         Text {
                             objectName: "localComponentStatus_" + row.asset.id
@@ -1062,7 +1062,7 @@ PidPopup {
                                   : root.statusLabel(row.asset.state)
                             color: row.ready || row.transfer || row.updateInfo ? Theme.accent : Theme.muted
                             font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(12)
+                            font.pixelSize: Theme.settingsMetaSize()
                         }
                         ActionButton {
                             objectName: "openAssetDownload_" + row.asset.id
@@ -1084,7 +1084,7 @@ PidPopup {
                         color: Theme.muted
                         elide: Text.ElideMiddle
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(11)
+                        font.pixelSize: Theme.settingsMetaSize()
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -1095,7 +1095,7 @@ PidPopup {
                             color: Theme.muted
                             elide: Text.ElideRight
                             font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(11)
+                            font.pixelSize: Theme.settingsMetaSize()
                         }
                         ActionButton {
                             objectName: "deployLocalWeight_" + row.asset.id

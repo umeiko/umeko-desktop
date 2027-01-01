@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 from app.project_info import VERSION
 from app.sandbox_git_bash import COMPONENT_MANIFEST, component_metadata
 from macos_dmg import create_dmg
+from macos_signing import configured_signing
 from package_size import write_report, markdown
 from ora_plugin import build_ora_plugin
 from windows_msi import create_msi
@@ -86,8 +87,12 @@ def main():
     output.mkdir(exist_ok=True)
     base = output / f"Umeko-{VERSION}-{args.platform}-{report['build']['commit'][:7]}"
     if sys.platform == "darwin":
+        bundle = ROOT / 'dist/Umeko.app'
+        signing = configured_signing()
+        if signing:
+            signing.prepare_archive(bundle)
         archive = Path(str(base) + ".zip")
-        subprocess.run(["/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(ROOT / "dist/Umeko.app"), str(archive)], check=True)
+        subprocess.run(["/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(bundle), str(archive)], check=True)
     elif sys.platform == "win32":
         if architecture not in ('amd64', 'x86_64', 'x64'):
             raise RuntimeError('Windows packages require an x64 build')
@@ -109,9 +114,8 @@ def main():
     archive.with_name(archive.name + ".sha256").write_text(checksum + "  " + archive.name + "\n", encoding="utf-8")
     disk_image = {}
     if sys.platform == "darwin":
-        bundle = ROOT / 'dist/Umeko.app'
         verify_macos_update(archive, bundle, report['build'], checksum)
-        disk_image['diskImage'] = create_dmg(bundle, Path(str(base) + ".dmg"), "Umeko")
+        disk_image['diskImage'] = create_dmg(bundle, Path(str(base) + ".dmg"), "Umeko", signing=signing)
     (output / "build.json").write_text(json.dumps({**report, "platform": args.platform, "archive": archive.name, "sha256": checksum, **disk_image}, indent=2), encoding="utf-8")
     size_report = write_report(archive, ROOT / 'build/ci-smoke/package-size.json')
     summary = os.environ.get("GITHUB_STEP_SUMMARY")

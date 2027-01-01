@@ -144,7 +144,14 @@ try:
     page = find("toolCatalogPage")
     assert find("toolCategory_native").width() <= 160
     click("toolCategory_native")
-    assert count() == 8, backend.agentResources
+    # Some runtimes register edit and write through an extension. Both commands
+    # must still be present, but only entries owned by the kernel belong here.
+    sources = {t["name"]: t["source"] for t in backend.agentResources["allTools"]}
+    builtins = {"read", "bash", "powershell", "grep", "find", "ls"}
+    expected = builtins | {"edit", "write"}
+    assert expected <= sources.keys(), sources
+    native = {name for name in expected if sources[name] == "builtin:" + name}
+    assert builtins <= native and count() == len(native), (native, count())
     tool_list = find("toolCatalogList")
     assert tool_list.width() > 300 and tool_list.height() > 100, "Registry count exists but the list viewport is empty"
     read = find("toolEntry_read")

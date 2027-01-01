@@ -6,5 +6,5 @@ Style.Switch {
     padding: 0
     spacing: 8
     font.family: Theme.fontFamily
-    font.pixelSize: Theme.font(12)
+    font.pixelSize: Theme.settingsBodySize()
 }

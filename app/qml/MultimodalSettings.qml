@@ -8,14 +8,14 @@ Column {
     property string kind: ""
     signal routeChanged()
     readonly property var categories: [
-        {id: "vision", label: I18n.t("图像与视频理解"), glyph: "settings-vision"},
-        {id: "audioUnderstanding", label: I18n.t("音频理解"), glyph: "settings-transcription"},
-        {id: "decision", label: I18n.t("快速决策"), glyph: "settings-model-group"},
-        {id: "embedding", label: I18n.t("嵌入模型"), glyph: "settings-provider"},
-        {id: "image", label: I18n.t("图像生成"), glyph: "settings-image"},
-        {id: "speech", label: I18n.t("语音生成"), glyph: "settings-speech"},
-        {id: "transcription", label: I18n.t("语音转写"), glyph: "settings-transcription"},
-        {id: "video", label: I18n.t("视频生成"), glyph: "settings-video"}
+        {id: "vision", detail: I18n.t("识别图片和视频中的内容"), label: I18n.t("图像与视频理解")},
+        {id: "audioUnderstanding", detail: I18n.t("分析录音中的声音和语义"), label: I18n.t("音频理解")},
+        {id: "decision", detail: I18n.t("配置用于快速判断的模型"), label: I18n.t("快速决策")},
+        {id: "embedding", detail: I18n.t("将文本转换为检索向量"), label: I18n.t("嵌入模型")},
+        {id: "image", detail: I18n.t("根据描述生成图片"), label: I18n.t("图像生成")},
+        {id: "speech", detail: I18n.t("将文字转换为语音"), label: I18n.t("语音生成")},
+        {id: "transcription", detail: I18n.t("将语音输入转换为文字"), label: I18n.t("语音转写")},
+        {id: "video", detail: I18n.t("根据描述生成视频"), label: I18n.t("视频生成")}
     ]
     readonly property var category: categories.find(row => row.id === kind)
     spacing: 16
@@ -25,22 +25,24 @@ Column {
     component MenuRow: ItemDelegate {
         id: row
         required property string label
-        required property string glyph
-        implicitHeight: Math.max(58, rowContent.implicitHeight + 24)
-        leftPadding: 20; rightPadding: 20
+        required property string detail
+        implicitHeight: Math.max(Theme.control(52), rowContent.implicitHeight + Theme.space(18))
+        leftPadding: 0; rightPadding: 6
         Accessible.name: label
+        Accessible.description: detail
         background: Rectangle {
-            radius: 10; color: row.hovered ? Theme.hover : Theme.surface
-            border.color: row.activeFocus ? Theme.accent : Theme.line
+            color: row.hovered ? Theme.settingsSide : "transparent"
+            border.color: row.visualFocus ? Theme.settingsMark : "transparent"
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.settingsLine }
         }
         contentItem: RowLayout {
             id: rowContent
-            spacing: 12
-            SettingsIcon { name: row.glyph }
-            Text {
-                Layout.fillWidth: true
-                text: row.label; color: Theme.ink; font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(14, visible); wrapMode: Text.Wrap
+            spacing: 4
+            SettingsLabel {
+                text: row.label
+                help: row.detail
+                font.pixelSize: Theme.settingsBodySize()
+                font.weight: Font.Medium
             }
             Glyph { name: "chevron-right"; width: Theme.icon(16); height: width; color: Theme.muted }
         }
@@ -51,7 +53,8 @@ Column {
         visible: root.expanded; width: parent.width; spacing: 16
         RowLayout {
             width: parent.width; spacing: 8
-            ActionButton {
+            visible: root.kind !== ""
+            SettingsAction {
                 objectName: "backMultimodalSettings"
                 visible: root.kind !== ""
                 glyph: "arrow-left"; quiet: true; hint: I18n.t("返回")
@@ -65,20 +68,22 @@ Column {
                 Layout.fillWidth: true
                 text: root.category ? root.category.label : I18n.t("多模态能力")
                 color: Theme.ink; font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(16, visible); font.weight: Font.DemiBold
+                font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
             }
         }
         Column {
             id: categoryList
-            visible: root.kind === ""; width: parent.width; spacing: 10
+            visible: root.kind === ""
+            width: parent.width
             Repeater {
                 model: root.categories
                 MenuRow {
                     required property var modelData
                     objectName: "multimodalCategory_" + modelData.id
                     width: categoryList.width
-                    label: modelData.label; glyph: modelData.glyph
+                    label: modelData.label
+                    detail: modelData.detail
                     onClicked: root.kind = modelData.id
                 }
             }

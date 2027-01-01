@@ -10,6 +10,11 @@ output = (root / sys.argv[1]).resolve()
 if output == root or not output.is_relative_to(root):
     raise SystemExit('Build output must stay inside this workspace')
 PY
+developer_id=false
+if [[ "$(uname -s)" == Darwin && ( -n "${UMEKO_MAC_SIGN_IDENTITY+x}" || -n "${UMEKO_MAC_NOTARY_PROFILE+x}" ) ]]; then
+    .venv/bin/python scripts/macos_signing.py check
+    developer_id=true
+fi
 .venv/bin/python -m pip install pyinstaller==6.19.0 cmake==3.31.6 Pillow==13.0.0
 .venv/bin/python scripts/build-notifications.py
 .venv/bin/python scripts/webview_package.py --frontend build/webview-support
@@ -116,5 +121,9 @@ print('Build output:', output)
 PY
 if [[ "$(uname -s)" == Darwin ]]; then
     /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string Umeko uses the microphone to transcribe audio you record in the chat composer.' "$output/Umeko.app/Contents/Info.plist"
-    /usr/bin/codesign --force --deep --sign - "$output/Umeko.app"
+    if [[ "$developer_id" == true ]]; then
+        .venv/bin/python scripts/macos_signing.py sign "$output/Umeko.app"
+    else
+        /usr/bin/codesign --force --deep --sign - "$output/Umeko.app"
+    fi
 fi

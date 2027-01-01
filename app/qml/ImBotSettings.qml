@@ -43,62 +43,54 @@ ColumnLayout {
 
     SectionCard {
         id: headerCard
+        topPadding: 0
         Layout.fillWidth: true
-        RowLayout {
+        GridLayout {
             width: parent.width
-            spacing: 14
-            WidgetIcon {
-                plugin: root.imRow || ({ id: "im-bot" })
-                Layout.preferredWidth: Theme.icon(34)
-                Layout.preferredHeight: Theme.icon(34)
-            }
-            ColumnLayout {
+            columns: width > Theme.control(520) ? 2 : 1
+            columnSpacing: 14; rowSpacing: 8
+            RowLayout {
                 Layout.fillWidth: true
-                spacing: 4
-                RowLayout {
-                    spacing: 8
-                    Text {
-                        text: I18n.t("消息接入")
-                        color: Theme.ink
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(16, visible)
-                        font.weight: Font.DemiBold
-                    }
-                    Text {
-                        text: root.pluginEnabled
-                            ? (root.imRow && root.imRow.running ? I18n.t("运行中") : root.imRow && root.imRow.starting ? I18n.t("正在启动") : I18n.t("已启用"))
-                            : I18n.t("已停用")
-                        color: root.pluginEnabled ? Theme.accent : Theme.muted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(11, visible)
-                    }
-                }
+                spacing: 6
                 Text {
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    text: I18n.t("从微信、飞书、QQ 等私聊渠道连接你的全局智能体，共用该智能体的桌面会话与工作区。")
-                    color: Theme.muted
+                    text: I18n.t("消息接入")
+                    color: Theme.settingsInk
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(12, visible)
+                    font.pixelSize: Theme.settingsTitleSize(visible)
+                    font.weight: Font.DemiBold
                 }
-            }
-            ActionButton {
-                objectName: "imBotTabOpenAgentsButton"
-                text: I18n.t("全局智能体")
-                quiet: true
-                onClicked: {
-                    root.ownedPage = false
-                    root.manager.openPage("global-agents")
+                HelpButton { help: I18n.t("从微信、飞书、QQ 等私聊渠道连接你的全局智能体，共用该智能体的桌面会话与工作区。") }
+                Text {
+                    text: root.pluginEnabled
+                        ? (root.imRow && root.imRow.running ? I18n.t("运行中") : root.imRow && root.imRow.starting ? I18n.t("正在启动") : I18n.t("已启用"))
+                        : I18n.t("已停用")
+                    color: root.pluginEnabled ? Theme.accent : Theme.settingsMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.settingsMetaSize(visible)
                 }
+                Item { Layout.fillWidth: true }
             }
-            Toggle {
-                objectName: "imBotTabEnableToggle"
-                checked: root.pluginEnabled
-                Accessible.name: I18n.t("启用消息接入")
-                onClicked: {
-                    const value = checked
-                    checked = Qt.binding(() => root.pluginEnabled)
-                    root.manager.setEnabled("im-bot", value)
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 12
+                SettingsAction {
+                    objectName: "imBotTabOpenAgentsButton"
+                    text: I18n.t("全局智能体")
+                    quiet: true
+                    onClicked: {
+                        root.ownedPage = false
+                        root.manager.openPage("global-agents")
+                    }
+                }
+                Toggle {
+                    objectName: "imBotTabEnableToggle"
+                    checked: root.pluginEnabled
+                    Accessible.name: I18n.t("启用消息接入")
+                    onClicked: {
+                        const value = checked
+                        checked = Qt.binding(() => root.pluginEnabled)
+                        root.manager.setEnabled("im-bot", value)
+                    }
                 }
             }
         }
@@ -110,9 +102,9 @@ ColumnLayout {
         Layout.minimumHeight: 300
         Layout.bottomMargin: 4
         visible: root.pluginEnabled
-        radius: 12
-        color: Theme.surface
-        border.color: Theme.line
+        radius: Theme.radius(8)
+        color: Theme.settingsBg
+        border.color: root.width >= Theme.control(580) ? "transparent" : Theme.settingsLine
         clip: true
 
         Loader {
@@ -139,9 +131,9 @@ ColumnLayout {
             }
             Text {
                 text: I18n.t("正在加载消息接入配置…")
-                color: Theme.muted
+                color: Theme.settingsMuted
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(12, visible)
+                font.pixelSize: Theme.settingsMetaSize(visible)
             }
         }
     }
@@ -149,18 +141,20 @@ ColumnLayout {
     SectionCard {
         Layout.fillWidth: true
         visible: !root.pluginEnabled
-        ColumnLayout {
+        GridLayout {
             width: parent.width
-            spacing: 12
+            columns: width > Theme.control(510) ? 2 : 1
+            columnSpacing: Theme.space(20)
+            rowSpacing: Theme.space(10)
             Text {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: I18n.t("消息接入插件当前已停用。启用后可在此直接配置微信、飞书、QQ 渠道，并与任意全局智能体绑定。")
-                color: Theme.muted
+                text: [I18n.t("微信"), I18n.t("飞书"), "QQ", I18n.t("自定义")].join("  ·  ")
+                color: Theme.settingsInk
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(13, visible)
+                font.pixelSize: Theme.settingsBodySize(visible)
             }
-            ActionButton {
+            SettingsAction {
                 objectName: "imBotTabEnableButton"
                 text: I18n.t("启用消息接入")
                 primary: true
@@ -168,4 +162,5 @@ ColumnLayout {
             }
         }
     }
+    Item { visible: !root.pluginEnabled; Layout.fillHeight: true }
 }

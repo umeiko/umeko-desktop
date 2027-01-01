@@ -151,7 +151,7 @@ RowLayout {
                         wrapMode: Text.WordWrap
                         maximumLineCount: 2
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(13)
+                        font.pixelSize: Theme.settingsBodySize()
                         font.weight: link.highlighted ? Font.DemiBold : Font.Normal
                         elide: Text.ElideRight
                         color: link.highlighted ? Theme.accent : Theme.ink
@@ -159,7 +159,7 @@ RowLayout {
                     Text {
                         text: link.menu.rows.length
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(12)
+                        font.pixelSize: Theme.settingsMetaSize()
                         color: link.highlighted ? Theme.accent : Theme.muted
                     }
                 }
@@ -182,7 +182,7 @@ RowLayout {
             text: root.selected.id === "ready" && !root.query.trim()
                   ? I18n.t("暂无已就绪的能力") : I18n.t("没有匹配的能力或组件")
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(13)
+            font.pixelSize: Theme.settingsBodySize()
             color: Theme.muted
         }
         delegate: Column {
@@ -202,7 +202,7 @@ RowLayout {
                     Layout.leftMargin: 6
                     text: item.modelData.section.title
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(12)
+                    font.pixelSize: Theme.settingsMetaSize()
                     font.weight: Font.DemiBold
                     color: Theme.muted
                 }
@@ -233,7 +233,7 @@ RowLayout {
                             text: entry.text
                             textFormat: Text.PlainText
                             font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(14)
+                            font.pixelSize: Theme.settingsBodySize()
                             font.weight: Font.DemiBold
                             color: Theme.ink
                             elide: Text.ElideRight
@@ -245,7 +245,7 @@ RowLayout {
                                 : root.descriptions[item.group.id] || item.group.id
                             textFormat: Text.PlainText
                             font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(12)
+                            font.pixelSize: Theme.settingsMetaSize()
                             color: Theme.muted
                             elide: Text.ElideRight
                         }
@@ -257,7 +257,7 @@ RowLayout {
                               && item.group.required.every(asset => asset.state === "missing" && !asset.legacyPaths)
                               ? I18n.t("未安装") : root.library.packageStatus(item.group)
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(12)
+                        font.pixelSize: Theme.settingsMetaSize()
                         color: item.transfer || item.modelData.ready || root.library.upgrades[item.group.id] ? Theme.accent : Theme.muted
                     }
                     Glyph {

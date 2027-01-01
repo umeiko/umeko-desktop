@@ -12,7 +12,7 @@ Column {
     readonly property var addable: group.choices.filter(choice =>
         !members.some(member => member.provider === choice.provider && member.model === choice.model))
     property bool adding: false
-    spacing: 18
+    spacing: 6
 
     function save(enabled, rows, routing = group.routing) {
         return backend.saveModelGroup(enabled, JSON.stringify(rows.map(row =>
@@ -37,13 +37,13 @@ Column {
 
     RowLayout {
         width: parent.width; spacing: 8
-        ActionButton {
+        SettingsAction {
             objectName: "backModelGroupSettings"; glyph: "arrow-left"; quiet: true
             hint: I18n.t("返回"); onClicked: root.backRequested()
         }
         Text {
             text: I18n.t("模型组"); color: Theme.ink; font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold; Layout.fillWidth: true
+            font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold; Layout.fillWidth: true
         }
     }
 
@@ -51,9 +51,9 @@ Column {
         width: parent.width
         RowLayout {
             width: parent.width; spacing: 12
-            Text {
-                text: I18n.t("启用模型组"); color: Theme.ink; font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(13, visible); Layout.fillWidth: true; wrapMode: Text.Wrap
+            SettingsLabel {
+                text: I18n.t("启用模型组")
+                help: I18n.t("添加模型后，即可在 Pi 聊天中选择模型组。")
             }
             Toggle {
                 objectName: "enableModelGroup"; checked: root.group.enabled
@@ -75,10 +75,10 @@ Column {
                 Layout.fillWidth: true; spacing: 8
                 Text {
                     text: I18n.t("调度策略"); color: Theme.ink; font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(12, visible)
+                    font.pixelSize: Theme.settingsBodySize(visible)
                 }
                 Item { Layout.fillWidth: true }
-                Picker {
+                SettingsPicker {
                     objectName: "modelGroupRouting"
                     model: [I18n.t("按顺序故障转移"), I18n.t("轮询")]
                     currentIndex: root.group.routing === "round-robin" ? 1 : 0
@@ -93,7 +93,7 @@ Column {
                 Layout.fillWidth: true; spacing: 8
                 Text {
                     text: I18n.t("模型顺序"); color: Theme.ink; font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(13, visible); font.weight: Font.DemiBold
+                    font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold
                 }
                 HelpButton {
                     help: root.group.routing === "round-robin"
@@ -101,7 +101,7 @@ Column {
                         : I18n.t("从上到下尝试模型。遇到网络故障、限流或额度用尽时，本轮上下文会发送给组内的下一个可用模型。")
                 }
                 Item { Layout.fillWidth: true }
-                ActionButton {
+                SettingsAction {
                     objectName: "addModelGroupMember"; text: I18n.t("添加模型"); glyph: "plus"
                     enabled: root.addable.length > 0 && root.members.length < root.group.limit
                     onClicked: {
@@ -110,9 +110,10 @@ Column {
                     }
                 }
             }
-            Picker {
+            SettingsPicker {
                 id: addPicker; objectName: "modelGroupAddPicker"
                 Layout.fillWidth: true; visible: root.adding
+                Layout.maximumWidth: Theme.control(370); Layout.alignment: Qt.AlignRight
                 currentIndex: -1
                 model: root.adding ? root.addable.map(row => row.model + "  ·  " + row.providerName) : []
                 displayText: currentIndex < 0 ? I18n.t("选择要加入的模型") : currentText
@@ -124,12 +125,6 @@ Column {
                         root.adding = false
                     currentIndex = -1
                 }
-            }
-            Text {
-                visible: root.members.length === 0
-                text: I18n.t("添加模型后，即可在 Pi 聊天中选择模型组。")
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); color: Theme.muted
-                Layout.fillWidth: true; wrapMode: Text.Wrap
             }
             Repeater {
                 model: root.members
@@ -150,30 +145,30 @@ Column {
                                 Layout.fillWidth: true; spacing: 3
                                 Text {
                                     Layout.fillWidth: true; text: memberCard.modelData.model
-                                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+                                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
                                     color: Theme.ink; textFormat: Text.PlainText; elide: Text.ElideRight
                                 }
                                 Text {
                                     Layout.fillWidth: true
                                     text: memberCard.modelData.available ? memberCard.modelData.providerName : I18n.t("模型不可用")
-                                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+                                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                                     color: memberCard.modelData.available ? Theme.muted : Theme.danger
                                     textFormat: Text.PlainText; elide: Text.ElideRight
                                 }
                             }
-                            ActionButton {
+                            SettingsAction {
                                 objectName: "moveModelGroupMemberUp_" + memberCard.index
                                 glyph: "chevron-down"; rotation: 180; quiet: true
                                 hint: I18n.t("上移"); enabled: memberCard.index > 0
                                 onClicked: root.move(memberCard.index, -1)
                             }
-                            ActionButton {
+                            SettingsAction {
                                 objectName: "moveModelGroupMemberDown_" + memberCard.index
                                 glyph: "chevron-down"; quiet: true; hint: I18n.t("下移")
                                 enabled: memberCard.index < root.members.length - 1
                                 onClicked: root.move(memberCard.index, 1)
                             }
-                            ActionButton {
+                            SettingsAction {
                                 objectName: "removeModelGroupMember_" + memberCard.index
                                 glyph: "trash"; quiet: true; hint: I18n.t("移除模型")
                                 onClicked: root.remove(memberCard.index)
@@ -184,10 +179,10 @@ Column {
                             visible: memberCard.modelData.available
                             Text {
                                 text: I18n.t("思考强度"); color: Theme.muted; font.family: Theme.fontFamily
-                                font.pixelSize: Theme.font(11, visible)
+                                font.pixelSize: Theme.settingsBodySize(visible)
                             }
                             Item { Layout.fillWidth: true }
-                            Picker {
+                            SettingsPicker {
                                 id: effortPicker; objectName: "modelGroupEffort_" + memberCard.index
                                 readonly property var levels: ["off"].concat(memberCard.modelData.levels || [])
                                 readonly property int selectedIndex: Math.max(0, levels.indexOf(memberCard.modelData.effort))

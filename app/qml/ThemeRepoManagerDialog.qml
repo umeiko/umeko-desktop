@@ -45,7 +45,7 @@ PidPopup {
             Text {
                 Layout.fillWidth: true
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(17, visible)
+                font.pixelSize: Theme.settingsTitleSize(visible)
                 font.weight: Font.DemiBold
                 color: Theme.ink
                 text: I18n.t("界面皮肤仓库管理")
@@ -62,7 +62,7 @@ PidPopup {
         Text {
             Layout.fillWidth: true
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(12, visible)
+            font.pixelSize: Theme.settingsMetaSize(visible)
             color: Theme.muted
             wrapMode: Text.Wrap
             text: I18n.t("可添加、开关或刷新符合 Umeko 界面皮肤仓库规范的 Git 仓库（支持 https://、ssh://、git@host:owner/repo.git）或 HTTPS 静态源。此仓库独立于桌宠/角色皮肤，仅读取纯数据 JSON 与图片，不执行任何 QML/JS/Python 脚本。")
@@ -111,7 +111,7 @@ PidPopup {
                                     Text {
                                         Layout.fillWidth: true
                                         font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.font(13, visible)
+                                        font.pixelSize: Theme.settingsBodySize(visible)
                                         font.weight: Font.DemiBold
                                         color: Theme.ink
                                         textFormat: Text.PlainText
@@ -128,7 +128,7 @@ PidPopup {
                                             id: kindLabel
                                             anchors.centerIn: parent
                                             font.family: Theme.fontFamily
-                                            font.pixelSize: Theme.font(10, visible)
+                                            font.pixelSize: Theme.settingsMetaSize(visible)
                                             font.weight: Font.Medium
                                             color: modelData.builtin ? Theme.buttonText : Theme.muted
                                             text: modelData.builtin ? I18n.t("官方内置")
@@ -137,7 +137,7 @@ PidPopup {
                                     }
                                     Text {
                                         font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.font(10, visible)
+                                        font.pixelSize: Theme.settingsMetaSize(visible)
                                         color: Theme.muted
                                         text: I18n.t("%1 套皮肤").replace("%1", String(modelData.themeCount || 0))
                                     }
@@ -146,7 +146,7 @@ PidPopup {
                                 Text {
                                     Layout.fillWidth: true
                                     font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.font(11, visible)
+                                    font.pixelSize: Theme.settingsMetaSize(visible)
                                     color: Theme.muted
                                     textFormat: Text.PlainText
                                     elide: Text.ElideMiddle
@@ -156,7 +156,7 @@ PidPopup {
                                     Layout.fillWidth: true
                                     visible: !!(modelData.lastError)
                                     font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.font(10, visible)
+                                    font.pixelSize: Theme.settingsMetaSize(visible)
                                     color: Theme.danger
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
@@ -219,7 +219,7 @@ PidPopup {
 
                 Text {
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(13, visible)
+                    font.pixelSize: Theme.settingsBodySize(visible)
                     font.weight: Font.DemiBold
                     color: Theme.ink
                     text: I18n.t("添加自定义 / 内网界面皮肤仓库")
@@ -233,7 +233,7 @@ PidPopup {
                     leftPadding: 12; rightPadding: 12
                     selectByMouse: true
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(12, visible)
+                    font.pixelSize: Theme.settingsMetaSize(visible)
                     color: Theme.ink
                     placeholderTextColor: Theme.muted
                     placeholderText: I18n.t("仓库名称（可选，留空自动从 catalog.json 读取）")
@@ -254,7 +254,7 @@ PidPopup {
                     leftPadding: 12; rightPadding: 12
                     selectByMouse: true
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(12, visible)
+                    font.pixelSize: Theme.settingsMetaSize(visible)
                     color: Theme.ink
                     placeholderTextColor: Theme.muted
                     placeholderText: I18n.t("Git 仓库地址（如 https://git.example.com/team/umeko-themes.git#main）")
@@ -273,7 +273,7 @@ PidPopup {
                     Layout.fillWidth: true
                     visible: root.repoError.length > 0
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(12, visible)
+                    font.pixelSize: Theme.settingsMetaSize(visible)
                     color: Theme.danger
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
@@ -294,7 +294,7 @@ PidPopup {
                         Layout.fillWidth: true
                         visible: root.busy
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(12, visible)
+                        font.pixelSize: Theme.settingsMetaSize(visible)
                         color: Theme.muted
                         text: I18n.t("正在连接并校验界面皮肤目录…")
                     }

@@ -60,26 +60,30 @@ Column {
             RowLayout {
                 Layout.fillWidth: true
                 visible: !root.generationKind
-                ColumnLayout {
-                    spacing: 5
-                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("自定义供应商"); color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold }
-                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: root.manager.chatAccountCount ? I18n.t("登录、可用模型和连接配置") : I18n.t("导入供应商实现，接入自定义的登录与模型服务"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
+                SettingsLabel {
+                    text: I18n.t("自定义供应商")
+                    font.pixelSize: Theme.settingsBodySize(); font.weight: Font.Medium
+                    help: root.manager.chatAccountCount ? I18n.t("登录、可用模型和连接配置") : I18n.t("导入供应商实现，接入自定义的登录与模型服务")
                 }
-                Item { Layout.fillWidth: true }
-                ActionButton { objectName: "importCustomProviderButton"; glyph: "plus"; hint: I18n.t("导入自定义供应商实现"); onClicked: importDialog.open() }
+                SettingsAction {
+                    objectName: "importCustomProviderButton"
+                    glyph: "plus"; text: I18n.t("添加")
+                    hint: I18n.t("导入自定义供应商实现")
+                    onClicked: importDialog.open()
+                }
             }
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: root.displayedPackages.length > 0; text: I18n.t("已安装插件"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: root.displayedPackages.length > 0; text: I18n.t("已安装插件"); color: Theme.muted; font.pixelSize: Theme.settingsBodySize(visible) }
             Repeater {
                 model: root.displayedPackages
                 RowLayout {
                     required property var modelData
                     Layout.fillWidth: true; spacing: 10
-                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: modelData.name; color: Theme.ink; font.pixelSize: Theme.font(12, visible); elide: Text.ElideRight; Layout.minimumWidth: 0; Layout.preferredWidth: implicitWidth; Layout.fillWidth: true; Layout.maximumWidth: implicitWidth }
-                    HelpButton { objectName: "pluginDescription_" + modelData.id + "_" + modelData.version; help: modelData.description || ""; visible: help.trim().length > 0 }
+                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: modelData.name; color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible); elide: Text.ElideRight; Layout.minimumWidth: 0; Layout.preferredWidth: implicitWidth; Layout.fillWidth: true; Layout.maximumWidth: implicitWidth }
                     Item { Layout.fillWidth: true; Layout.preferredWidth: 0 }
-                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: "v" + modelData.version + " · " + modelData.accountCount + I18n.t(" 个账号"); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
-                    ActionButton { objectName: "addPluginAccount_" + modelData.id + "_" + modelData.version; text: I18n.t("添加账号"); quiet: true; enabled: modelData.valid; onClicked: root.manager.addAccount(modelData.id, modelData.version) }
-                    ActionButton { objectName: "uninstallPlugin_" + modelData.id + "_" + modelData.version; text: I18n.t("卸载插件"); quiet: true; enabled: !root.packageBusy(modelData); onClicked: { root.uninstallTarget = modelData; uninstallDialog.open() } }
+                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: "v" + modelData.version + " · " + modelData.accountCount + I18n.t(" 个账号"); color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible) }
+                    HelpButton { objectName: "pluginDescription_" + modelData.id + "_" + modelData.version; help: modelData.description || ""; visible: help.trim().length > 0 }
+                    SettingsAction { objectName: "addPluginAccount_" + modelData.id + "_" + modelData.version; text: I18n.t("添加账号"); quiet: true; enabled: modelData.valid; onClicked: root.manager.addAccount(modelData.id, modelData.version) }
+                    SettingsAction { objectName: "uninstallPlugin_" + modelData.id + "_" + modelData.version; text: I18n.t("卸载插件"); quiet: true; enabled: !root.packageBusy(modelData); onClicked: { root.uninstallTarget = modelData; uninstallDialog.open() } }
                 }
             }
         }
@@ -90,7 +94,7 @@ Column {
         ColumnLayout {
             width: parent.width
             spacing: 8
-            InputField {
+            SettingsField {
                 objectName: "searchPluginAccounts"
                 Layout.fillWidth: true
                 placeholderText: I18n.t("搜索供应商账号")
@@ -119,14 +123,13 @@ Column {
                     }
                     contentItem: RowLayout {
                         spacing: 10
-                        Glyph { name: "server"; width: Theme.icon(17); height: Theme.icon(17) }
                         Text {
                             Layout.fillWidth: true
                             text: account.name
                             textFormat: Text.PlainText
                             color: Theme.ink
                             font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(12, visible)
+                            font.pixelSize: Theme.settingsBodySize(visible)
                             elide: Text.ElideRight
                         }
                         Text {
@@ -135,7 +138,7 @@ Column {
                             textFormat: Text.PlainText
                             color: Theme.muted
                             font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(10, visible)
+                            font.pixelSize: Theme.settingsMetaSize(visible)
                             elide: Text.ElideRight
                         }
                         Glyph { name: "chevron-right"; width: Theme.icon(14); height: Theme.icon(14); color: Theme.muted }
@@ -150,7 +153,7 @@ Column {
                 visible: !accountList.count
                 text: I18n.t("没有匹配的账号")
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(11, visible)
+                font.pixelSize: Theme.settingsMetaSize(visible)
                 color: Theme.muted
             }
         }
@@ -183,7 +186,8 @@ Column {
         property var fields: []
         property var cardFields: []
         property var cardActions: []
-        padding: root.setupMode ? 16 : 24
+        leftPadding: root.setupMode ? 16 : 0
+        rightPadding: leftPadding
         width: root.width
         visible: !!modelData.id
         function refresh() {
@@ -237,12 +241,11 @@ Column {
             width: parent.width; spacing: 14
             RowLayout {
                 Layout.fillWidth: true; spacing: 12
-                Glyph { name: "server"; width: Theme.icon(21); height: Theme.icon(21) }
-                Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: card.modelData.name || ""; color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.maximumWidth: implicitWidth }
-                HelpButton { objectName: "providerDescription_" + card.modelData.id; help: card.modelData.description || ""; visible: help.trim().length > 0 }
-                Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: "v" + card.modelData.version; color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
+                Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: card.modelData.name || ""; color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.maximumWidth: implicitWidth }
+                Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: "v" + card.modelData.version; color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible) }
                 Item { Layout.fillWidth: true }
-                ActionButton {
+                HelpButton { objectName: "providerDescription_" + card.modelData.id; help: card.modelData.description || ""; visible: help.trim().length > 0 }
+                SettingsAction {
                     objectName: "renamePluginAccount_" + card.providerId
                     visible: !root.setupMode
                     glyph: "edit"; quiet: true; hint: I18n.t("重命名账号")
@@ -253,7 +256,7 @@ Column {
                     }
                 }
                 ProviderProxy { visible: !root.setupMode; providerId: card.providerId; enabled: !card.activity.busy }
-                ActionButton { visible: !root.setupMode; objectName: "removePluginAccount_" + card.modelData.id; glyph: "trash"; quiet: true; hint: I18n.t("删除账号，保留已安装插件"); enabled: !card.activity.busy; onClicked: {
+                SettingsAction { visible: !root.setupMode; objectName: "removePluginAccount_" + card.modelData.id; glyph: "trash"; quiet: true; hint: I18n.t("删除账号，保留已安装插件"); enabled: !card.activity.busy; onClicked: {
                     const section = root
                     const identifier = card.providerId
                     section.manager.remove(identifier)
@@ -261,7 +264,7 @@ Column {
                         section.selectedAccount = ""
                 } }
             }
-            ActionButton {
+            SettingsAction {
                 visible: !!card.modelData.loginLocked
                 enabled: !card.activity.busy
                 text: I18n.t("读取已保存的登录信息")
@@ -270,12 +273,12 @@ Column {
             }
             GridLayout {
                 Layout.fillWidth: true; Layout.minimumWidth: 0
-                columns: card.availableWidth >= Theme.control(240) * 2 + columnSpacing ? 2 : 1
+                columns: root.onlyProviderId !== "" && card.availableWidth >= Theme.control(240) * 2 + columnSpacing ? 2 : 1
                 columnSpacing: 16; rowSpacing: 10; uniformCellWidths: true
                 Repeater {
                     id: authFields
                     model: card.fields
-                    ColumnLayout {
+                    GridLayout {
                         required property var modelData
                         property string fieldKey: modelData.key
                         property bool secret: modelData.secret
@@ -283,17 +286,20 @@ Column {
                         function clear() { field.clear() }
                         Layout.fillWidth: true; Layout.fillHeight: true
                         Layout.minimumWidth: 0; Layout.preferredWidth: 1
-                        spacing: 0
+                        columns: width >= Theme.control(440) && !root.onlyProviderId ? 2 : 1
+                        columnSpacing: 12; rowSpacing: 7
                         Text {
                             id: fieldLabel
+                            Layout.fillHeight: true
                             Layout.fillWidth: true; Layout.minimumWidth: 0
                             font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t(modelData.label)
-                            color: Theme.ink; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap
+                            color: Theme.settingsInk; font.pixelSize: Theme.settingsBodySize(visible); wrapMode: Text.Wrap
                         }
-                        Item { Layout.fillHeight: true; Layout.minimumHeight: 7 }
-                        InputField {
+                        SettingsField {
                             id: field; objectName: "pluginAuth_" + card.modelData.id + "_" + fieldKey
-                            Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: 1
+                            Layout.fillWidth: true; Layout.minimumWidth: 0; Layout.preferredWidth: Theme.control(370)
+                            Layout.maximumWidth: parent.columns === 1 ? parent.width : Math.min(Theme.control(370), parent.width * .62)
+                            Layout.alignment: Qt.AlignBottom
                             enabled: !card.activity.busy; clip: true
                             Accessible.name: fieldLabel.text
                             text: modelData.value; echoMode: secret ? TextInput.Password : TextInput.Normal
@@ -302,21 +308,21 @@ Column {
                     }
                 }
             }
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t(card.activity.status || ""); color: Theme.muted; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t(card.activity.status || ""); color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
             Repeater {
                 model: card.cardActions
                 ColumnLayout {
                     required property var modelData
                     Layout.fillWidth: true; spacing: 5
-                    ActionButton {
+                    SettingsAction {
                         objectName: "pluginCardAction_" + card.modelData.id + "_" + modelData.key
                         text: modelData.label; enabled: !card.activity.busy
                         onClicked: root.manager.cardAction(card.modelData.id, modelData.key)
                     }
-                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: !!modelData.hint; text: modelData.hint; color: Theme.muted; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: !!modelData.hint; text: modelData.hint; color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
                 }
             }
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: !!card.modelData.cardStatus; text: card.modelData.cardStatus || ""; color: Theme.muted; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: !!card.modelData.cardStatus; text: card.modelData.cardStatus || ""; color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
             GridLayout {
                 Layout.fillWidth: true; Layout.minimumWidth: 0
                 columns: card.availableWidth >= connectionActions.Layout.preferredWidth + loginActions.Layout.preferredWidth + columnSpacing ? 2 : 1
@@ -326,12 +332,12 @@ Column {
                     Layout.fillWidth: true; Layout.minimumWidth: 0
                     Layout.preferredWidth: connectionConfig.implicitWidth + (refreshModels.visible ? refreshModels.implicitWidth + spacing : 0)
                     spacing: 8
-                    ActionButton {
+                    SettingsAction {
                         id: connectionConfig
                         text: I18n.t("连接配置"); quiet: true; enabled: !card.activity.busy
                         onClicked: { root.currentId = card.modelData.id; configEditor.text = root.manager.configJson(root.currentId); configDialog.open() }
                     }
-                    ActionButton {
+                    SettingsAction {
                         id: refreshModels
                         visible: !root.setupMode; objectName: "refreshPluginModels_" + card.modelData.id
                         text: I18n.t("刷新模型"); quiet: true; enabled: !card.activity.busy
@@ -343,13 +349,13 @@ Column {
                     Layout.fillWidth: true; Layout.minimumWidth: 0
                     Layout.preferredWidth: signIn.implicitWidth + (cancelSignIn.visible ? cancelSignIn.implicitWidth + spacing : 0)
                     spacing: 8; layoutDirection: Qt.RightToLeft
-                    ActionButton {
+                    SettingsAction {
                         id: signIn
                         objectName: "loginPlugin_" + card.modelData.id
                         text: card.activity.busy ? I18n.t("连接中…") : I18n.t("登录并刷新模型"); primary: true; enabled: !card.activity.busy
                         onClicked: { const id = card.modelData.id; const values = card.credentials(); card.clearSecrets(); root.manager.login(id, values) }
                     }
-                    ActionButton {
+                    SettingsAction {
                         id: cancelSignIn
                         objectName: "cancelPluginLogin_" + card.modelData.id; text: I18n.t("取消登录")
                         quiet: true; visible: !!card.activity.loginCancellable
@@ -362,36 +368,36 @@ Column {
                 ColumnLayout {
                     required property var modelData
                     Layout.fillWidth: true; spacing: 7
-                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: modelData.label; color: Theme.ink; font.pixelSize: Theme.font(12, visible); font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: Text.Wrap }
-                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: !!modelData.hint; text: modelData.hint; color: Theme.muted; font.pixelSize: Theme.font(11, visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
+                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: modelData.label; color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: !!modelData.hint; text: modelData.hint; color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
                     RowLayout {
                         Layout.fillWidth: true; spacing: 8
-                        InputField {
+                        SettingsField {
                             id: extraSecret; objectName: "pluginCardSecret_" + card.modelData.id + "_" + modelData.key
                             Layout.fillWidth: true; echoMode: TextInput.Password; enabled: !card.activity.busy
                             placeholderText: modelData.hasValue ? I18n.t("密钥已保存，输入可替换") : I18n.t("输入密钥")
                         }
-                        ActionButton {
+                        SettingsAction {
                             objectName: "savePluginCardSecret_" + card.modelData.id + "_" + modelData.key
                             text: I18n.t("保存密钥"); enabled: !card.activity.busy && extraSecret.text.trim().length > 0
                             onClicked: { const value = extraSecret.text; extraSecret.clear(); root.manager.saveCardSecret(card.modelData.id, modelData.key, value) }
                         }
-                        ActionButton { visible: !!modelData.link; text: I18n.t("申请密钥"); quiet: true; onClicked: Qt.openUrlExternally(modelData.link) }
+                        SettingsAction { visible: !!modelData.link; text: I18n.t("申请密钥"); quiet: true; onClicked: Qt.openUrlExternally(modelData.link) }
                     }
-                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: !!modelData.message; text: modelData.message; color: Theme.muted; font.pixelSize: Theme.font(11, visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
+                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: !!modelData.message; text: modelData.message; color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
                 }
             }
             Rectangle { visible: !root.onlyProviderId && (card.modelData.models || []).length > 0; Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
             RowLayout {
                 visible: !root.onlyProviderId && (card.modelData.models || []).length > 0; Layout.fillWidth: true
-                Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("可用模型 · ") + (card.modelData.models || []).length; color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
+                Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("可用模型 · ") + (card.modelData.models || []).length; color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible) }
                 Item { Layout.fillWidth: true }
-                ActionButton { objectName: "managePluginModels_" + card.modelData.id; text: I18n.t("模型设置"); quiet: true; enabled: !card.activity.busy; onClicked: { root.currentId = card.modelData.id; modelsEditor.load(card.modelData.models); modelsDialog.open() } }
+                SettingsAction { objectName: "managePluginModels_" + card.modelData.id; text: I18n.t("模型设置"); quiet: true; enabled: !card.activity.busy; onClicked: { root.currentId = card.modelData.id; modelsEditor.load(card.modelData.models); modelsDialog.open() } }
             }
             Text { font.family: Theme.fontFamily;
                 visible: !root.onlyProviderId && (card.modelData.models || []).length > 0; Layout.fillWidth: true
                 text: (card.modelData.models || []).slice(0, 8).map(m => m.alias).join("  ·  ") + ((card.modelData.models || []).length > 8 ? "  …" : "")
-                color: Theme.muted; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap
+                color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible); wrapMode: Text.Wrap
             }
         }
     }
@@ -415,17 +421,17 @@ Column {
             spacing: 14
             Text {
                 text: I18n.t("重命名账号"); color: Theme.ink
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(16, visible)
+                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
             }
-            InputField {
+            SettingsField {
                 id: accountName; objectName: "pluginAccountName"
                 Layout.fillWidth: true; maximumLength: 100; onAccepted: renameDialog.save()
             }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                ActionButton { text: I18n.t("取消"); quiet: true; onClicked: renameDialog.close() }
-                ActionButton {
+                SettingsAction { text: I18n.t("取消"); quiet: true; onClicked: renameDialog.close() }
+                SettingsAction {
                     objectName: "savePluginAccountName"; text: I18n.t("保存"); primary: true
                     enabled: accountName.text.trim() !== ""; onClicked: renameDialog.save()
                 }
@@ -439,12 +445,12 @@ Column {
         background: Rectangle { radius: 14; color: Theme.surface; border.color: Theme.line }
         contentItem: ColumnLayout {
             spacing: 14
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("卸载插件") + " · " + (root.uninstallTarget.name || ""); color: Theme.ink; font.pixelSize: Theme.font(16, visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("卸载此版本的插件及其关联账号和登录凭据。其他插件和版本不受影响，卸载后可重新安装同版本修正版。"); color: Theme.muted; font.pixelSize: Theme.font(12, visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("卸载插件") + " · " + (root.uninstallTarget.name || ""); color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("卸载此版本的插件及其关联账号和登录凭据。其他插件和版本不受影响，卸载后可重新安装同版本修正版。"); color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
             RowLayout {
                 Layout.fillWidth: true; Item { Layout.fillWidth: true }
-                ActionButton { text: I18n.t("取消"); quiet: true; onClicked: uninstallDialog.close() }
-                ActionButton { objectName: "confirmUninstallProviderButton"; text: I18n.t("卸载插件"); primary: true; enabled: !root.packageBusy(root.uninstallTarget); onClicked: { if (root.manager.uninstall(root.uninstallTarget.id, root.uninstallTarget.version)) uninstallDialog.close() } }
+                SettingsAction { text: I18n.t("取消"); quiet: true; onClicked: uninstallDialog.close() }
+                SettingsAction { objectName: "confirmUninstallProviderButton"; text: I18n.t("卸载插件"); primary: true; enabled: !root.packageBusy(root.uninstallTarget); onClicked: { if (root.manager.uninstall(root.uninstallTarget.id, root.uninstallTarget.version)) uninstallDialog.close() } }
             }
         }
     }
@@ -456,15 +462,15 @@ Column {
         background: Rectangle { radius: 14; color: Theme.surface; border.color: Theme.line }
         contentItem: ColumnLayout {
             spacing: 14
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("供应商导入失败"); color: Theme.ink; font.pixelSize: Theme.font(17, visible) }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("供应商导入失败"); color: Theme.ink; font.pixelSize: Theme.settingsTitleSize(visible) }
             ScrollView {
                 Layout.fillWidth: true; Layout.fillHeight: true; clip: true
-                TextArea { font.family: Theme.fontFamily; objectName: "providerImportErrorText"; text: root.errorText(); readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; color: Theme.ink; font.pixelSize: Theme.font(12, visible); selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText; background: Rectangle { radius: 8; color: Theme.bg } }
+                TextArea { font.family: Theme.fontFamily; objectName: "providerImportErrorText"; text: root.errorText(); readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible); selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText; background: Rectangle { radius: 8; color: Theme.bg } }
             }
             RowLayout {
                 Layout.fillWidth: true; Item { Layout.fillWidth: true }
-                ActionButton { text: I18n.t("复制错误详情"); quiet: true; onClicked: backend.copy(root.errorText()) }
-                ActionButton { objectName: "closeProviderImportErrorButton"; text: I18n.t("关闭"); onClicked: errorDialog.close() }
+                SettingsAction { text: I18n.t("复制错误详情"); quiet: true; onClicked: backend.copy(root.errorText()) }
+                SettingsAction { objectName: "closeProviderImportErrorButton"; text: I18n.t("关闭"); onClicked: errorDialog.close() }
             }
         }
     }
@@ -477,19 +483,19 @@ Column {
             spacing: 18
             RowLayout {
                 Layout.fillWidth: true
-                Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("导入自定义供应商实现"); color: Theme.ink; font.pixelSize: Theme.font(18, visible); font.weight: Font.Medium }
+                Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("导入自定义供应商实现"); color: Theme.ink; font.pixelSize: Theme.settingsTitleSize(visible); font.weight: Font.Medium }
                 Item { Layout.fillWidth: true }
-                ActionButton { glyph: "x"; quiet: true; onClicked: importDialog.close() }
+                SettingsAction { glyph: "x"; quiet: true; onClicked: importDialog.close() }
             }
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("选择包含 manifest.json 的供应商 ZIP 包。导入后即可在本页登录、查看和配置可用模型。"); Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: root.chatBundles.length > 0; text: I18n.t("随应用提供的供应商"); color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("选择包含 manifest.json 的供应商 ZIP 包。导入后即可在本页登录、查看和配置可用模型。"); Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible) }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; visible: root.chatBundles.length > 0; text: I18n.t("随应用提供的供应商"); color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible) }
             Repeater {
                 model: root.chatBundles
                 RowLayout {
                     required property var modelData
                     Layout.fillWidth: true
-                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: modelData.name; color: Theme.ink; font.pixelSize: Theme.font(12, visible); Layout.fillWidth: true }
-                    ActionButton { objectName: "installBundledProvider_" + modelData.id; text: I18n.t("安装供应商"); onClicked: root.installBundle(modelData.id) }
+                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: modelData.name; color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible); Layout.fillWidth: true }
+                    SettingsAction { objectName: "installBundledProvider_" + modelData.id; text: I18n.t("安装供应商"); onClicked: root.installBundle(modelData.id) }
                 }
             }
             Rectangle {
@@ -499,8 +505,8 @@ Column {
                 border.width: packageDrop.containsDrag ? 2 : 1
                 ColumnLayout {
                     anchors.centerIn: parent; spacing: 9
-                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: packageDrop.containsDrag ? I18n.t("松开鼠标，导入供应商") : I18n.t("将供应商 ZIP 拖到这里"); color: Theme.ink; font.pixelSize: Theme.font(12, visible); Layout.alignment: Qt.AlignHCenter }
-                    ActionButton { objectName: "chooseProviderZipButton"; text: I18n.t("选择供应商 ZIP"); glyph: "plus"; primary: true; Layout.alignment: Qt.AlignHCenter; onClicked: packagePicker.open() }
+                    Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: packageDrop.containsDrag ? I18n.t("松开鼠标，导入供应商") : I18n.t("将供应商 ZIP 拖到这里"); color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible); Layout.alignment: Qt.AlignHCenter }
+                    SettingsAction { objectName: "chooseProviderZipButton"; text: I18n.t("选择供应商 ZIP"); glyph: "plus"; primary: true; Layout.alignment: Qt.AlignHCenter; onClicked: packagePicker.open() }
                 }
                 DropArea {
                     id: packageDrop; objectName: "providerPackageDropArea"; anchors.fill: parent
@@ -513,13 +519,13 @@ Column {
                     }
                 }
             }
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("供应商实现会在本机执行代码，请使用可信来源的包。"); color: Theme.muted; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("供应商实现会在本机执行代码，请使用可信来源的包。"); color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible); wrapMode: Text.Wrap; Layout.fillWidth: true }
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("开发自定义供应商"); color: Theme.ink; font.pixelSize: Theme.font(13, visible); font.weight: Font.DemiBold }
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("SDK 包含公共接口、示例与打包工具；开发 Skill 可交给你的 AI，协助编写、验证和打包供应商。"); Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("开发自定义供应商"); color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("SDK 包含公共接口、示例与打包工具；开发 Skill 可交给你的 AI，协助编写、验证和打包供应商。"); Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible) }
             RowLayout {
-                ActionButton { objectName: "exportProviderSdkButton"; text: I18n.t("导出 Provider SDK"); onClicked: { root.exportKind = "sdk"; resourcePicker.selectedFile = root.manager.resourceFile("sdk"); resourcePicker.open() } }
-                ActionButton { objectName: "exportProviderSkillButton"; text: I18n.t("导出开发 Skill"); onClicked: { root.exportKind = "skill"; resourcePicker.selectedFile = root.manager.resourceFile("skill"); resourcePicker.open() } }
+                SettingsAction { objectName: "exportProviderSdkButton"; text: I18n.t("导出 Provider SDK"); onClicked: { root.exportKind = "sdk"; resourcePicker.selectedFile = root.manager.resourceFile("sdk"); resourcePicker.open() } }
+                SettingsAction { objectName: "exportProviderSkillButton"; text: I18n.t("导出开发 Skill"); onClicked: { root.exportKind = "skill"; resourcePicker.selectedFile = root.manager.resourceFile("skill"); resourcePicker.open() } }
             }
         }
     }
@@ -538,13 +544,13 @@ Column {
         background: Rectangle { radius: 14; color: Theme.surface; border.color: Theme.line }
         contentItem: ColumnLayout {
             spacing: 12
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("供应商连接配置"); color: Theme.ink; font.pixelSize: Theme.font(17, visible) }
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("由插件定义的非秘密配置。账号、密码和令牌由系统凭据保护单独保存。"); color: Theme.muted; font.pixelSize: Theme.font(11, visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("供应商连接配置"); color: Theme.ink; font.pixelSize: Theme.settingsTitleSize(visible) }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("由插件定义的非秘密配置。账号、密码和令牌由系统凭据保护单独保存。"); color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
             ScrollView {
                 Layout.fillWidth: true; Layout.fillHeight: true; clip: true
                 TextArea { id: configEditor; objectName: "pluginConfigEditor"; color: Theme.ink; selectionColor: Theme.selectionBg; selectedTextColor: Theme.selectionText; selectByMouse: true; font.family: "Consolas"; wrapMode: TextEdit.Wrap; background: Rectangle { color: Theme.bg; radius: 8 } }
             }
-            RowLayout { Layout.fillWidth: true; Item { Layout.fillWidth: true } ActionButton { text: I18n.t("取消"); quiet: true; onClicked: configDialog.close() } ActionButton { text: I18n.t("保存配置"); primary: true; onClicked: { if (root.manager.saveConfig(root.currentId, configEditor.text)) configDialog.close() } } }
+            RowLayout { Layout.fillWidth: true; Item { Layout.fillWidth: true } SettingsAction { text: I18n.t("取消"); quiet: true; onClicked: configDialog.close() } SettingsAction { text: I18n.t("保存配置"); primary: true; onClicked: { if (root.manager.saveConfig(root.currentId, configEditor.text)) configDialog.close() } } }
         }
     }
     Popup {
@@ -553,11 +559,11 @@ Column {
         background: Rectangle { radius: 14; color: Theme.surface; border.color: Theme.line }
         contentItem: ColumnLayout {
             spacing: 16
-            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("模型设置"); color: Theme.ink; font.pixelSize: Theme.font(17, visible) }
+            Text { font.family: Theme.fontFamily; textFormat: Text.PlainText; text: I18n.t("模型设置"); color: Theme.ink; font.pixelSize: Theme.settingsTitleSize(visible) }
             ScrollView { Layout.fillWidth: true; Layout.fillHeight: true; contentWidth: availableWidth; clip: true
                 ProviderModels { id: modelsEditor; width: parent.width; fixedModels: true; providerId: root.currentId }
             }
-            RowLayout { Layout.fillWidth: true; Item { Layout.fillWidth: true } ActionButton { text: I18n.t("取消"); quiet: true; onClicked: modelsDialog.close() } ActionButton { objectName: "savePluginModelsButton"; text: I18n.t("保存模型设置"); primary: true; onClicked: { if (root.manager.saveModels(root.currentId, modelsEditor.json())) modelsDialog.close() } } }
+            RowLayout { Layout.fillWidth: true; Item { Layout.fillWidth: true } SettingsAction { text: I18n.t("取消"); quiet: true; onClicked: modelsDialog.close() } SettingsAction { objectName: "savePluginModelsButton"; text: I18n.t("保存模型设置"); primary: true; onClicked: { if (root.manager.saveModels(root.currentId, modelsEditor.json())) modelsDialog.close() } } }
         }
     }
 }

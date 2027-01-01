@@ -11,7 +11,7 @@ work = tempfile.TemporaryDirectory(prefix="umeko-cua-settings-")
 os.environ.update(UMEKO_DATA_DIR=work.name, PI_CODING_AGENT_DIR=str(Path(work.name) / "agent"),
                   UMEKO_LANGUAGE="zh", QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
 from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy, QTest
 from main import create_application
 
 app, engine, backend = create_application()
@@ -113,10 +113,16 @@ try:
         window.grabWindow().save(str(ROOT / "build/cua-installed.png"))
     if sys.platform == "darwin":
         from app import computer_use_permissions as permissions
+        def refresh_permissions():
+            # The permission probe completes asynchronously.
+            checked = QSignalSpy(backend.computerUsePermissionsChecked)
+            click("cuaPermissionsRefresh")
+            assert checked.count() or checked.wait(5000)
+
         with patch.object(permissions, "check_permissions") as probe, patch.object(permissions, "open_settings") as open_pane:
             probe.return_value = {"accessibility": "granted", "screenCapture": "missing"}
             open_pane.return_value = True
-            click("cuaPermissionsRefresh")
+            refresh_permissions()
             assert find("cuaPermissionState_accessibility").property("text") == "已授权"
             assert find("cuaPermissionState_screenCapture").property("text") == "未授权"
             click("cuaPermissionOpen_accessibility")
@@ -126,7 +132,7 @@ try:
             open_pane.assert_called_with("screenCapture")
             assert find("cuaPermissions").property("openFailed")
             probe.return_value = {"accessibility": "unknown", "screenCapture": "unsupported"}
-            click("cuaPermissionsRefresh")
+            refresh_permissions()
             assert find("cuaPermissionState_accessibility").property("text") == "无法检测"
             assert not find("cuaPermissionOpen_screenCapture").isVisible()
             assert probe.call_count == 2
@@ -156,6 +162,7 @@ try:
     assert "Remote" in find("cuaScopeHelp").property("help")
     assert find("browserUseStatus").property("text") == ("Read-only" if backend.webviewAvailable else "Not ready")
     click("cuaManage")
+    idle()
     assert find("verifyLocalAsset_umeko-cua").isVisible()
     # Exercise the dedicated Check updates action without contacting a live service.
     installed = manager.paths("umeko-cua")["entry"]

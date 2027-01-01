@@ -24,8 +24,9 @@ SectionCard {
     ColumnLayout {
         width: parent.width
         spacing: 8
-        Text { text: I18n.t("命令行工具"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
+        Text { text: I18n.t("命令行工具"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(); font.weight: Font.DemiBold }
         Switch {
+            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
             objectName: "desktopPowerShellEnabled"
             text: I18n.t("允许 Agent 使用 PowerShell")
             checked: backend.desktopSettings.powerShellEnabled
@@ -35,6 +36,7 @@ SectionCard {
             }
         }
         Switch {
+            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
             id: preferGitBash
             objectName: "preferGitBash"
             text: I18n.t("仅使用 Git for Windows 提供的 Bash")
@@ -48,7 +50,7 @@ SectionCard {
             text: I18n.t("默认优先使用 Git Bash，自动跳过 WSL 启动器。开启后可指定 bash.exe 的完整路径，留空则自动查找。")
                   + "<br><a href=\"" + card.downloadUrl + "\">" + I18n.t("下载 Git for Windows") + "</a>"
             color: Theme.muted; linkColor: Theme.accent
-            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
             onLinkActivated: url => { if (url === card.downloadUrl) Qt.openUrlExternally(url) }
             HoverHandler { cursorShape: parent.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor }
         }
@@ -72,11 +74,11 @@ SectionCard {
                   : card.checkResult.status === "available" ? I18n.t("Git Bash 可用") + "\n" + card.checkResult.path
                   : card.checkResult.status === "missing" ? I18n.t("找不到 Git Bash，请检查路径或安装 Git for Windows。")
                   : I18n.t("找到了 bash.exe，但无法运行。请检查 Git for Windows 的安装。")
-            color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+            color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
         }
         RowLayout {
             Layout.alignment: Qt.AlignRight
-            ActionButton {
+            SettingsAction {
                 objectName: "checkGitBash"
                 text: I18n.t("检查 Git Bash")
                 enabled: !card.checking
@@ -86,7 +88,7 @@ SectionCard {
                     card.checkRequest = backend.checkGitBash(card.checkedPath)
                 }
             }
-            ActionButton {
+            SettingsAction {
                 objectName: "saveGitBashSettings"
                 text: I18n.t("保存")
                 enabled: preferGitBash.checked !== backend.desktopSettings.preferGitBash

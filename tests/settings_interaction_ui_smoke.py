@@ -33,7 +33,8 @@ def click(item):
 def reveal(item):
     QTest.qWait(100)
     y=item.mapToItem(flick,QPointF(0,0)).y()+flick.property('contentY')
-    flick.setProperty('contentY',max(0,min(y-80,flick.property('contentHeight')-flick.height())))
+    # Leave one full wheel step below the editor even on shorter settings pages.
+    flick.setProperty('contentY',max(0,min(y-flick.height()/4,flick.property('contentHeight')-flick.height())))
     QTest.qWait(100)
 def wheel(item,y=-120,x=0):
     pos=QPointF(center(item));event=QWheelEvent(pos,QPointF(window.mapToGlobal(pos.toPoint())),QPoint(),QPoint(x,y),Qt.NoButton,Qt.NoModifier,Qt.NoScrollPhase,False)

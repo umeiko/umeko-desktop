@@ -39,8 +39,8 @@ PidPopup {
         ColumnLayout {
             id: removalContent
             width: parent.width; spacing: 18
-            Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: I18n.t("删除角色") + " · " + (root.removal.name || ""); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Theme.ink; font.pixelSize: Theme.font(15, visible) }
-            Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: I18n.t("删除当前角色后，将恢复八奈见。原始 ZIP 文件会保留。"); wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.font(12, visible) }
+            Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: I18n.t("删除角色") + " · " + (root.removal.name || ""); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible) }
+            Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: I18n.t("删除当前角色后，将恢复八奈见。原始 ZIP 文件会保留。"); wrapMode: Text.Wrap; color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible) }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
@@ -58,7 +58,7 @@ PidPopup {
         RowLayout {
             id: heading
             Layout.fillWidth: true
-            Text { font.family: Theme.fontFamily; text: I18n.t(root.roleMode ? "子智能体形象" : "主角色"); color: Theme.ink; font.pixelSize: Theme.font(18, visible); font.weight: Font.DemiBold; Layout.fillWidth: true }
+            Text { font.family: Theme.fontFamily; text: I18n.t(root.roleMode ? "子智能体形象" : "主角色"); color: Theme.ink; font.pixelSize: Theme.settingsTitleSize(visible); font.weight: Font.DemiBold; Layout.fillWidth: true }
             ActionButton { objectName: "closeCharacterDialog"; glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: root.close() }
         }
         RowLayout {
@@ -71,17 +71,17 @@ PidPopup {
             id: disableCharacter; objectName: "disableCharacter"
             visible: !root.roleMode; text: I18n.t("不启用")
             checked: !Character.personalityEnabled
-            font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible)
+            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
             palette.windowText: Theme.ink; palette.buttonText: Theme.ink; palette.highlight: Theme.accent
             onToggled: { backend.setCharacterEnabled(!checked); checked = Qt.binding(() => !Character.personalityEnabled) }
         }
-        Text { font.family: Theme.fontFamily; id: description; text: I18n.t(!Character.personalityEnabled ? "使用简洁机器人和系统提示，保留原有角色设置。" : root.roleMode ? "选择一个槽位，再点击形象。全局智能体可在创建时单独选择。" : "独立于主题，即时切换形象与互动台词。"); color: Theme.muted; font.pixelSize: Theme.font(12, visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
+        Text { font.family: Theme.fontFamily; id: description; text: I18n.t(!Character.personalityEnabled ? "使用简洁机器人和系统提示，保留原有角色设置。" : root.roleMode ? "选择一个槽位，再点击形象。全局智能体可在创建时单独选择。" : "独立于主题，即时切换形象与互动台词。"); color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible); Layout.fillWidth: true; wrapMode: Text.Wrap }
         ComboBox {
             id: roleSlot; objectName: "subagentCharacterSlot"; visible: root.roleMode
             Layout.fillWidth: true
             implicitHeight: Theme.control(42); leftPadding: 12; rightPadding: 32
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(12, visible)
+            font.pixelSize: Theme.settingsMetaSize(visible)
             model: [0, 1, 2, 3]
             displayText: (currentIndex + 1) + " · " + I18n.t(Character.role(currentIndex).name || "")
             contentItem: Text { text: roleSlot.displayText; color: Theme.ink; font: roleSlot.font; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
@@ -108,7 +108,7 @@ PidPopup {
                 height: Math.max(Theme.control(36), font.pixelSize + 14)
                 text: (index + 1) + " · " + I18n.t(Character.role(index).name || "")
                 highlighted: roleSlot.highlightedIndex === index
-                contentItem: Text { font.family: Theme.fontFamily; text: roleDelegate.text; color: Theme.ink; font.pixelSize: Theme.font(12, visible); verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
+                contentItem: Text { font.family: Theme.fontFamily; text: roleDelegate.text; color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible); verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
                 background: Rectangle { radius: 5; color: roleDelegate.highlighted ? Theme.accentBg : "transparent" }
             }
         }
@@ -154,8 +154,8 @@ PidPopup {
                         }
                         RowLayout {
                             Layout.fillWidth: true; spacing: 4
-                            Text { font.family: Theme.fontFamily; text: I18n.t(entry.modelData.name); textFormat: Text.PlainText; color: Theme.ink; font.pixelSize: Theme.font(12, visible); elide: Text.ElideRight; Layout.fillWidth: true }
-                            Text { font.family: Theme.fontFamily; visible: entry.modelData.builtin; text: I18n.t("内置"); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
+                            Text { font.family: Theme.fontFamily; text: I18n.t(entry.modelData.name); textFormat: Text.PlainText; color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible); elide: Text.ElideRight; Layout.fillWidth: true }
+                            Text { font.family: Theme.fontFamily; visible: entry.modelData.builtin; text: I18n.t("内置"); color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible) }
                             ActionButton { objectName: "deleteCharacter_" + entry.modelData.id; visible: !root.roleMode && !entry.modelData.builtin; glyph: "trash"; quiet: true; destructive: true; implicitWidth: 24; implicitHeight: 24; hint: I18n.t("删除角色"); onClicked: { root.removal = entry.modelData; confirmRemoval.open() } }
                         }
                     }

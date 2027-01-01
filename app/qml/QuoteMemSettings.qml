@@ -5,7 +5,7 @@ import QtQuick.Layouts
 Column {
     id: root
     objectName: "quoteMemSettings"
-    spacing: 16
+    spacing: Theme.space(8)
     signal openEmbeddingSettings()
     readonly property var memory: backend.quoteMem
     readonly property var hub: status.defaultEmbedding || ({})
@@ -45,12 +45,17 @@ Column {
         return false
     }
 
+    component FieldLabel: Caption {
+        color: Theme.settingsInk
+        font.pixelSize: Theme.settingsBodySize()
+    }
+
     component Caption: Text {
         Layout.fillWidth: true
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.font(12)
+        font.pixelSize: Theme.settingsMetaSize()
         color: Theme.muted
     }
     component Title: RowLayout {
@@ -65,7 +70,7 @@ Column {
             Layout.minimumWidth: 0
             text: heading.text
             color: Theme.ink
-            font.pixelSize: Theme.font(14)
+            font.pixelSize: Theme.settingsBodySize()
             font.weight: Font.DemiBold
         }
         HelpButton {
@@ -82,13 +87,13 @@ Column {
         required property bool installed
         Layout.fillWidth: true
         spacing: 12
-        Caption { text: parent.title; color: Theme.ink; font.pixelSize: Theme.font(13) }
+        Caption { text: parent.title; color: Theme.ink; font.pixelSize: Theme.settingsBodySize() }
         Text {
             text: !root.assets.platform ? I18n.t("正在检查…") : parent.installed ? I18n.t("已安装") : I18n.t("未安装")
             color: parent.installed ? Theme.accent : Theme.muted
-            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
         }
-        ActionButton {
+        SettingsAction {
             objectName: "quoteMemCheckUpdate-" + parent.capability
             visible: parent.capability === "quotemem" && root.supported
             enabled: !root.assets.busy
@@ -96,7 +101,7 @@ Column {
             glyph: "refresh"
             onClicked: root.assets.checkQuoteMemUpdate()
         }
-        ActionButton {
+        SettingsAction {
             objectName: "manage-" + parent.capability
             enabled: root.supported
             text: parent.installed ? I18n.t("管理") : I18n.t("去下载")
@@ -154,166 +159,167 @@ Column {
                 : I18n.t("所选模型会收到对话文本，提炼并审核记忆。使用付费 API 可能产生费用。")
                   + (route.custom ? "" : "\n\n" + I18n.t("Umeko 模型网关仅在本机开放，自动映射专用 ID。"))
         }
-        RowLayout {
+        GridLayout {
+            id: routeFields
             Layout.fillWidth: true
-            spacing: 12
-            ColumnLayout {
-                Layout.preferredWidth: root.width * .36
-                Layout.fillWidth: true
-                spacing: 5
-                Caption { text: I18n.t("供应商") }
-                Picker {
-                    id: source
-                    objectName: "quoteMem-" + route.roleName + "-source"
-                    Accessible.name: route.title + " " + I18n.t("供应商")
-                    Layout.fillWidth: true
-                    plainText: true
-                    model: route.choices
-                    textRole: "label"
-                    currentIndex: route.choices.findIndex(p => p.source === route.sourceId
-                        && (!route.fixedModel || p.id === route.providerId))
-                    displayText: currentIndex >= 0 ? currentText
-                               : route.providerId ? I18n.t("供应商已变更，请重新选择") : I18n.t("选择供应商")
-                    onActivated: index => route.chooseProvider(index)
-                    Connections {
-                        target: source.popup
-                        function onAboutToShow() { route.accounts = root.memory.providers(route.roleName) }
+            columns: width >= Theme.control(420) ? 2 : 1
+            readonly property real fieldWidth: columns === 1 ? width : Math.min(Theme.control(370), width * .62)
+            columnSpacing: 12
+            rowSpacing: Theme.space(12)
+            FieldLabel { text: I18n.t("供应商") }
+            SettingsPicker {
+                id: source
+                objectName: "quoteMem-" + route.roleName + "-source"
+                Accessible.name: route.title + " " + I18n.t("供应商")
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                Layout.preferredWidth: routeFields.fieldWidth
+                Layout.maximumWidth: routeFields.fieldWidth
+                plainText: true
+                model: route.choices
+                textRole: "label"
+                currentIndex: route.choices.findIndex(p => p.source === route.sourceId
+                    && (!route.fixedModel || p.id === route.providerId))
+                displayText: currentIndex >= 0 ? currentText
+                           : route.providerId ? I18n.t("供应商已变更，请重新选择") : I18n.t("选择供应商")
+                onActivated: index => route.chooseProvider(index)
+                Connections {
+                    target: source.popup
+                    function onAboutToShow() { route.accounts = root.memory.providers(route.roleName) }
+                }
+            }
+            FieldLabel { text: I18n.t("模型 ID") }
+            SettingsField {
+                id: modelId
+                visible: route.custom
+                objectName: "quoteMem-" + route.roleName + "-model"
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                Layout.preferredWidth: routeFields.fieldWidth
+                Layout.maximumWidth: routeFields.fieldWidth
+                placeholderText: I18n.t("输入模型 ID")
+                Accessible.name: route.title + " " + I18n.t("模型 ID")
+                Component.onCompleted: text = root.saved[route.roleName + "Model"]
+            }
+            SettingsPicker {
+                id: ids
+                visible: !route.custom
+                enabled: route.fixedModel && !!route.providerId && source.currentIndex >= 0
+                objectName: "quoteMem-" + route.roleName + "-modelId"
+                Accessible.name: route.title + " " + I18n.t("模型 ID")
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                Layout.preferredWidth: routeFields.fieldWidth
+                Layout.maximumWidth: routeFields.fieldWidth
+                plainText: true
+                model: enabled ? root.memory.modelIds(route.roleName, route.providerId) : []
+                currentIndex: route.selected ? model.indexOf(route.selected) : -1
+                displayText: route.fixedModel ? route.selected || I18n.t("选择模型 ID")
+                           : root.useHaidass ? "Qwen3-Embedding-0.6B" : root.hub.model || I18n.t("未选择模型")
+                indicator.visible: enabled
+                onActivated: index => { if (index >= 0) route.selected = model[index] }
+                function choose(value) {
+                    if (!value) return
+                    route.selected = value
+                    popup.close()
+                }
+                popup: Popup {
+                    id: menu
+                    padding: 7
+                    focus: true
+                    width: ids.width
+                    margins: 8
+                    height: 64 + Math.min(5, Math.max(1, list.count)) * Theme.control(36)
+                    y: ids.height + 5
+                    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                    background: Rectangle { color: Theme.surface; radius: 9; border.color: Theme.line }
+                    onOpened: {
+                        search.forceActiveFocus()
+                        if (list.count) {
+                            list.currentIndex = Math.max(0, ids.currentIndex)
+                            list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+                        }
+                    }
+                    onClosed: search.clear()
+                    contentItem: ColumnLayout {
+                        spacing: 6
+                        SettingsField {
+                            id: search
+                            objectName: "quoteMem-" + route.roleName + "-search"
+                            Layout.fillWidth: true
+                            placeholderText: I18n.t("搜索模型 ID…")
+                            onTextChanged: {
+                                list.currentIndex = list.count ? 0 : -1
+                                list.positionViewAtBeginning()
+                            }
+                            Keys.onPressed: event => {
+                                if (inputMethodComposing) return
+                                if (event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
+                                    list.currentIndex = Math.min(list.count - 1, Math.max(0,
+                                        list.currentIndex + (event.key === Qt.Key_Down ? 1 : -1)))
+                                    event.accepted = true
+                                }
+                            }
+                            onAccepted: ids.choose(list.model[list.currentIndex])
+                        }
+                        Caption {
+                            visible: !list.count
+                            text: ids.count ? I18n.t("没有匹配的模型") : I18n.t("此供应商暂无可用模型")
+                        }
+                        ListView {
+                            id: list
+                            objectName: "quoteMem-" + route.roleName + "-results"
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            clip: true
+                            highlightMoveDuration: 0
+                            boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                            model: {
+                                if (!menu.visible) return []
+                                const q = search.text.trim().toLowerCase()
+                                return q ? ids.model.filter(id => id.toLowerCase().includes(q)) : ids.model
+                            }
+                            delegate: ItemDelegate {
+                                id: option
+                                required property string modelData
+                                width: ListView.view.width
+                                height: Theme.control(36)
+                                text: modelData
+                                Accessible.name: modelData
+                                onClicked: ids.choose(modelData)
+                                background: Rectangle {
+                                    radius: 6
+                                    color: option.hovered || option.ListView.isCurrentItem ? Theme.accentBg : "transparent"
+                                }
+                                contentItem: Text {
+                                    text: option.modelData
+                                    textFormat: Text.PlainText
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.settingsBodySize()
+                                    color: option.modelData === route.selected ? Theme.accent : Theme.ink
+                                    elide: Text.ElideMiddle
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
+                        }
                     }
                 }
             }
-            ColumnLayout {
-                Layout.preferredWidth: root.width * .54
-                Layout.fillWidth: true
-                spacing: 5
-                Caption { text: I18n.t("模型 ID") }
-                InputField {
-                    id: modelId
-                    visible: route.custom
-                    objectName: "quoteMem-" + route.roleName + "-model"
-                    Layout.fillWidth: true
-                    placeholderText: I18n.t("输入模型 ID")
-                    Accessible.name: route.title + " " + I18n.t("模型 ID")
-                    Component.onCompleted: text = root.saved[route.roleName + "Model"]
-                }
-                Picker {
-                    id: ids
-                    visible: !route.custom
-                    enabled: route.fixedModel && !!route.providerId && source.currentIndex >= 0
-                    objectName: "quoteMem-" + route.roleName + "-modelId"
-                    Accessible.name: route.title + " " + I18n.t("模型 ID")
-                    Layout.fillWidth: true
-                    plainText: true
-                    model: enabled ? root.memory.modelIds(route.roleName, route.providerId) : []
-                    currentIndex: route.selected ? model.indexOf(route.selected) : -1
-                    displayText: route.fixedModel ? route.selected || I18n.t("选择模型 ID")
-                               : root.useHaidass ? "Qwen3-Embedding-0.6B" : root.hub.model || I18n.t("未选择模型")
-                    indicator.visible: enabled
-                    onActivated: index => { if (index >= 0) route.selected = model[index] }
-                    function choose(value) {
-                        if (!value) return
-                        route.selected = value
-                        popup.close()
-                    }
-                    popup: Popup {
-                        id: menu
-                        padding: 7
-                        focus: true
-                        width: ids.width
-                        margins: 8
-                        height: 64 + Math.min(5, Math.max(1, list.count)) * Theme.control(36)
-                        y: ids.height + 5
-                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
-                        background: Rectangle { color: Theme.surface; radius: 9; border.color: Theme.line }
-                        onOpened: {
-                            search.forceActiveFocus()
-                            if (list.count) {
-                                list.currentIndex = Math.max(0, ids.currentIndex)
-                                list.positionViewAtIndex(list.currentIndex, ListView.Contain)
-                            }
-                        }
-                        onClosed: search.clear()
-                        contentItem: ColumnLayout {
-                            spacing: 6
-                            InputField {
-                                id: search
-                                objectName: "quoteMem-" + route.roleName + "-search"
-                                Layout.fillWidth: true
-                                placeholderText: I18n.t("搜索模型 ID…")
-                                onTextChanged: {
-                                    list.currentIndex = list.count ? 0 : -1
-                                    list.positionViewAtBeginning()
-                                }
-                                Keys.onPressed: event => {
-                                    if (inputMethodComposing) return
-                                    if (event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
-                                        list.currentIndex = Math.min(list.count - 1, Math.max(0,
-                                            list.currentIndex + (event.key === Qt.Key_Down ? 1 : -1)))
-                                        event.accepted = true
-                                    }
-                                }
-                                onAccepted: ids.choose(list.model[list.currentIndex])
-                            }
-                            Caption {
-                                visible: !list.count
-                                text: ids.count ? I18n.t("没有匹配的模型") : I18n.t("此供应商暂无可用模型")
-                            }
-                            ListView {
-                                id: list
-                                objectName: "quoteMem-" + route.roleName + "-results"
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                clip: true
-                                highlightMoveDuration: 0
-                                boundsBehavior: Flickable.StopAtBounds
-                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                                model: {
-                                    if (!menu.visible) return []
-                                    const q = search.text.trim().toLowerCase()
-                                    return q ? ids.model.filter(id => id.toLowerCase().includes(q)) : ids.model
-                                }
-                                delegate: ItemDelegate {
-                                    id: option
-                                    required property string modelData
-                                    width: ListView.view.width
-                                    height: Theme.control(36)
-                                    text: modelData
-                                    Accessible.name: modelData
-                                    onClicked: ids.choose(modelData)
-                                    background: Rectangle {
-                                        radius: 6
-                                        color: option.hovered || option.ListView.isCurrentItem ? Theme.accentBg : "transparent"
-                                    }
-                                    contentItem: Text {
-                                        text: option.modelData
-                                        textFormat: Text.PlainText
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.font(12)
-                                        color: option.modelData === route.selected ? Theme.accent : Theme.ink
-                                        elide: Text.ElideMiddle
-                                        verticalAlignment: Text.AlignVCenter
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        ColumnLayout {
-            visible: route.custom
-            Layout.fillWidth: true
-            spacing: 8
-            InputField {
+            FieldLabel { visible: route.custom; text: "Base URL" }
+            SettingsField {
                 id: address
+                visible: route.custom
+                Layout.maximumWidth: routeFields.fieldWidth
                 objectName: "quoteMem-" + route.roleName + "-url"
                 Layout.fillWidth: true
-                placeholderText: "Base URL   https://api.example.com/v1"
+                placeholderText: "https://api.example.com/v1"
                 Accessible.name: "Base URL"
                 Component.onCompleted: text = root.saved[route.roleName + "Url"]
             }
+            FieldLabel { visible: route.custom; text: "API Key" }
             RowLayout {
+                visible: route.custom
                 Layout.fillWidth: true
-                InputField {
+                Layout.maximumWidth: routeFields.fieldWidth
+                SettingsField {
                     id: secret
                     objectName: "quoteMem-" + route.roleName + "-key"
                     Layout.fillWidth: true
@@ -321,7 +327,7 @@ Column {
                     placeholderText: route.keySaved ? I18n.t("已保存 API Key，留空保留") : "API Key"
                     Accessible.name: "API Key"
                 }
-                ActionButton {
+                SettingsAction {
                     visible: route.keySaved || route.clearKey
                     text: route.clearKey ? I18n.t("撤销清除") : I18n.t("清除密钥")
                     onClicked: { secret.clear(); route.clearKey = !route.clearKey }
@@ -333,7 +339,7 @@ Column {
     SectionCard {
         width: parent.width
         contentItem: ColumnLayout {
-            spacing: 10
+            spacing: Theme.space(13)
             RowLayout {
                 Layout.fillWidth: true
                 Title {
@@ -347,7 +353,7 @@ Column {
                     wrapMode: Text.Wrap
                     text: root.phase
                     color: root.status.phase === "ready" ? Theme.accent : Theme.muted
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
                 }
                 Toggle {
                     id: enabledToggle
@@ -389,7 +395,8 @@ Column {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 12
-                ActionButton {
+                Item { Layout.fillWidth: true }
+                SettingsAction {
                     objectName: "quoteMemServiceAction"
                     text: I18n.t("打开 QuoteMem 管理页")
                     glyph: "external-link"
@@ -397,7 +404,7 @@ Column {
                     enabled: root.status.phase === "ready"
                     onClicked: root.memory.openConsole()
                 }
-                ActionButton {
+                SettingsAction {
                     visible: root.status.phase === "failed"
                     objectName: "quoteMemRestart"
                     text: I18n.t("重新启动")
@@ -407,9 +414,10 @@ Column {
         }
     }
     SectionCard {
+        objectName: "quoteMemAssets"
         width: parent.width
         contentItem: ColumnLayout {
-            spacing: 10
+            spacing: Theme.space(13)
             RowLayout {
                 Layout.fillWidth: true
                 Title {
@@ -417,7 +425,7 @@ Column {
                     helpId: "quoteMemComponentsHelp"
                     help: I18n.t("QuoteMem 在本机管理记忆。使用本地向量检索时还需下载嵌入模型。已启用的服务会在组件就绪后自动启动。")
                 }
-                ActionButton {
+                SettingsAction {
                     objectName: "quoteMemDownload"
                     visible: root.supported && root.missing
                     enabled: !root.downloading && root.missingBytes > 0
@@ -471,12 +479,12 @@ Column {
                         return ""
                     }
                 }
-                ActionButton {
+                SettingsAction {
                     visible: root.update.manual
                     text: I18n.t("发布说明")
                     onClicked: backend.openConversationUrl("https://github.com/QuoteMem/QuoteMem/releases/tag/v" + root.update.available)
                 }
-                ActionButton {
+                SettingsAction {
                     objectName: "quoteMemInstallUpdate"
                     visible: !!root.update.available && !root.update.updating
                     enabled: !root.assets.busy
@@ -507,6 +515,7 @@ Column {
         }
     }
     SectionCard {
+        objectName: "quoteMemRoutes"
         width: parent.width
         contentItem: ColumnLayout {
             spacing: 15
@@ -518,6 +527,7 @@ Column {
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
             ModelRoute {
                 id: embedding
+                objectName: "quoteMemVectors"
                 roleName: "embed"
                 title: I18n.t("向量检索")
             }
@@ -532,7 +542,7 @@ Column {
                           ? I18n.t("QuoteMem 仅支持 1024 或 2048 维，请调整默认维度或换用其他模型。")
                           : root.hub.providerName + " · " + root.hub.dimensions
                 }
-                ActionButton {
+                SettingsAction {
                     objectName: "quoteMemEmbeddingSettings"
                     text: I18n.t("设置默认嵌入模型")
                     onClicked: root.openEmbeddingSettings()
@@ -541,19 +551,27 @@ Column {
             RowLayout {
                 visible: embedding.custom || embedding.fixedModel
                 Layout.fillWidth: true
-                Caption { text: I18n.t("向量维度") }
-                Picker {
+                FieldLabel { text: I18n.t("向量维度") }
+                SettingsPicker {
                     id: dims
                     model: ["1024", "2048"]
                     Component.onCompleted: currentIndex = root.saved.dimensions === 2048 ? 1 : 0
                 }
-                Caption { visible: embedding.custom; text: I18n.t("发送 dimensions 参数"); horizontalAlignment: Text.AlignRight }
-                Toggle { id: sendDims; visible: embedding.custom; Component.onCompleted: checked = root.saved.sendDimensions }
+            }
+            RowLayout {
+                visible: embedding.custom
+                Layout.fillWidth: true
+                FieldLabel { text: I18n.t("发送 dimensions 参数") }
+                Toggle {
+                    id: sendDims
+                    Accessible.name: I18n.t("发送 dimensions 参数")
+                    Component.onCompleted: checked = root.saved.sendDimensions
+                }
             }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                ActionButton {
+                SettingsAction {
                     objectName: "quoteMemSave"
                     primary: true
                     text: I18n.t("保存配置")

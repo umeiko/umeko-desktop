@@ -173,6 +173,9 @@ try:
         pinned = find("settingsReturnToUmeko")
         nav = find("settingsNavScroll")
         assert pinned.isVisible() and nav.y() + nav.height() < pinned.y()
+        arrow = find("settingsReturnArrow")
+        assert arrow.isVisible() and arrow.property("name") == "arrow-left"
+        assert pinned.mapRectToScene(pinned.boundingRect()).contains(arrow.mapRectToScene(arrow.boundingRect()))
         position = pinned.y()
         nav.setProperty("contentY", max(0, nav.property("contentHeight") - nav.height()))
         QTest.qWait(60)
@@ -188,7 +191,7 @@ try:
         assert state.draft == "Unsent fixture draft" and len(state.messages) == 2
         state.phase = "idle"
         backend.chatChanged.emit()
-        click("settingsReturnToUmeko")
+        click("settingsReturnArrow")
         assert window.property("page") == "chat" and sidebar.width() == 346
         assert backend._view is state and state.draft == "Unsent fixture draft"
         click("toggleSidebarButton")

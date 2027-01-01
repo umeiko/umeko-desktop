@@ -30,7 +30,7 @@ ColumnLayout {
 
     Text {
         text: I18n.t("模型"); color: Theme.ink
-        font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible); font.weight: Font.DemiBold
+        font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold
     }
     Repeater {
         model: root.models
@@ -43,9 +43,9 @@ ColumnLayout {
                 Layout.fillWidth: true
                 text: catalogRow ? catalogRow.name : modelData
                 textFormat: Text.PlainText; elide: Text.ElideRight
-                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
             }
-            ActionButton {
+            SettingsAction {
                 objectName: "removeGenerationModel_" + index
                 glyph: "trash"; quiet: true; hint: I18n.t("移除模型")
                 Accessible.name: hint
@@ -63,13 +63,13 @@ ColumnLayout {
             Accessible.name: I18n.t("模型 ID")
             onAccepted: root.addModel()
         }
-        Picker {
+        SettingsPicker {
             id: modelChoices; objectName: "generationModelCatalog"
             visible: root.fixedCatalog; Layout.fillWidth: true
             model: root.available.map(row => row.name)
             Accessible.name: I18n.t("模型")
         }
-        ActionButton {
+        SettingsAction {
             objectName: "addGenerationModel"; glyph: "plus"; text: I18n.t("添加模型")
             enabled: root.fixedCatalog ? root.available.length > 0
                 : newModel.text.trim().length > 0 && !root.models.includes(newModel.text.trim())

@@ -41,7 +41,7 @@ SectionCard {
         Text {
             Layout.fillWidth: true
             text: I18n.t("编辑 User-Agent 与其他模型请求头")
-            color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold; wrapMode: Text.Wrap
+            color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(); font.weight: Font.DemiBold; wrapMode: Text.Wrap
         }
         ColumnLayout {
             Layout.fillWidth: true; spacing: 16
@@ -49,12 +49,12 @@ SectionCard {
             Text {
                 Layout.fillWidth: true
                 text: I18n.t("用于内置 OpenAI / Anthropic 的聊天、模型探测与媒体生成请求。插件自行管理请求头。")
-                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
+                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(); wrapMode: Text.Wrap
             }
             Text {
                 Layout.fillWidth: true
                 text: I18n.t("{{apiKey}} 会使用当前供应商的密钥。关闭开关后，该字段不会发送。")
-                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
+                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(); wrapMode: Text.Wrap
             }
             Repeater {
                 model: rows
@@ -78,16 +78,16 @@ SectionCard {
                             Text {
                                 Layout.fillWidth: true
                                 text: rowCard.headerId === "authorization" ? "OpenAI" : ["x-api-key","anthropic-version"].indexOf(rowCard.headerId) >= 0 ? "Anthropic" : I18n.t("所有内置请求")
-                                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
+                                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
                             }
-                            Text { text: rowCard.headerEnabled ? I18n.t("发送") : I18n.t("不发送"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11) }
+                            Text { text: rowCard.headerEnabled ? I18n.t("发送") : I18n.t("不发送"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize() }
                             Toggle {
                                 objectName: "requestHeaderEnabled_" + rowCard.headerId
                                 checked: rowCard.headerEnabled
                                 Accessible.name: I18n.t("发送请求头") + " " + rowCard.headerName
                                 onClicked: { rows.setProperty(rowCard.index, "headerEnabled", checked); root.dirty = true; root.feedback = "" }
                             }
-                            ActionButton {
+                            SettingsAction {
                                 objectName: "deleteRequestHeader_" + rowCard.headerId
                                 visible: !rowCard.builtin; glyph: "trash"; quiet: true
                                 Accessible.name: I18n.t("删除请求头")
@@ -116,18 +116,18 @@ SectionCard {
             }
             Flow {
                 Layout.fillWidth: true; spacing: 10
-                ActionButton {
+                SettingsAction {
                     objectName: "addRequestHeader"; text: I18n.t("添加字段"); glyph: "plus"; quiet: true
                     enabled: rows.count < 32
                     onClicked: { rows.append({headerId:"custom-" + Date.now() + "-" + rows.count, headerName:"", headerValue:"", headerEnabled:true}); root.dirty = true; root.feedback = "" }
                 }
-                ActionButton { objectName: "restoreRequestHeaders"; text: I18n.t("恢复默认"); quiet: true; onClicked: root.save(true) }
+                SettingsAction { objectName: "restoreRequestHeaders"; text: I18n.t("恢复默认"); quiet: true; onClicked: root.save(true) }
             }
-            Text { visible: root.feedback.length > 0; text: root.feedback; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); Accessible.role: Accessible.AlertMessage }
+            Text { visible: root.feedback.length > 0; text: root.feedback; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(); Accessible.role: Accessible.AlertMessage }
             Flow {
                 Layout.fillWidth: true; spacing: 10
-                ActionButton { objectName: "saveRequestHeaders"; text: I18n.t("保存请求头"); primary: true; enabled: root.dirty; onClicked: root.save(false) }
-                ActionButton { objectName: "discardRequestHeaderChanges"; text: I18n.t("撤销修改"); quiet: true; enabled: root.dirty; onClicked: { root.load(true); root.feedback = "" } }
+                SettingsAction { objectName: "saveRequestHeaders"; text: I18n.t("保存请求头"); primary: true; enabled: root.dirty; onClicked: root.save(false) }
+                SettingsAction { objectName: "discardRequestHeaderChanges"; text: I18n.t("撤销修改"); quiet: true; enabled: root.dirty; onClicked: { root.load(true); root.feedback = "" } }
             }
         }
     }

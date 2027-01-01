@@ -1,6 +1,17 @@
 import QtQuick
 import QtQuick.Controls
+
 Frame {
-    padding: Theme.space(24)
-    background: Rectangle { color: Theme.surfaceFill; radius: Theme.cardRadius; border.color: Theme.line }
+    // Keep label and control edges aligned, including single-switch rows.
+    padding: 0
+    topPadding: Theme.space(13)
+    bottomPadding: Theme.space(15)
+    background: Item {
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: Theme.settingsLine
+        }
+    }
 }

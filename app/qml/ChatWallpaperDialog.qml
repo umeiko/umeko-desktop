@@ -86,11 +86,11 @@ PidPopup {
             Layout.fillWidth: true
             Text {
                 Layout.fillWidth: true
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); color: Theme.ink
+                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(); color: Theme.ink
                 text: adjustment.label
             }
             Text {
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize()
                 color: adjustment.enabled ? Theme.accent : Theme.muted
                 text: adjustment.value + "%"
             }
@@ -136,7 +136,7 @@ PidPopup {
                 Text {
                     Layout.fillWidth: true
                     text: I18n.t("聊天背景"); color: Theme.ink
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(19); font.weight: Font.DemiBold
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsTitleSize(); font.weight: Font.DemiBold
                 }
                 ActionButton { glyph: "x"; quiet: true; hint: I18n.t("关闭"); Accessible.name: hint; onClicked: root.close() }
             }
@@ -162,7 +162,7 @@ PidPopup {
                             Text {
                                 Layout.fillWidth: true
                                 text: I18n.t("预览"); color: Theme.ink
-                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); font.weight: Font.DemiBold
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(); font.weight: Font.DemiBold
                             }
                             ActionButton {
                                 objectName: "wallpaperPreviewTheme"
@@ -203,14 +203,14 @@ PidPopup {
                                         id: userSample
                                         anchors.fill: parent; anchors.margins: 7
                                         text: I18n.t("看看项目有哪些改动"); color: root.previewColors.ink
-                                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                                        font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
                                         horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
                                     }
                                 }
                                 Text {
                                     Layout.fillWidth: true; Layout.topMargin: 5
                                     text: I18n.t("可以先用这条命令查看改动。"); color: root.previewColors.ink
-                                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); wrapMode: Text.Wrap
+                                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(); wrapMode: Text.Wrap
                                 }
                                 Rectangle {
                                     Layout.fillWidth: true
@@ -219,7 +219,7 @@ PidPopup {
                                     Text {
                                         id: codeSample; x: 11; anchors.verticalCenter: parent.verticalCenter
                                         text: "git status --short"; color: root.previewColors.ink
-                                        font.family: "monospace"; font.pixelSize: Theme.font(11)
+                                        font.family: "monospace"; font.pixelSize: Theme.settingsMetaSize()
                                     }
                                 }
                                 Item { Layout.fillHeight: true; Layout.minimumHeight: 4 }
@@ -230,7 +230,7 @@ PidPopup {
                                     Text {
                                         x: 11; anchors.verticalCenter: parent.verticalCenter
                                         text: I18n.t("输入消息…"); color: root.previewColors.muted
-                                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(11)
+                                        font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
                                     }
                                     Rectangle {
                                         anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
@@ -255,7 +255,7 @@ PidPopup {
                                     : root.hasCharacterImage && root.activeSource === "" ? I18n.t("默认图片 · %1").arg(I18n.t(Character.style.name))
                                     : I18n.t("默认背景")
                                 textFormat: Text.PlainText; elide: Text.ElideMiddle; color: Theme.ink
-                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
                             }
                         }
                         ActionButton {
@@ -270,7 +270,7 @@ PidPopup {
                             Layout.fillWidth: true
                             visible: root.draft.error !== ""
                             text: I18n.t(root.draft.error); color: Theme.danger
-                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(11); wrapMode: Text.Wrap
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(); wrapMode: Text.Wrap
                         }
                         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
                         RowLayout {
@@ -279,7 +279,7 @@ PidPopup {
                             Text {
                                 Layout.fillWidth: true
                                 text: I18n.t("显示方式"); color: enabled ? Theme.ink : Theme.muted
-                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize()
                             }
                             Picker {
                                 objectName: "wallpaperFit"

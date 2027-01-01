@@ -65,27 +65,27 @@ ColumnLayout {
     onVisibleChanged: if (visible && (loadedContext !== contextKey || !dirty)) load()
     RowLayout {
         Layout.fillWidth: true
-        ActionButton { objectName: "mcpGlobalTab"; text: I18n.t("全局"); quiet: root.scope !== "global"; onClicked: root.changeScope("global") }
-        ActionButton { objectName: "mcpProjectTab"; text: I18n.t("当前项目"); quiet: root.scope !== "project"; enabled: backend.workspacePath !== ""; onClicked: root.changeScope("project") }
+        SettingsAction { objectName: "mcpGlobalTab"; text: I18n.t("全局"); quiet: root.scope !== "global"; onClicked: root.changeScope("global") }
+        SettingsAction { objectName: "mcpProjectTab"; text: I18n.t("当前项目"); quiet: root.scope !== "project"; enabled: backend.workspacePath !== ""; onClicked: root.changeScope("project") }
         HelpButton { help: I18n.t('直接粘贴 Pi 原生 JSON，例如 {"mcpServers":{"tools":{"command":"node","args":["server.mjs"]}}}。支持 stdio 与 Streamable HTTP；同名项目配置优先于全局配置。保存后由 Pi 原生校验并重新连接。环境变量使用 ${NAME}。') }
         Item { Layout.fillWidth: true }
-        ActionButton { objectName: "mcpSaveButton"; text: root.scope === "project" && root.remoteProject ? I18n.t("保存到服务器") : I18n.t("保存并连接"); primary: true; enabled: !backend.mcpSaving && !root.projectBlocked; onClicked: backend.saveMcp(root.scope, editor.text) }
+        SettingsAction { objectName: "mcpSaveButton"; text: root.scope === "project" && root.remoteProject ? I18n.t("保存到服务器") : I18n.t("保存并连接"); primary: true; enabled: !backend.mcpSaving && !root.projectBlocked; onClicked: backend.saveMcp(root.scope, editor.text) }
     }
-    Text { objectName: "mcpConfigPathLabel"; font.family: Theme.fontFamily; Layout.fillWidth: true; text: backend.mcpConfigPath(root.scope, backend.workspacePath); color: Theme.muted; font.pixelSize: Theme.font(10, visible); elide: Text.ElideMiddle }
+    Text { objectName: "mcpConfigPathLabel"; font.family: Theme.fontFamily; Layout.fillWidth: true; text: backend.mcpConfigPath(root.scope, backend.workspacePath); color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible); elide: Text.ElideMiddle }
     Text {
         objectName: "mcpRemoteNote"; font.family: Theme.fontFamily; Layout.fillWidth: true; wrapMode: Text.Wrap
         visible: root.scope === "project" && root.remoteProject
         text: root.projectLoading ? I18n.t("正在读取服务器上的配置…")
               : root.projectError ? I18n.t("无法读取服务器上的 MCP 配置：") + root.projectError
               : I18n.t("服务器项目里配置的 MCP 服务器不会在这台电脑上启动；保存会写入服务器上的文件。")
-        color: root.projectError ? Theme.danger : Theme.muted; font.pixelSize: Theme.font(10, visible)
+        color: root.projectError ? Theme.danger : Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible)
     }
     InlineScrollView {
         objectName: "mcpEditorScroll"
         Layout.fillWidth: true; Layout.preferredHeight: 230; clip: true
         TextArea {
             id: editor; objectName: "mcpJsonEditor"
-            textFormat: TextEdit.PlainText; color: Theme.ink; font.family: "Consolas"; font.pixelSize: Theme.font(12, visible)
+            textFormat: TextEdit.PlainText; color: Theme.ink; font.family: "Consolas"; font.pixelSize: Theme.settingsBodySize(visible)
             selectByMouse: true; wrapMode: TextEdit.NoWrap; padding: 14; readOnly: root.projectBlocked
             placeholderText: root.scope === "project" && root.projectLoading ? I18n.t("正在读取服务器上的配置…") : I18n.t("粘贴 MCP JSON")
             background: Rectangle { radius: 8; color: Theme.bg; border.color: Theme.line }
@@ -98,16 +98,16 @@ ColumnLayout {
             Layout.fillWidth: true; spacing: 7
             RowLayout {
                 Layout.fillWidth: true
-                Text { font.family: Theme.fontFamily; text: modelData.name; color: Theme.ink; font.pixelSize: Theme.font(12, visible); font.weight: Font.Medium }
-                Text { font.family: Theme.fontFamily; text: modelData.scope === "project" ? I18n.t("项目") : I18n.t("全局"); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
-                Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: modelData.remote ? I18n.t("服务器项目配置，不在本机启动") : modelData.state; color: Theme.muted; font.pixelSize: Theme.font(10, visible); elide: Text.ElideRight }
-                ActionButton { text: I18n.t("重新连接"); glyph: "refresh"; quiet: true; enabled: !backend.busy; onClicked: backend.reconnectMcp(modelData.name) }
+                Text { font.family: Theme.fontFamily; text: modelData.name; color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.Medium }
+                Text { font.family: Theme.fontFamily; text: modelData.scope === "project" ? I18n.t("项目") : I18n.t("全局"); color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible) }
+                Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: modelData.remote ? I18n.t("服务器项目配置，不在本机启动") : modelData.state; color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible); elide: Text.ElideRight }
+                SettingsAction { text: I18n.t("重新连接"); glyph: "refresh"; quiet: true; enabled: !backend.busy; onClicked: backend.reconnectMcp(modelData.name) }
             }
             Repeater {
                 model: modelData.tools
-                Text { required property var modelData; Layout.fillWidth: true; text: modelData.name; color: Theme.muted; font.family: "Consolas"; font.pixelSize: Theme.font(10, visible); elide: Text.ElideRight }
+                Text { required property var modelData; Layout.fillWidth: true; text: modelData.name; color: Theme.muted; font.family: "Consolas"; font.pixelSize: Theme.settingsMetaSize(visible); elide: Text.ElideRight }
             }
         }
     }
-    Text { font.family: Theme.fontFamily; visible: !root.servers.length; text: I18n.t("暂无 MCP 服务器"); color: Theme.muted; font.pixelSize: Theme.font(11, visible) }
+    Text { font.family: Theme.fontFamily; visible: !root.servers.length; text: I18n.t("暂无 MCP 服务器"); color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible) }
 }

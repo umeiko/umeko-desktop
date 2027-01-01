@@ -5,7 +5,7 @@ import QtQuick.Layouts
 Column {
     id: root
     objectName: "shortcutsSettings"
-    spacing: 16
+    spacing: Theme.space(6)
     signal openAppearance()
     signal openTranscription()
 
@@ -16,62 +16,23 @@ Column {
     component GroupHeading: Text {
         property bool first: false
         width: parent.width
-        topPadding: first ? 2 : 12
-        bottomPadding: -4
-        color: Theme.muted
+        topPadding: first ? 0 : 18
+        bottomPadding: 3
+        color: Theme.settingsInk
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.font(12, visible)
+        font.pixelSize: Theme.settingsBodySize(visible)
         font.weight: Font.DemiBold
         wrapMode: Text.Wrap
-    }
-
-    component KeyCap: Rectangle {
-        required property string label
-        implicitWidth: Math.max(Theme.control(26), keyText.implicitWidth + 14)
-        implicitHeight: Theme.control(24)
-        radius: 6
-        color: Theme.dark ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(0, 0, 0, 0.045)
-        border.width: 1
-        border.color: Theme.line
-        Text {
-            id: keyText
-            anchors.centerIn: parent
-            text: parent.label
-            color: Theme.ink
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(11, visible)
-            font.weight: Font.Medium
-        }
     }
 
     component ShortcutRow: RowLayout {
         required property string title
         property string subtitle: ""
         required property var keys
-        property bool showDivider: true
+        Layout.minimumHeight: Theme.control(32)
         Layout.fillWidth: true
         spacing: 12
-        ColumnLayout {
-            Layout.fillWidth: true
-            spacing: 2
-            Text {
-                Layout.fillWidth: true
-                text: I18n.t(title)
-                color: Theme.ink
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(13, visible)
-                wrapMode: Text.Wrap
-            }
-            Text {
-                Layout.fillWidth: true
-                visible: subtitle.length > 0
-                text: I18n.t(subtitle)
-                color: Theme.muted
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(11, visible)
-                wrapMode: Text.Wrap
-            }
-        }
+        SettingsLabel { text: I18n.t(title); help: subtitle.length ? I18n.t(subtitle) : "" }
         Row {
             spacing: 4
             Layout.alignment: Qt.AlignVCenter
@@ -84,12 +45,12 @@ Column {
                     Text {
                         visible: index > 0 && modelData !== "/"
                         text: "+"
-                        color: Theme.muted
+                        color: Theme.settingsMuted
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(11, visible)
+                        font.pixelSize: Theme.settingsMetaSize(visible)
                         anchors.verticalCenter: parent.verticalCenter
                     }
-                    KeyCap {
+                    ShortcutKeyCap {
                         visible: modelData !== "/"
                         label: modelData
                         anchors.verticalCenter: parent.verticalCenter
@@ -102,8 +63,7 @@ Column {
     component RowDivider: Rectangle {
         Layout.fillWidth: true
         height: 1
-        color: Theme.line
-        opacity: 0.65
+        color: Theme.settingsLine
     }
 
     GroupHeading { first: true; text: I18n.t("全局快捷键") }
@@ -112,39 +72,30 @@ Column {
         ColumnLayout {
             width: parent.width
             spacing: 12
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: 12
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-                    Text {
-                        Layout.fillWidth: true
-                        text: I18n.t("快捷唤醒")
-                        color: Theme.ink
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(13, visible)
-                        wrapMode: Text.Wrap
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: I18n.t(root.isMac ? "连按两下 Option，把 Umeko 切到前台。" : "连按两下 Alt，把 Umeko 切到前台。")
-                        color: Theme.muted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(12, visible)
-                        wrapMode: Text.Wrap
-                    }
+                columns: width > Theme.control(570) ? 2 : 1
+                columnSpacing: 12; rowSpacing: 8
+                SettingsLabel {
+                    text: I18n.t("快捷唤醒")
+                    help: I18n.t(root.isMac ? "连按两下 Option，把 Umeko 切到前台。" : "连按两下 Alt，把 Umeko 切到前台。")
                 }
-                KeyCap { label: root.isMac ? "Option × 2" : "Alt × 2" }
-                Toggle {
-                    id: quickWakeToggle
-                    objectName: "desktopQuickWake"
-                    checked: backend.desktopSettings.quickWakeEnabled !== false
-                    Accessible.name: I18n.t("快捷唤醒")
-                    onClicked: {
-                        const value = checked
-                        checked = Qt.binding(function() { return backend.desktopSettings.quickWakeEnabled !== false })
-                        backend.saveDesktopSettings(JSON.stringify({quickWakeEnabled: value}))
+                RowLayout {
+                    Layout.alignment: Qt.AlignRight
+                    spacing: 12
+                    ShortcutKeyCap { objectName: "quickWakeKeyCap"; label: root.isMac ? "Option × 2" : "Alt × 2" }
+                    Toggle {
+                        id: quickWakeToggle
+                        Layout.preferredWidth: configureVoice.implicitWidth
+                        Layout.minimumHeight: configureVoice.implicitHeight
+                        objectName: "desktopQuickWake"
+                        checked: backend.desktopSettings.quickWakeEnabled !== false
+                        Accessible.name: I18n.t("快捷唤醒")
+                        onClicked: {
+                            const value = checked
+                            checked = Qt.binding(function() { return backend.desktopSettings.quickWakeEnabled !== false })
+                            backend.saveDesktopSettings(JSON.stringify({quickWakeEnabled: value}))
+                        }
                     }
                 }
             }
@@ -153,55 +104,58 @@ Column {
                 visible: quickWakeToggle.checked && text.length > 0
                 text: I18n.t(root.quickWakeState === "wayland" ? "Wayland 会话暂不支持双击 Alt。"
                     : root.quickWakeState === "unavailable" ? "当前桌面环境无法启用快捷唤醒。" : "")
-                color: Theme.muted
+                color: Theme.settingsMuted
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(12, visible)
+                font.pixelSize: Theme.settingsMetaSize(visible)
                 wrapMode: Text.Wrap
             }
-            ActionButton {
+            SettingsAction {
                 visible: quickWakeToggle.checked && root.quickWakeState === "permission"
                 text: I18n.t("允许输入监控")
                 onClicked: quickWake.requestPermission()
             }
             RowDivider {}
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: 12
+                columns: width > Theme.control(570) ? 2 : 1
+                columnSpacing: 12; rowSpacing: 8
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 4
-                    Text {
-                        Layout.fillWidth: true
+                    SettingsLabel {
                         text: I18n.t("按住说话（语音输入）")
-                        color: Theme.ink
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(13, visible)
-                        wrapMode: Text.Wrap
+                        help: I18n.t("启用语音输入后，在聊天页按住快捷键说话，松开结束。")
                     }
                     Text {
                         Layout.fillWidth: true
                         objectName: "voiceShortcutHint"
+                        visible: voiceKeys.recording || voiceKeys.hasError
                         textFormat: Text.PlainText
-                        text: voiceKeys.recording ? voiceKeys.recordingHint
-                            : I18n.t("启用语音输入后，在聊天页按住快捷键说话，松开结束。")
-                        color: voiceKeys.hasError ? Theme.danger : Theme.muted
+                        text: voiceKeys.recordingHint
+                        color: voiceKeys.hasError ? Theme.danger : Theme.settingsMuted
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(11, visible)
+                        font.pixelSize: Theme.settingsMetaSize(visible)
                         wrapMode: Text.Wrap
                     }
                 }
-                VoiceShortcutEditor { id: voiceKeys }
-                ActionButton {
-                    objectName: "shortcutsOpenTranscription"
-                    text: I18n.t("前往配置")
-                    quiet: true
-                    onClicked: root.openTranscription()
+                RowLayout {
+                    Layout.alignment: Qt.AlignRight
+                    spacing: 12
+                    VoiceShortcutEditor { id: voiceKeys }
+                    SettingsAction {
+                        id: configureVoice
+                        objectName: "shortcutsOpenTranscription"
+                        textColor: interactionHovered ? Theme.settingsInk : Theme.settingsMuted
+                        text: I18n.t("前往配置")
+                        quiet: true
+                        onClicked: root.openTranscription()
+                    }
                 }
             }
         }
     }
 
-    GroupHeading { text: I18n.t("字号与视图") }
+    GroupHeading { objectName: "shortcutsFont"; text: I18n.t("字号与视图") }
     SectionCard {
         width: parent.width
         ColumnLayout {
@@ -231,18 +185,18 @@ Column {
                 Text {
                     Layout.fillWidth: true
                     text: I18n.t("当前字体大小：") + Math.round(backend.fontScale * 100) + "%"
-                    color: Theme.muted
+                    color: Theme.settingsMuted
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(12, visible)
+                    font.pixelSize: Theme.settingsMetaSize(visible)
                 }
-                ActionButton {
+                SettingsAction {
                     objectName: "shortcutsResetFontScale"
                     text: I18n.t("恢复默认")
                     quiet: true
                     enabled: Math.abs(backend.fontScale - 1.0) >= 0.005
                     onClicked: backend.setFontScale(1.0)
                 }
-                ActionButton {
+                SettingsAction {
                     objectName: "shortcutsOpenAppearance"
                     text: I18n.t("外观设置")
                     quiet: true
@@ -252,7 +206,7 @@ Column {
         }
     }
 
-    GroupHeading { text: I18n.t("窗口与导航") }
+    GroupHeading { objectName: "shortcutsWindow"; text: I18n.t("窗口与导航") }
     SectionCard {
         width: parent.width
         ColumnLayout {
@@ -269,10 +223,12 @@ Column {
             ShortcutRow { title: "打开 / 关闭侧边聊天"; keys: [root.modKey, ";"] }
             RowDivider {}
             ShortcutRow { title: "打开设置"; keys: [root.modKey, ","] }
+            RowDivider {}
+            ShortcutRow { title: "搜索设置"; keys: [root.modKey, "F"] }
         }
     }
 
-    GroupHeading { text: I18n.t("会话与输入") }
+    GroupHeading { objectName: "shortcutsInput"; text: I18n.t("会话与输入") }
     SectionCard {
         width: parent.width
         ColumnLayout {

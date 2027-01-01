@@ -69,6 +69,11 @@ QtObject {
         const retained = selectionController && selectionController.retainedView
         return Math.max(1, Math.round(size * (active === false && !retained ? 1 : fontScale)))
     }
+    // Settings share three text sizes. Use weight and spacing for section hierarchy.
+    // Pass visibility through to avoid reflowing retained pages while they are hidden.
+    function settingsTitleSize(active) { return font(20, active) }
+    function settingsBodySize(active) { return font(13, active) }
+    function settingsMetaSize(active) { return font(12, active) }
     function icon(size) { return Math.max(1, Math.round(size * fontScale)) }
     function control(size) { return Math.round(size * Math.max(1, fontScale)) }
     function radius(size) { return Math.max(2, Math.round(size * radiusScale)) }
@@ -91,6 +96,18 @@ QtObject {
         : surfaceStyle === "soft"
         ? Qt.tint(surface, Qt.rgba(accent.r, accent.g, accent.b, dark ? 0.05 : 0.03))
         : surface
+    // Keep custom skins and the user's accent intact. Default settings surfaces are neutral.
+    readonly property bool neutralSettings: !hasVariants && (UiSettings.theme === "white" || UiSettings.theme === "dark")
+        && (!style.colors || Object.keys(style.colors).length === 0)
+    readonly property color settingsBg: neutralSettings ? (dark ? "#191a1e" : "#ffffff") : bg
+    readonly property color settingsSide: neutralSettings ? (dark ? "#141519" : "#f8f8f9") : sidebarFill
+    readonly property color settingsSurface: neutralSettings ? (dark ? "#22242a" : "#ffffff") : surface
+    readonly property color settingsMuted: neutralSettings ? (dark ? "#a3a8b4" : "#687080") : muted
+    readonly property color settingsSelected: neutralSettings ? (dark ? "#2b2d34" : "#e9e9ec") : hover
+    readonly property color settingsLine: neutralSettings ? (dark ? "#303238" : "#eaeaec") : line
+    readonly property color settingsInk: neutralSettings ? (dark ? "#eff0f3" : "#232428") : ink
+    readonly property color settingsMarkText: neutralSettings ? (dark ? "#141519" : "#ffffff") : buttonText
+    readonly property color settingsMark: neutralSettings && !dark ? "#25262a" : accent
     readonly property color userBubble: palette.userBubble
     readonly property color hover: palette.hover
     readonly property color line: palette.line

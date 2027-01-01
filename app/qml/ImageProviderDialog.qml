@@ -66,7 +66,7 @@ Popup {
             width: parent.width; spacing: 20
             RowLayout {
                 Layout.fillWidth: true; spacing: 10
-                ActionButton {
+                SettingsAction {
                     objectName: "imageProviderBack"; visible: !!root.selected && !root.editingId
                     glyph: "arrow-left"; quiet: true; hint: I18n.t("返回")
                     onClicked: root.clearSelection()
@@ -74,9 +74,9 @@ Popup {
                 Text {
                     Layout.fillWidth: true
                     text: root.selected ? I18n.t(root.selected.label) : root.headings[root.kind]
-                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(18, visible); font.weight: Font.DemiBold; elide: Text.ElideRight
+                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsTitleSize(visible); font.weight: Font.DemiBold; elide: Text.ElideRight
                 }
-                ActionButton { objectName: "closeImageProviderDialog"; glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: root.close() }
+                SettingsAction { objectName: "closeImageProviderDialog"; glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: root.close() }
             }
             ColumnLayout {
                 visible: !root.selected; Layout.fillWidth: true; spacing: 10
@@ -98,13 +98,13 @@ Popup {
                                 Image { objectName: "imageProviderLogo_" + vendorButton.modelData.id; anchors.centerIn: parent; width: Theme.icon(25); height: width; source: vendorButton.modelData.icon ? "../icons/providers/" + vendorButton.modelData.icon : ""; fillMode: Image.PreserveAspectFit }
                                 Glyph { visible: !vendorButton.modelData.icon; anchors.centerIn: parent; name: "settings"; width: Theme.icon(20); height: width; color: Theme.accent }
                             }
-                            Text { objectName: "imageProviderName_" + vendorButton.modelData.id; Layout.fillWidth: true; text: I18n.t(vendorButton.modelData.label); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); elide: Text.ElideRight }
+                            Text { objectName: "imageProviderName_" + vendorButton.modelData.id; Layout.fillWidth: true; text: I18n.t(vendorButton.modelData.label); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible); elide: Text.ElideRight }
                             Glyph { name: "chevron-right"; width: Theme.icon(16); height: width; color: Theme.muted }
                         }
                         onClicked: root.choose(modelData)
                     }
                 }
-                ActionButton {
+                SettingsAction {
                     objectName: "importGenerationZip"; Layout.fillWidth: true
                     text: I18n.t("导入供应商 ZIP"); glyph: "folder"
                     onClicked: { root.close(); root.zipRequested() }
@@ -123,16 +123,16 @@ Popup {
                     visible: root.custom; Layout.fillWidth: true; spacing: 7
                     RowLayout {
                         Layout.fillWidth: true
-                        Text { Layout.fillWidth: true; text: I18n.t("供应商名称"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
+                        Text { Layout.fillWidth: true; text: I18n.t("供应商名称"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible) }
                         ProviderProxy { visible: !!root.account; providerId: root.account ? root.account.id : "" }
                     }
                     InputField { id: accountName; objectName: "imageProviderCustomName"; Layout.fillWidth: true; maximumLength: 60; placeholderText: root.nameExamples[root.kind] }
-                    Text { text: "Base URL"; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); Layout.topMargin: 7 }
+                    Text { text: "Base URL"; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible); Layout.topMargin: 7 }
                     InputField { id: baseUrl; objectName: "imageProviderCustomUrl"; Layout.fillWidth: true; maximumLength: 2048; placeholderText: "https://example.com/v1" }
                 }
                 Flow {
                     Layout.fillWidth: true; spacing: 8
-                    Text { width: Math.min(implicitWidth, parent.width); text: root.selected && (root.selected.id === "volcengine-image" || root.selected.id === "qwen-image") ? I18n.t("北京地域 API Key") : "API Key"; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); wrapMode: Text.Wrap }
+                    Text { width: Math.min(implicitWidth, parent.width); text: root.selected && (root.selected.id === "volcengine-image" || root.selected.id === "qwen-image") ? I18n.t("北京地域 API Key") : "API Key"; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible); wrapMode: Text.Wrap }
                     Button {
                         id: keyLink
                         objectName: "imageProviderKeyLink"
@@ -144,7 +144,7 @@ Popup {
                         background: Rectangle { color: "transparent"; radius: 2; border.color: keyLink.activeFocus ? Theme.accent : "transparent" }
                         contentItem: Row {
                             id: imgKeyLinkRow; spacing: 3
-                            Text { id: linkLabel; text: keyLink.text; color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); font.underline: true; anchors.verticalCenter: parent.verticalCenter }
+                            Text { id: linkLabel; text: keyLink.text; color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible); font.underline: true; anchors.verticalCenter: parent.verticalCenter }
                             Glyph { name: "external-link"; color: Theme.accent; width: Theme.icon(12); height: width; anchors.verticalCenter: parent.verticalCenter }
                         }
                         HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -176,15 +176,15 @@ Popup {
                 }
                 RowLayout {
                     Layout.fillWidth: true; Layout.topMargin: 4
-                    ActionButton {
+                    SettingsAction {
                         objectName: "removeImageProvider"; visible: !!root.account
                         text: I18n.t("移除"); quiet: true; glyph: "trash"
                         enabled: !root.submitting
                         onClicked: if (backend.removeMultimodalProvider(root.account.id)) root.close()
                     }
                     Item { Layout.fillWidth: true }
-                    ActionButton { text: I18n.t("取消"); quiet: true; onClicked: root.close() }
-                    ActionButton {
+                    SettingsAction { text: I18n.t("取消"); quiet: true; onClicked: root.close() }
+                    SettingsAction {
                         id: saveButton; objectName: "saveImageProvider"; text: I18n.t("保存"); primary: true
                         enabled: !root.submitting && !!root.selected && (apiKey.text.trim().length > 0 || !!root.account && root.account.hasKey) && (!root.custom || accountName.text.trim().length > 0 && baseUrl.text.trim().length > 0)
                         onClicked: {

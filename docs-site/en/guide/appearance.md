@@ -20,7 +20,7 @@ Assign subagent slots under Main Character. Super Agents choose a character duri
 
 [![Theme cards, icon style and chat wallpaper](/images/themes-en.png)](/images/themes-en.png)
 
-*Browse the Theme Store and try Outline or Soft Tint icons. You can download and import the [pure-white theme](/examples/pure-white.umeko-theme.json) used in these screenshots.*
+*Browse **Manage themes → Theme Store** and try Outline or Soft Tint icons. You can download and import the [pure-white theme](/examples/pure-white.umeko-theme.json) used in these screenshots.*
 
 [![Main character selection and ZIP import](/images/characters-en.png)](/images/characters-en.png)
 
@@ -28,7 +28,7 @@ Assign subagent slots under Main Character. Super Agents choose a character duri
 
 ## Create and import themes {#create-and-import-themes}
 
-Copy the creation prompt in Appearance, or ask the agent:
+Open **Appearance → Manage themes** to import a theme or copy the theme creation prompt. Use the **…** menu next to a custom theme to export or delete it. You can also ask the agent to create a theme.
 
 > Create and apply a pure-white theme with a muted green accent and readable text. Keep my current character.
 

@@ -120,7 +120,7 @@ ApplicationWindow {
         self.window.afterAnimating.disconnect(loop.quit)
         guard.stop()
         qt_application().processEvents()
-        for name in ("sessionCacheTitle", "sessionCacheSizeLabel", "sessionCacheDescription", "sessionCacheRunningDescription"):
+        for name in ("sessionCacheTitle", "sessionCacheSizeLabel"):
             item = self.find(name)
             position = item.mapToScene(QPointF(0, 0))
             if (item.property("contentHeight") > item.property("height") + 1
@@ -150,10 +150,10 @@ class SessionCacheSettingTests(unittest.TestCase):
         self.assertEqual(ui.find("sessionCacheSizeValue").property("value"), 3)
         self.assertEqual(ui.backend.calls, [])
         self.assertEqual(ui.find("sessionCacheTitle").property("text"), "会话缓存")
-        self.assertIn("设为 0", ui.find("sessionCacheDescription").property("text"))
-        self.assertIn("包括当前会话", ui.find("sessionCacheDescription").property("text"))
-        self.assertIn("仅保留当前空闲会话", ui.find("sessionCacheDescription").property("text"))
-        self.assertIn("不占用此数量", ui.find("sessionCacheRunningDescription").property("text"))
+        self.assertIn("设为 0", ui.find("sessionCacheDescription").property("help"))
+        self.assertIn("包括当前会话", ui.find("sessionCacheDescription").property("help"))
+        self.assertIn("仅保留当前空闲会话", ui.find("sessionCacheDescription").property("help"))
+        self.assertIn("不占用此数量", ui.find("sessionCacheDescription").property("help"))
         self.assertEqual(ui.warnings, [])
 
     def test_edit_saves_zero_and_qt_integer_maximum(self):
@@ -184,10 +184,10 @@ class SessionCacheSettingTests(unittest.TestCase):
         ui = self.ui(language="en", size=0)
         self.assertEqual(ui.find("sessionCacheTitle").property("text"), "Session cache")
         self.assertEqual(ui.find("sessionCacheSizeLabel").property("text"), "Cached idle sessions")
-        self.assertIn("Set to 0", ui.find("sessionCacheDescription").property("text"))
-        self.assertIn("including the current session", ui.find("sessionCacheDescription").property("text"))
-        self.assertIn("keep only the current idle session", ui.find("sessionCacheDescription").property("text"))
-        description = ui.find("sessionCacheRunningDescription").property("text")
+        self.assertIn("Set to 0", ui.find("sessionCacheDescription").property("help"))
+        self.assertIn("including the current session", ui.find("sessionCacheDescription").property("help"))
+        self.assertIn("keep only the current idle session", ui.find("sessionCacheDescription").property("help"))
+        description = ui.find("sessionCacheDescription").property("help")
         self.assertIn("running, using tools or awaiting approval", description)
         self.assertIn("do not count toward this limit", description)
         self.assertEqual(ui.find("sessionCacheSizeValue").property("value"), 0)

@@ -10,7 +10,7 @@ Umeko 插件分为两类，开发时先确定用途，再读取对应文档和 S
 
 ## Widget 插件
 
-扩展桌面面板或后台服务，例如文件管理器、版本管理、文件监听服务。在“设置 → 插件 (Widgets)”管理，使用 `umeko_plugin_sdk`。`session` 生命周期跟随聊天，`application` 生命周期跨聊天常驻；由宿主按请求及目标聊天转发消息和数据。
+扩展桌面面板或后台服务，例如文件管理器、版本管理、文件监听服务。在“设置 → 插件”管理，使用 `umeko_plugin_sdk`。`session` 生命周期跟随聊天，`application` 生命周期跨聊天常驻；由宿主按请求及目标聊天转发消息和数据。
 
 详见 [Widget 插件开发与 Agent 交互](widget-plugins.md)。Widget 注册了独立工具时，按工具名直接调用。`umeko_desktop` 的 `widgets.*` 可管理 Widget、发现接口、调用公开方法和读取消息。查找陌生 Widget 时，可用 `widgets.list` 和 `widgets.docs`。
 

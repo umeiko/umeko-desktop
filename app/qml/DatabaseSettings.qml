@@ -62,7 +62,7 @@ Item {
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.font(13)
+        font.pixelSize: Theme.settingsBodySize()
         font.weight: Font.DemiBold
         color: Theme.ink
     }
@@ -72,7 +72,7 @@ Item {
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.font(12)
+        font.pixelSize: Theme.settingsMetaSize()
         color: Theme.muted
     }
     component Divider: Rectangle {
@@ -88,19 +88,20 @@ Item {
         SectionCard {
             visible: !root.installed
             width: parent.width
-            padding: 20
             ColumnLayout {
                 width: parent.width
                 spacing: 12
                 RowLayout {
-                    spacing: 10
-                    Glyph { name: "file-database"; color: Theme.accent }
-                    Title { text: I18n.t("安装数据库组件") }
+                    spacing: 4
+                    Title { Layout.fillWidth: false; text: I18n.t("安装数据库组件") }
+                    HelpButton { help: I18n.t("安装后，即可在本地对话中查询表格和参考文档。") }
+                    Item { Layout.fillWidth: true }
                     Note { Layout.fillWidth: false; text: root.sizeText(root.componentSize()) }
                 }
                 Note {
+                    visible: root.analysisSession
                     text: {
-                        if (!root.analysisSession) return I18n.t("安装后，即可在本地对话中查询表格和参考文档。")
+                        if (!root.analysisSession) return ""
                         if (root.db.unavailableReason) return I18n.t(root.db.unavailableReason)
                         return root.db.analysisAutoSetup
                             ? I18n.t("首次发送消息时，Umeko 会自动安装数据库组件，安装完成后继续分析。")
@@ -120,7 +121,7 @@ Item {
                             textFormat: Text.PlainText
                             text: modelData === "data-qa-engine" ? I18n.t("数据库本地数据引擎") : I18n.t("数据库中文向量模型")
                             color: Theme.ink
-                            font.pixelSize: Theme.font(13)
+                            font.pixelSize: Theme.settingsBodySize()
                             font.weight: Font.DemiBold
                         }
                         Text {
@@ -128,7 +129,7 @@ Item {
                             text: !parent.asset || parent.asset.state === "checking" ? I18n.t("正在检查…")
                                 : ["installed", "bundled"].includes(parent.asset.state) ? I18n.t("已安装") : I18n.t("未安装")
                             color: Theme.muted
-                            font.pixelSize: Theme.font(12)
+                            font.pixelSize: Theme.settingsMetaSize()
                         }
                     }
                 }
@@ -142,7 +143,7 @@ Item {
                     visible: text.length > 0 && downloadState() !== "active"
                     textFormat: Text.PlainText
                     color: Theme.danger
-                    font.pixelSize: Theme.font(12)
+                    font.pixelSize: Theme.settingsMetaSize()
                     wrapMode: Text.Wrap
                 }
                 ProgressBar {
@@ -168,7 +169,7 @@ Item {
                 Flow {
                     Layout.fillWidth: true
                     spacing: 6
-                    ActionButton {
+                    SettingsAction {
                         objectName: "databaseDownloadButton"
                         text: I18n.t(root.downloadState() === "paused" ? "继续下载" : "下载并安装")
                         primary: true
@@ -176,19 +177,19 @@ Item {
                         enabled: !!root.capabilities && root.downloadState() !== "queued"
                         onClicked: root.capabilities.perform("download", "data-qa", "")
                     }
-                    ActionButton {
+                    SettingsAction {
                         objectName: "databasePauseDownloadButton"
                         text: I18n.t("暂停下载")
                         visible: root.downloadState() === "active"
                         onClicked: root.capabilities.cancelDataDownload()
                     }
-                    ActionButton {
+                    SettingsAction {
                         objectName: "databaseImportZipButton"
                         text: I18n.t("离线安装")
                         hint: I18n.t("选择本地引擎和向量模型的 ZIP 压缩包。")
                         onClicked: zipPicker.open()
                     }
-                    ActionButton {
+                    SettingsAction {
                         text: I18n.t("管理组件")
                         quiet: true
                         onClicked: root.openManager()
@@ -199,20 +200,14 @@ Item {
         SectionCard {
             visible: root.installed
             width: parent.width
-            padding: 20
             ColumnLayout {
                 width: parent.width
-                spacing: 16
+                spacing: Theme.space(20)
                 RowLayout {
-                    spacing: 12
-                    Glyph { name: "file-database"; color: Theme.accent }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        spacing: 4
-                        Title { id: defaultTitle; text: I18n.t("新对话默认启用数据库") }
-                        Note { text: I18n.t("已有对话的设置保持不变。") }
-                    }
+                    spacing: 4
+                    Title { id: defaultTitle; Layout.fillWidth: false; text: I18n.t("新对话默认启用数据库") }
+                    HelpButton { help: I18n.t("已有对话的设置保持不变。") }
+                    Item { Layout.fillWidth: true }
                     Toggle {
                         objectName: "databaseDefaultSwitch"
                         Accessible.name: defaultTitle.text
@@ -223,7 +218,6 @@ Item {
                 Divider {}
                 RowLayout {
                     spacing: 12
-                    Glyph { name: "settings-local"; color: Theme.accent }
                     ColumnLayout {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
@@ -244,7 +238,7 @@ Item {
                             }
                         }
                     }
-                    ActionButton {
+                    SettingsAction {
                         objectName: "databaseManageComponents"
                         text: I18n.t("管理组件")
                         hint: I18n.t("管理存储与卸载")
@@ -270,16 +264,11 @@ Item {
                 Divider {}
                 RowLayout {
                     objectName: "databaseSourcesSection"
-                    spacing: 12
-                    Glyph { name: "sidebar-folder"; color: Theme.accent }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        spacing: 4
-                        Title { text: I18n.t("资料库") }
-                        Note { text: I18n.t("在对话侧栏管理会话、项目和全局资料。") }
-                    }
-                    ActionButton {
+                    spacing: 4
+                    Title { Layout.fillWidth: false; text: I18n.t("资料库") }
+                    HelpButton { help: I18n.t("在对话侧栏管理会话、项目和全局资料。") }
+                    Item { Layout.fillWidth: true }
+                    SettingsAction {
                         objectName: "databaseOpenLibrary"
                         text: I18n.t("打开侧栏")
                         onClicked: root.Window.window.openDatabaseChat()
@@ -297,7 +286,7 @@ Item {
                 name: "lock"
             }
             Note {
-                font.pixelSize: Theme.font(11)
+                font.pixelSize: Theme.settingsMetaSize()
                 text: I18n.t("索引保存在本机。提问时，会将表结构和相关资料片段发送给当前对话的模型。")
             }
         }
@@ -305,9 +294,16 @@ Item {
     SectionCard {
         id: unsupported
         visible: !root.supported; width: parent.width
-        ColumnLayout { width: parent.width; spacing: 8
-            Text { textFormat: Text.PlainText; text: I18n.t("数据库"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14); font.weight: Font.DemiBold }
-            Text { textFormat: Text.PlainText; text: I18n.t("本地数据库引擎当前仅支持 Windows x64。"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap }
+        RowLayout {
+            width: parent.width
+            spacing: 4
+            Title { Layout.fillWidth: false; text: I18n.t("本地引擎") }
+            HelpButton { help: I18n.t("本地数据库引擎当前仅支持 Windows x64。") }
+            Item { Layout.fillWidth: true }
+            Note {
+                Layout.fillWidth: false
+                text: I18n.t("当前平台不支持")
+            }
         }
     }
 }

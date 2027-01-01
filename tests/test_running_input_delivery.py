@@ -14,7 +14,7 @@ os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 os.environ.setdefault('QSG_RHI_BACKEND', 'software')
 
 from tests.test_preview_channel import qt_application
-from PySide6.QtCore import QMetaObject, Qt, QUrl
+from PySide6.QtCore import Q_ARG, QMetaObject, Qt, QUrl
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem, QQuickWindow  # Register visual-parent wrappers.
 import shiboken6
@@ -100,7 +100,8 @@ ApplicationWindow {
         self.fail('Missing production QML object: ' + name)
 
     def choose(self, mode):
-        QMetaObject.invokeMethod(self.find('runningInput_' + mode), 'clicked', Qt.DirectConnection)
+        index = ('afterTools', 'sendNow', 'afterTask').index(mode)
+        QMetaObject.invokeMethod(self.find('runningInputDeliveryPicker'), 'activated', Qt.DirectConnection, Q_ARG(int, index))
         self.application.processEvents()
 
     def sent(self):
@@ -109,13 +110,14 @@ ApplicationWindow {
     def test_settings_control_saves_desktop_preference_and_survives_reload(self):
         c = self.controller
         self.assertEqual(c.desktopSettings['runningInputDelivery'], 'afterTask')
-        self.assertTrue(self.find('runningInput_afterTask').property('checked'))
+        picker = self.find('runningInputDeliveryPicker')
+        self.assertEqual(picker.property('count'), 3)
+        self.assertEqual(picker.property('currentValue'), 'afterTask')
         for mode in ('afterTools', 'sendNow', 'afterTask', 'afterTools'):
             self.choose(mode)
             self.assertEqual(c.desktopSettings['runningInputDelivery'], mode)
-            for other in ('afterTools', 'sendNow', 'afterTask'):
-                self.assertEqual(self.find('runningInput_' + other).property('checked'), other == mode)
-        self.assertIn('当前这轮工具调用全部完成后', self.find('runningInputDescription').property('text'))
+            self.assertEqual(picker.property('currentValue'), mode)
+        self.assertIn('当前这轮工具调用全部完成后', self.find('runningInputDescription').property('help'))
         self.assertEqual(Store().data['desktop']['runningInputDelivery'], 'afterTools')
         self.assertFalse(c.saveDesktopSettings('{"runningInputDelivery": "anything-else"}'))
         self.assertEqual(Store().data['desktop']['runningInputDelivery'], 'afterTools')

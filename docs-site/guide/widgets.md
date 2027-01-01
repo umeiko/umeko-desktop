@@ -4,7 +4,7 @@ Widget 是 Umeko 的桌面插件：可以是右侧页面、无页面的后台服
 
 ## 打开和管理 {#open-and-manage}
 
-聊天右下角的 Widgets 入口打开已启用插件。**设置 → 插件 (Widgets)** 中可以导入可信 ZIP、从 Git 安装、配置或停用 Widget，并导出 SDK 和示例。
+聊天右下角的 Widgets 入口打开已启用插件。**设置 → 插件** 中可以导入可信 ZIP、从 Git 安装、配置或停用 Widget，并导出 SDK 和示例。
 
 [![插件管理与桌面伴侣入口](/images/widgets-zh.png)](/images/widgets-zh.png)
 

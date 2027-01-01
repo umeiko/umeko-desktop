@@ -15,6 +15,7 @@ Column {
 
     function openFold(foldName) {
         toolsOpen = false
+        if (isTools) search.clear()
         if (!foldName) return
         Qt.callLater(() => {
             const container = isTools ? toolsBody : kernelBody
@@ -33,20 +34,21 @@ Column {
         else toolsOpen = false
     }
     onToolsOpenChanged: navigated()
-    spacing: 16
+    spacing: Theme.space(10)
 
     // --- TOOLS & PERMISSIONS (tab 3) ---
     Column {
         id: toolsBody
         width: parent.width
         visible: root.isTools && !root.toolsOpen
-        spacing: 16
+        spacing: Theme.space(10)
         readonly property bool searching: visible && search.text.trim().length > 0
         readonly property string resourceSearchText: searching ? JSON.stringify(backend.agentResources) : ""
         readonly property string extensionSearchText: searching ? JSON.stringify(backend.piManagement.extensions) : ""
 
-        InputField {
+        SettingsField {
             id: search
+            implicitHeight: Theme.control(36)
             objectName: "piSettingsSearch"
             width: parent.width
             placeholderText: I18n.t("筛选权限、MCP、Skills 与运行配置…")
@@ -87,7 +89,7 @@ Column {
                 searchTerms: I18n.t("原生 工具 Skills 提示模板 命令 资源 ") + toolsBody.resourceSearchText
                 SectionCard {
                     width: parent.width
-                    ActionButton {
+                    SettingsAction {
                         objectName: "openToolCatalogButton"
                         text: I18n.t("查看工具与资源")
                         glyph: "layers"
@@ -112,9 +114,9 @@ Column {
         RowLayout {
             width: parent.width
             spacing: 8
-            ActionButton { objectName: "backToPiButton"; text: I18n.t("权限与工具"); glyph: "arrow-left"; quiet: true; onClicked: root.toolsOpen = false }
+            SettingsAction { objectName: "backToPiButton"; text: I18n.t("权限与工具"); glyph: "arrow-left"; quiet: true; onClicked: root.toolsOpen = false }
             Glyph { name: "chevron-right"; width: Theme.icon(13); height: Theme.icon(13) }
-            Text { font.family: Theme.fontFamily; text: I18n.t("工具与资源"); color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Font.Medium }
+            Text { font.family: Theme.fontFamily; text: I18n.t("工具与资源"); color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.Medium }
             Item { Layout.fillWidth: true }
         }
         ToolCatalog { width: parent.width; height: Math.max(360, root.availableHeight - 64) }
@@ -125,7 +127,7 @@ Column {
         id: kernelBody
         width: parent.width
         visible: root.isKernel
-        spacing: 16
+        spacing: Theme.space(10)
 
         RowLayout {
             width: parent.width
@@ -134,17 +136,17 @@ Column {
                 font.family: Theme.fontFamily
                 text: "Pi Coding Agent"
                 color: Theme.ink
-                font.pixelSize: Theme.font(15, visible)
+                font.pixelSize: Theme.settingsBodySize(visible)
                 font.weight: Font.DemiBold
             }
             Text {
                 font.family: Theme.fontFamily
                 text: "v" + backend.kernelVersion
                 color: Theme.muted
-                font.pixelSize: Theme.font(12, visible)
+                font.pixelSize: Theme.settingsMetaSize(visible)
             }
             Item { Layout.fillWidth: true }
-            ActionButton { text: "GitHub"; glyph: "external-link"; quiet: true; onClicked: backend.openPiGithub() }
+            SettingsAction { text: "GitHub"; glyph: "external-link"; quiet: true; onClicked: backend.openPiGithub() }
         }
 
         SettingsFold {

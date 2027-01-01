@@ -125,6 +125,7 @@ def exercise(directory, restore):
         window.setProperty('page', 'settings')
         window.setProperty('settingsTab', 5)
         QTest.qWait(300)
+        find('fontScaleDetails').setProperty('checked', True)
         find('fontScaleValue').forceActiveFocus()
         press(Qt.Key_Minus)
         assert backend.fontScale == 1.25

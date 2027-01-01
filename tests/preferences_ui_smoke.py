@@ -1,4 +1,4 @@
-"""Actual proxy gear, language, 50–200% fonts and copyable request details."""
+"""Actual proxy gear, language, 30–200% fonts and copyable request details."""
 import json
 import os
 from pathlib import Path
@@ -96,7 +96,7 @@ try:
     language=find('interfaceLanguage');reveal(language)
     language.forceActiveFocus();QTest.keyClick(window,Qt.Key_End);QTest.qWait(200)
     assert backend.language=='en','Language control did not apply English'
-    assert find('addProviderButton').property('text')=='Add provider'
+    assert find('addProviderButton').property('hint')=='Add provider'
     click('interfaceFontFamily')
     search = find('interfaceFontSearch')
     assert search.hasActiveFocus()
@@ -110,7 +110,21 @@ try:
     QTest.keyClick(window, Qt.Key_Escape)
     QTest.qWait(100)
     assert not search.isVisible() and not backend.config['fontFamily']
+    # Reflowing the theme grid must leave the new size in view and reachable by keyboard.
+    click('fontPreset_150')
+    preset = find('fontPreset_150')
+    viewport = find('settingsScroll').property('contentItem')
+    top = preset.mapToItem(viewport, QPointF(0, 0)).y()
+    assert backend.fontScale == 1.5 and preset.property('checked')
+    assert 0 <= top <= viewport.height() - preset.height()
+    preset.forceActiveFocus()
+    for size in (125, 100):
+        QTest.keyClick(window, Qt.Key_Left)
+        QTest.qWait(160)
+        assert find('fontPreset_' + str(size)).property('checked') and backend.fontScale == size / 100
+    click('fontScaleDetails')
     slider=find('fontScaleSlider');reveal(slider)
+    assert slider.isVisible()
     def drag_slider(x):
         QTest.mousePress(window,Qt.LeftButton,Qt.NoModifier,slider.mapToScene(QPointF(slider.width()/2,slider.height()/2)).toPoint())
         QTest.mouseMove(window,slider.mapToScene(QPointF(x,slider.height()/2)).toPoint(),50)

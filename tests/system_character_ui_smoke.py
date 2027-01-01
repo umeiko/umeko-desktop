@@ -67,7 +67,7 @@ try:
     assert find('subagentCharacterTab').isEnabled()
     click('disableCharacter')
     click('closeCharacterDialog')
-    for tab, artwork, filename in ((3, 'umekoDesktopSettingsArtwork', 'desktop-settings'),
+    for tab, artwork, filename in ((5, 'chooseCharacterButtonPortrait', 'appearance'),
                                    (6, 'aboutApplicationArtwork', 'about')):
         window.setProperty('settingsTab', tab)
         QTest.qWait(200)
@@ -150,11 +150,12 @@ try:
     assert find('welcomeMascot').isEnabled()
     assert source('widgetAssistantAvatar_91').endswith('/avatars/smile.webp')
     window.setProperty('page', 'settings')
-    for tab, artwork, original in ((3, 'umekoDesktopSettingsArtwork', 'app.png'),
-                                   (6, 'aboutApplicationArtwork', 'app.png')):
+    portrait = next(pack["portrait"] for pack in backend.characterPacks if pack["id"] == "tiara")
+    for tab, artwork, original in ((5, 'chooseCharacterButtonPortrait', portrait),
+                                   (6, 'aboutApplicationArtwork', '/app.png')):
         window.setProperty('settingsTab', tab)
         QTest.qWait(100)
-        assert source(artwork).endswith('/'+original)
+        assert source(artwork).endswith(original)
     assert not warnings, '\n'.join(warnings)
     print('System character: checkbox, restore, plain text, arrows, themes, loading and Widget artwork passed')
 finally:

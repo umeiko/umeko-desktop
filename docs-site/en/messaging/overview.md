@@ -15,7 +15,7 @@ All four channels can run together. Each links to one private account. Only dire
 
 ## Prepare the receiving agent {#agent}
 
-1. Configure a model under **Settings → Models & Providers**. Check that Super Agent is enabled in **Settings → Plugins (Widgets)**.
+1. Configure a model under **Settings → Models & Providers**. Check that Super Agent is enabled in **Settings → Plugins**.
 2. Open **Settings → IMBot**. Use **Super Agent** at the top right to create an assistant and select a model. Test it on the desktop with “Reply with just OK.”
 3. Return to IMBot and enable the switch at the top right. Select a channel and choose your assistant from the agent list. Refresh it if needed. Follow the channel link above to finish pairing.
 

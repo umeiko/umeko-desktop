@@ -50,10 +50,10 @@ try:
         assert find_visible('sidebarUpdateButton') is None
     check_version()
     window.openConversationSearch()
-    wait(lambda:find_visible('searchAppVersion') is not None)
-    search_version=find('searchAppVersion')
-    assert search_version.property('text') == 'v' + about.version
-    assert find('sidebarSearchPane').height() <= search_version.y()
+    wait(lambda:find_visible('sidebarSearchPane') is not None)
+    search_pane = find('sidebarSearchPane')
+    assert find_visible('searchAppVersion') is None
+    assert search_pane.height() == search_pane.parentItem().height()
     assert not version.isVisible() and find_visible('sidebarUpdateButton') is None
     window.closeConversationSearch(True)
     check_version()
@@ -150,18 +150,18 @@ try:
     QTest.qWait(250)
     assert window.property('sidebarLayoutCollapsed') and button.isVisible()
     def check_collapsed():
-        wait(lambda:find_visible('collapsedAppVersion') is not None)
-        label=find('collapsedAppVersion')
-        assert label.property('text') == 'v' + about.version
-        area=find('mainArea')
-        assert area.y()+area.height() <= label.y()
+        wait(lambda:not version.isVisible())
+        assert find_visible('collapsedAppVersion') is None
+        area = find('mainArea')
+        assert abs(area.y() + area.height() - area.parentItem().height()) < 1
         assert not version.isVisible() and find_visible('sidebarUpdateButton') is None
     check_collapsed()
     window.setProperty('page','settings')
     QTest.qWait(60)
     check_collapsed()
     window.setProperty('page','chat')
-    with patch('app.update.subprocess.Popen') as process:
+    # On macOS the process inventory uses ps, which would also hit the installer mock.
+    with patch('app.update.subprocess.check_output', return_value=''), patch('app.update.subprocess.Popen') as process:
         process.side_effect=OSError('launch failed')
         assert not updater.launch_installer()
         assert window.isVisible() and about.installation['state']=='error' and button.isEnabled()

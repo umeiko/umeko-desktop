@@ -39,9 +39,9 @@ SectionCard {
             Text {
                 Layout.fillWidth: true
                 text: I18n.t("供应商"); color: Theme.ink
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold
+                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold
             }
-            ActionButton {
+            SettingsAction {
                 objectName: "addGenerationProvider"
                 text: I18n.t("添加供应商"); glyph: "plus"
                 onClicked: nativeEditor.openFor(root.kind)
@@ -53,10 +53,10 @@ SectionCard {
             Text {
                 Layout.fillWidth: true
                 text: I18n.t("在本机转写中英混合语音")
-                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                 wrapMode: Text.Wrap
             }
-            ActionButton {
+            SettingsAction {
                 objectName: "installHaidassAsr"
                 text: I18n.t("安装 Haidass ASR")
                 onClicked: root.manager.installBundled("haidass-asr")
@@ -65,7 +65,7 @@ SectionCard {
         Text {
             visible: !root.accounts.length && !root.canInstallHaidass; Layout.fillWidth: true
             text: I18n.t("暂无供应商"); color: Theme.muted
-            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
         }
         Repeater {
             model: root.accounts
@@ -88,7 +88,7 @@ SectionCard {
                             id: nameLabel; Layout.fillWidth: true
                             text: I18n.t(row.modelData.name) + (row.modelData.accountLabel ? " · " + row.modelData.accountLabel : "")
                             textFormat: Text.PlainText; elide: Text.ElideRight
-                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); color: Theme.ink
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible); color: Theme.ink
                         }
                         Text {
                             id: setupHint
@@ -97,12 +97,12 @@ SectionCard {
                             text: row.modelData.pluginId === "haidass-asr" ? root.haidassSetupHint
                                 : (row.modelData.reusedFromChat ? I18n.t("复用对话账号密钥") : "")
                             visible: text !== ""; elide: Text.ElideRight
-                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); color: Theme.muted
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible); color: Theme.muted
                         }
                     }
                     Text {
                         text: I18n.modelCount(row.modelData.models[root.kind].length); color: Theme.muted
-                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                     }
                     Glyph { name: "chevron-right"; width: Theme.icon(16); height: width; color: Theme.muted }
                 }
@@ -150,14 +150,14 @@ SectionCard {
             Text {
                 Layout.fillWidth: true
                 text: I18n.t("供应商导入失败"); color: Theme.ink
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(15, visible); font.weight: Font.DemiBold
+                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold
             }
             Text {
                 Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
                 text: I18n.t(root.manager.importError.message); color: Theme.muted
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
             }
-            ActionButton {
+            SettingsAction {
                 Layout.alignment: Qt.AlignRight
                 text: I18n.t("关闭"); onClicked: importError.close()
             }
@@ -199,9 +199,9 @@ SectionCard {
                         Layout.fillWidth: true
                         text: pluginEditor.isLocalAsr ? pluginEditor.account.name : I18n.t("编辑供应商")
                         color: Theme.ink
-                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(16, visible); font.weight: Font.DemiBold
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold
                     }
-                    ActionButton {
+                    SettingsAction {
                         objectName: "closeGenerationPluginEditor"
                         glyph: "x"; hint: I18n.t("关闭"); quiet: true; Accessible.name: hint
                         onClicked: pluginEditor.close()
@@ -226,7 +226,7 @@ SectionCard {
                                     Text {
                                         text: I18n.t("本地模型文件")
                                         color: Theme.ink; font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold
+                                        font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold
                                     }
                                     RowLayout {
                                         Layout.fillWidth: true
@@ -234,16 +234,16 @@ SectionCard {
                                             spacing: 4
                                             Text {
                                                 text: I18n.t("语音引擎"); color: Theme.ink
-                                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+                                                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
                                             }
                                             Text {
                                                 objectName: "haidassEngineStatus"
                                                 text: I18n.t(root.haidassAssets.engine ? "已导入" : "未导入")
-                                                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                                                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                                             }
                                         }
                                         Item { Layout.fillWidth: true }
-                                        ActionButton {
+                                        SettingsAction {
                                             id: engineAction
                                             objectName: "importHaidassEngine"
                                             text: I18n.t(root.haidassAssets.engine ? "更换引擎" : "导入引擎")
@@ -258,16 +258,16 @@ SectionCard {
                                             spacing: 4
                                             Text {
                                                 text: I18n.t("模型权重"); color: Theme.ink
-                                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+                                                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
                                             }
                                             Text {
                                                 objectName: "haidassWeightsStatus"
                                                 text: I18n.t(root.haidassAssets.weights ? "已导入" : "未导入")
-                                                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                                                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                                             }
                                         }
                                         Item { Layout.fillWidth: true }
-                                        ActionButton {
+                                        SettingsAction {
                                             id: weightsAction
                                             objectName: "importHaidassWeights"
                                             text: I18n.t(root.haidassAssets.weights ? "更换权重" : "导入权重")
@@ -279,7 +279,7 @@ SectionCard {
                                     Text {
                                         visible: !!root.haidassAssets.importing
                                         text: I18n.t("正在导入 Haidass 文件…")
-                                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                                     }
                                 }
                             }
@@ -322,8 +322,8 @@ SectionCard {
                     Layout.fillWidth: true
                     visible: !pluginEditor.isLocalAsr
                     Item { Layout.fillWidth: true }
-                    ActionButton { text: I18n.t("关闭"); quiet: true; onClicked: pluginEditor.close() }
-                    ActionButton {
+                    SettingsAction { text: I18n.t("关闭"); quiet: true; onClicked: pluginEditor.close() }
+                    SettingsAction {
                         objectName: "saveGenerationPluginModels"
                         text: I18n.t("保存"); primary: true
                         enabled: pluginEditor.modelsEdited || pluginEditor.instructionsEdited || Object.keys(voicesEditor.savedEdits).length > 0

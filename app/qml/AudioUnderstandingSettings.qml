@@ -9,24 +9,25 @@ Column {
     readonly property var choices: [{providerId: "", model: "", label: I18n.t("不使用音频理解")}].concat(backend.auxiliaryAudioModels)
     readonly property int selectedIndex: Math.max(0, choices.findIndex(row => row.providerId === config.providerId && row.model === config.model))
     onSelectedIndexChanged: Qt.callLater(() => models.sync())
-    spacing: 18
+    spacing: 6
 
     SectionCard {
         width: parent.width
-        ColumnLayout {
-            width: parent.width; spacing: 14
+        GridLayout {
+            width: parent.width
+            columns: width >= Theme.control(560) ? 2 : 1
+            columnSpacing: 16; rowSpacing: 10
             RowLayout {
                 Layout.fillWidth: true
-                Text {
+                SettingsLabel {
                     text: I18n.t("默认音频理解模型")
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); color: Theme.ink
-                    Layout.fillWidth: true; wrapMode: Text.Wrap
-                }
-                HelpButton {
                     help: I18n.t("选择支持原生音频输入的全模态模型（如 Gemini 4 / GPT-6.3 Astra）用于理解语气、情绪、音乐、发言意图与非语音声音，区别于纯语音转文字（ASR）。")
+                        + (backend.auxiliaryAudioModels.length === 0 ? "\n" + I18n.t("当前没有已启用「音频输入」的聊天模型。请在「模型与供应商」中为全模态模型开启音频输入。") : "")
                 }
             }
-            Picker {
+            SettingsPicker {
+                Layout.maximumWidth: parent.columns === 1 ? parent.width : Math.min(Theme.control(370), parent.width * .48)
+                Layout.preferredWidth: Theme.control(370); Layout.minimumWidth: 0
                 id: models; objectName: "audioUnderstandingModel"; Layout.fillWidth: true
                 model: root.choices.map(row => row.label)
                 function sync() { currentIndex = root.selectedIndex }
@@ -37,13 +38,6 @@ Column {
                     audioUnderstanding: {providerId: root.choices[index].providerId, model: root.choices[index].model}
                 }))
             }
-            Text {
-                visible: backend.auxiliaryAudioModels.length === 0
-                Layout.fillWidth: true
-                text: I18n.t("当前没有已启用「音频输入」的聊天模型。请在「模型与供应商」中为全模态模型开启音频输入。")
-                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
-                wrapMode: Text.Wrap
-            }
         }
     }
     SectionCard {
@@ -51,21 +45,18 @@ Column {
         ColumnLayout {
             width: parent.width; spacing: 22
             RowLayout {
-                Layout.fillWidth: true; spacing: 8; enabled: root.selectedIndex > 0
-                Text {
+                Layout.fillWidth: true; spacing: 8
+                SettingsLabel {
                     text: I18n.t("启用音频理解工具")
-                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
-                    wrapMode: Text.Wrap; Layout.fillWidth: true
-                }
-                HelpButton {
                     help: I18n.t("允许主模型调用 analyze_audio 工具分析本地音频文件的内容、语气、音乐与多说话人细节。")
                 }
                 Text {
                     objectName: "audioUnderstandingToolName"
                     text: "analyze_audio"
-                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                 }
                 Toggle {
+                    enabled: root.selectedIndex > 0
                     objectName: "audioUnderstandingTool"
                     checked: root.config.toolEnabled !== false
                     onClicked: {
@@ -76,16 +67,13 @@ Column {
                 }
             }
             RowLayout {
-                Layout.fillWidth: true; spacing: 8; enabled: root.selectedIndex > 0
-                Text {
+                Layout.fillWidth: true; spacing: 8
+                SettingsLabel {
                     text: I18n.t("自动分析附带音频")
-                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13)
-                    wrapMode: Text.Wrap; Layout.fillWidth: true
-                }
-                HelpButton {
                     help: I18n.t("主模型不支持原生音频输入时，自动用所选模型分析随消息附带的音频。")
                 }
                 Toggle {
+                    enabled: root.selectedIndex > 0
                     objectName: "audioUnderstandingAutomatic"
                     checked: root.config.autoAnalyze === true
                     onClicked: {

@@ -13,17 +13,18 @@ ComboBox {
     palette.text: Theme.ink
     palette.buttonText: Theme.ink
     palette.base: Theme.surface
+    palette.mid: Theme.line
     palette.window: Theme.surface
     palette.highlight: Theme.accentBg
     palette.highlightedText: Theme.ink
     leftPadding: 12; rightPadding: Theme.control(30)
-    background: Rectangle { color: Theme.surface; border.color: control.activeFocus ? Theme.accent : Theme.line; radius: 8 }
+    background: Rectangle { color: control.palette.base; border.color: control.activeFocus ? Theme.accent : control.palette.mid; radius: 8 }
     contentItem: Text { textFormat: control.plainText ? Text.PlainText : Text.AutoText; text: control.displayText; color: Theme.ink; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font: control.font }
     indicator: Glyph { name: "chevron-down"; width: Theme.icon(14); height: Theme.icon(14); x: control.width - width - 9; y: (control.height - height) / 2 }
     popup: Popup {
         y: control.height + 4; width: control.width; padding: 5
         implicitHeight: Math.min(280, contentItem.implicitHeight + 10)
-        background: Rectangle { color: Theme.surface; border.color: Theme.line; radius: 8 }
+        background: Rectangle { color: control.palette.base; border.color: control.palette.mid; radius: 8 }
         contentItem: ListView {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
@@ -56,7 +57,7 @@ ComboBox {
         width: control.width - 10; height: Math.max(36, font.pixelSize + 14)
         text: itemText
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.font(12, visible)
+        font.pixelSize: control.font.pixelSize
         Accessible.name: text
         Accessible.onPressAction: clicked()
         contentItem: Text {

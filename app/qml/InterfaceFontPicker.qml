@@ -2,8 +2,9 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Picker {
+SettingsValuePicker {
     id: control
+    signal loadRequested()
     objectName: "interfaceFontFamily"
     plainText: true
     model: backend.availableFonts
@@ -78,9 +79,10 @@ Picker {
         margins: 10
         focus: true
         width: Math.min(Math.max(control.width, 410), Overlay.overlay.width - 20)
+        x: control.width - width
         readonly property bool stacked: width < Theme.control(396)
         readonly property int rowHeight: Theme.control(stacked ? 60 : 42)
-        readonly property int headerHeight: padding * 2 + search.implicitHeight + 6
+        readonly property int headerHeight: padding * 2 + search.implicitHeight + fileButton.implicitHeight + 12
         property real anchorY: 0
         readonly property real below: Overlay.overlay.height - anchorY - control.height - 15
         readonly property bool above: below < headerHeight + 4 * rowHeight && anchorY - 15 > below
@@ -100,17 +102,17 @@ Picker {
         background: Item {
             Rectangle { anchors.fill: parent; anchors.margins: -4; anchors.topMargin: -1; anchors.bottomMargin: -7; radius: 15; color: "#050d2142" }
             Rectangle { anchors.fill: parent; anchors.margins: -2; radius: 13; color: "#080d2142" }
-            Rectangle { anchors.fill: parent; color: Theme.surface; border.color: Theme.line; radius: 11 }
+            Rectangle { anchors.fill: parent; color: Theme.settingsSurface; border.color: Theme.settingsLine; radius: 11 }
         }
 
         contentItem: ColumnLayout {
             spacing: 6
-            InputField {
+            SettingsField {
                 id: search
                 objectName: "interfaceFontSearch"
                 Layout.fillWidth: true
                 implicitHeight: Math.max(36, font.pixelSize + 18)
-                font.pixelSize: Theme.font(12, visible)
+                font.pixelSize: Theme.settingsBodySize(visible)
                 placeholderText: I18n.t("搜索字体名称…")
                 Accessible.name: placeholderText
                 leftPadding: magnifier.width + 19
@@ -141,7 +143,7 @@ Picker {
                     spacing: 5
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                        color: Theme.settingsMuted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                         text: results.count === 1 ? I18n.t("1 款字体") : I18n.t("%1 款字体").arg(results.count)
                     }
                     ActionButton {
@@ -174,8 +176,8 @@ Picker {
                     visible: results.count === 0
                     anchors.centerIn: parent
                     text: I18n.t("未找到匹配的字体")
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible)
-                    color: Theme.muted
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
+                    color: Theme.settingsMuted
                 }
                 delegate: ItemDelegate {
                     id: row
@@ -192,7 +194,7 @@ Picker {
                     HoverTip { active: row.hovered && familyLabel.truncated; text: familyLabel.text }
                     background: Rectangle {
                         radius: 7
-                        color: row.highlighted ? Theme.accentBg : row.hovered ? Theme.hover : "transparent"
+                        color: row.highlighted ? Theme.accentBg : row.hovered ? Theme.settingsSelected : "transparent"
                     }
                     contentItem: RowLayout {
                         spacing: 6
@@ -206,8 +208,8 @@ Picker {
                                 Layout.fillWidth: menu.stacked
                                 text: control.label(row.modelData)
                                 textFormat: Text.PlainText; elide: Text.ElideRight
-                                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
-                                color: row.selected ? Theme.accent : Theme.ink
+                                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
+                                color: row.selected ? Theme.accent : Theme.settingsInk
                             }
                             Text {
                                 objectName: "interfaceFontSample"
@@ -216,7 +218,7 @@ Picker {
                                 font.family: row.modelData === "系统默认" ? backend.systemFontFamily : row.modelData
                                 font.pixelSize: Theme.font(17, visible)
                                 textFormat: Text.PlainText; elide: Text.ElideRight
-                                color: Theme.ink
+                                color: Theme.settingsInk
                             }
                         }
                         Glyph {
@@ -226,6 +228,13 @@ Picker {
                         }
                     }
                 }
+            }
+            SettingsAction {
+                id: fileButton
+                objectName: "loadInterfaceFont"
+                Layout.fillWidth: true
+                text: I18n.t("从文件加载…")
+                onClicked: { menu.close(); control.loadRequested() }
             }
         }
     }

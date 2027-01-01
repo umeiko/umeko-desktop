@@ -91,7 +91,7 @@ try:
     window.settings(6)
     QTest.qWait(100)
     assert page.property("tab") == 6
-    window.openSpeechSettings()
+    window.openSpeechSettings(False)
     window.setProperty("page", "chat")
     QTest.qWait(100)
     assert not page.isVisible() and find("multimodalSettings").parentItem().property("kind") == ""

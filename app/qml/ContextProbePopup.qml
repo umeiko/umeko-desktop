@@ -47,7 +47,7 @@ Popup {
     component LabelText: Text {
         color: Theme.muted
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.font(12)
+        font.pixelSize: Theme.settingsBodySize()
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         Layout.fillWidth: true
@@ -58,10 +58,10 @@ Popup {
             LabelText {
                 text: I18n.t("上下文长度探测")
                 font.bold: true
-                font.pixelSize: Theme.font(17)
+                font.pixelSize: Theme.settingsTitleSize()
                 color: Theme.ink
             }
-            ActionButton { glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: root.close() }
+            SettingsAction { glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: root.close() }
         }
         LabelText { text: root.upstream; maximumLineCount: 2; elide: Text.ElideMiddle }
         Rectangle {
@@ -79,7 +79,7 @@ Popup {
                         + (field.automatic ? field.automaticTokens : field.customText) + " tokens"
                     color: Theme.ink
                     font.bold: true
-                    font.pixelSize: Theme.font(16)
+                    font.pixelSize: Theme.settingsBodySize()
                 }
                 LabelText {
                     visible: !!root.date || !root.info.limit
@@ -117,20 +117,20 @@ Popup {
         }
         RowLayout {
             Layout.fillWidth: true
-            ActionButton {
+            SettingsAction {
                 objectName: "contextProbeRefresh"
                 text: I18n.t("重新探测")
                 enabled: !root.info.busy
                 onClicked: { root.confirm = false; root.discovery.refresh(root.pid, root.upstream) }
             }
-            ActionButton {
+            SettingsAction {
                 visible: !field.automatic
                 text: I18n.t("恢复自动")
                 quiet: true
                 onClicked: { field.edited(field.automaticTokens.toString(), true); root.close() }
             }
             Item { Layout.fillWidth: true }
-            ActionButton {
+            SettingsAction {
                 text: I18n.t("清除记录")
                 quiet: true
                 enabled: !root.info.busy && (!!root.info.limit || !!root.info.verified)
@@ -138,7 +138,7 @@ Popup {
             }
         }
         Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
-        LabelText { text: I18n.t("深度探测"); font.bold: true; color: Theme.ink; font.pixelSize: Theme.font(14) }
+        LabelText { text: I18n.t("深度探测"); font.bold: true; color: Theme.ink; font.pixelSize: Theme.settingsBodySize() }
         LabelText {
             text: I18n.t("重新探测只查询模型资料。深度探测会发送一次合成文本，不含聊天记录和工具，可能产生费用。")
         }
@@ -146,7 +146,7 @@ Popup {
             spacing: 6
             Repeater {
                 model: [8192, 32768, 131072, 524288, 1048576]
-                ActionButton {
+                SettingsAction {
                     required property int modelData
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
@@ -163,7 +163,7 @@ Popup {
         }
         RowLayout {
             Item { Layout.fillWidth: true }
-            ActionButton {
+            SettingsAction {
                 visible: root.confirm || root.info.busy
                 objectName: "contextProbeCancel"
                 text: I18n.t("取消")
@@ -173,7 +173,7 @@ Popup {
                     root.confirm = false
                 }
             }
-            ActionButton {
+            SettingsAction {
                 visible: !root.info.busy
                 objectName: "contextProbeStart"
                 primary: true

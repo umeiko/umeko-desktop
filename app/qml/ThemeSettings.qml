@@ -27,6 +27,22 @@ SectionCard {
 
     ThemeStoreDialog { id: themeStoreDialog }
 
+    SettingsMenu {
+        id: actions
+        property string themeId: ""
+        SettingsMenuItem {
+            objectName: "exportTheme_" + actions.themeId
+            text: I18n.t("导出主题") + "…"
+            onTriggered: root.startExport(actions.themeId)
+        }
+        SettingsMenuItem {
+            objectName: "deleteTheme_" + actions.themeId
+            text: I18n.t("删除主题")
+            destructive: true
+            onTriggered: backend.removeTheme(actions.themeId)
+        }
+    }
+
     Connections {
         target: root.marketplace
         function onStoreRequested() { themeStoreDialog.open() }
@@ -54,60 +70,52 @@ SectionCard {
         }
     }
     ColumnLayout {
-        width: parent.width; spacing: 18
+        width: parent.width; spacing: Theme.space(14)
         RowLayout {
             Layout.fillWidth: true
-            spacing: 8
-            Text { font.family: Theme.fontFamily; text: I18n.t("主题"); color: Theme.ink; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold }
-            Item { Layout.fillWidth: true }
-            ActionButton {
-                objectName: "openThemeStoreButton"
-                glyph: "layers"
-                text: I18n.t("界面皮肤商店")
-                primary: true
-                hint: I18n.t("浏览官方与自定义 Git 仓库的纯数据界面皮肤")
-                onClicked: themeStoreDialog.open()
-            }
-            ActionButton { objectName: "copyThemePrompt"; glyph: "copy"; text: I18n.t("制作提示词"); quiet: true; hint: I18n.t("复制完整格式、示例与制作提示词"); onClicked: backend.copyThemePrompt() }
-            ActionButton {
-                objectName: "importThemeButton"; glyph: "plus"; text: I18n.t("导入主题")
-                enabled: !backend.chatWallpaper.draft.busy
-                onClicked: picker.open()
+            SettingsLabel { text: I18n.t("主题"); font.weight: Font.DemiBold }
+            SettingsDisclosure {
+                id: manage
+                objectName: "manageThemesButton"
+                text: I18n.t("管理主题")
+                opensMenu: true
+                onClicked: themeMenu.open()
+                Keys.onDownPressed: themeMenu.open()
+                SettingsMenu {
+                    id: themeMenu
+                    objectName: "appearanceThemeMenu"
+                    SettingsMenuItem {
+                        objectName: "openThemeStoreButton"
+                        text: I18n.t("主题商店")
+                        onTriggered: themeStoreDialog.open()
+                    }
+                    SettingsMenuItem {
+                        objectName: "importThemeButton"
+                        text: I18n.t("导入主题") + "…"
+                        enabled: !backend.chatWallpaper.draft.busy
+                        onTriggered: picker.open()
+                    }
+                    SettingsMenuItem {
+                        objectName: "copyThemePrompt"
+                        text: I18n.t("复制主题制作提示词")
+                        onTriggered: backend.copyThemePrompt()
+                    }
+                }
             }
         }
-        // Optional Light/Dark variant switcher when active skin provides paired variants
         RowLayout {
             visible: Theme.hasVariants
             Layout.fillWidth: true
-            spacing: 8
-            Text {
-                font.family: Theme.fontFamily
-                text: I18n.t("当前皮肤配色变体")
-                color: Theme.muted
-                font.pixelSize: Theme.font(12, visible)
+            SettingsLabel { text: I18n.t("当前皮肤配色变体") }
+            SettingsSegments {
+                namePrefix: "themeVariant"
+                options: [{label: "浅色", value: "Light"}, {label: "深色", value: "Dark"}]
+                value: Theme.dark ? "Dark" : "Light"
+                onSelected: choice => backend.setThemeVariant(choice.toLowerCase())
             }
-            ActionButton {
-                objectName: "themeVariantLight"
-                text: I18n.t("浅色变体")
-                primary: !Theme.dark
-                Accessible.role: Accessible.RadioButton
-                Accessible.checked: !Theme.dark
-                implicitHeight: Theme.control(30)
-                onClicked: backend.setThemeVariant("light")
-            }
-            ActionButton {
-                objectName: "themeVariantDark"
-                text: I18n.t("深色变体")
-                primary: Theme.dark
-                Accessible.role: Accessible.RadioButton
-                Accessible.checked: Theme.dark
-                implicitHeight: Theme.control(30)
-                onClicked: backend.setThemeVariant("dark")
-            }
-            Item { Layout.fillWidth: true }
         }
         GridLayout {
-            Layout.fillWidth: true; columns: width < 640 ? 2 : 4; columnSpacing: 20; rowSpacing: 18
+            Layout.fillWidth: true; columns: Math.max(1, Math.min(5, Math.floor(width / Theme.control(145)))); columnSpacing: 14; rowSpacing: 14
             Repeater {
                 model: root.choices
                 ColumnLayout {
@@ -119,15 +127,22 @@ SectionCard {
                     Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.minimumWidth: 0; spacing: 8
                     Rectangle {
                         objectName: "theme_" + choice.modelData.id
-                        Layout.fillWidth: true; height: 136; radius: Math.max(4, Math.round(10 * choice.rScale)); color: choice.palette.bg
-                        border.color: UiSettings.theme === choice.modelData.id ? Theme.accent : hover.containsMouse ? Theme.accent : Theme.line
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.name: I18n.language === "en" && choice.modelData.englishName ? choice.modelData.englishName : choice.modelData.name
+                        Accessible.checked: UiSettings.theme === choice.modelData.id
+                        Accessible.onPressAction: backend.setTheme(choice.modelData.id)
+                        Keys.onReturnPressed: backend.setTheme(choice.modelData.id)
+                        Keys.onSpacePressed: backend.setTheme(choice.modelData.id)
+                        Layout.fillWidth: true; implicitHeight: 104; radius: Math.max(4, Math.round(10 * choice.rScale)); color: choice.palette.bg
+                        border.color: UiSettings.theme === choice.modelData.id || hover.containsMouse || activeFocus ? Theme.settingsMark : Theme.settingsLine
                         border.width: UiSettings.theme === choice.modelData.id ? 2 : 1
                         clip: true
                         Rectangle { x: 2; y: 2; width: parent.width * 0.22; height: parent.height - 4; radius: Math.max(3, Math.round(8 * choice.rScale)); color: choice.palette.sidebar }
-                        Rectangle { x: parent.width * 0.32; y: 72; width: parent.width * 0.55; height: 36; radius: Math.max(3, Math.round(6 * choice.rScale)); color: choice.palette.surface; border.color: choice.palette.line
+                        Rectangle { x: parent.width * 0.32; y: 54; width: parent.width * 0.55; height: 30; radius: Math.max(3, Math.round(6 * choice.rScale)); color: choice.palette.surface; border.color: choice.palette.line
                             Rectangle { x: 12; y: 12; width: parent.width * 0.44; height: 3; radius: 1; color: choice.palette.muted }
                         }
-                        Rectangle { x: parent.width * 0.54; y: 30; width: 22; height: 22; radius: Math.max(3, Math.round(8 * choice.rScale)); color: choice.palette.button }
+                        Rectangle { x: parent.width * 0.54; y: 21; width: 20; height: 20; radius: Math.max(3, Math.round(8 * choice.rScale)); color: choice.palette.button }
                         Loader {
                             anchors.fill: parent
                             anchors.margins: 2
@@ -149,40 +164,34 @@ SectionCard {
                         Text {
                             font.family: Theme.fontFamily
                             text: I18n.language === "en" && choice.modelData.englishName ? choice.modelData.englishName : choice.modelData.name
-                            textFormat: Text.PlainText; color: Theme.ink; font.pixelSize: Theme.font(12, visible); elide: Text.ElideRight; Layout.fillWidth: true
+                            textFormat: Text.PlainText; color: Theme.settingsInk; font.pixelSize: Theme.settingsBodySize(visible); elide: Text.ElideRight; Layout.fillWidth: true
                         }
-                        Glyph { name: "check"; width: Theme.icon(15); height: Theme.icon(15); color: Theme.accent; visible: UiSettings.theme === choice.modelData.id }
-                        ActionButton {
-                            objectName: "exportTheme_" + choice.modelData.id
-                            glyph: "download"; quiet: true
-                            implicitWidth: Theme.control(24); implicitHeight: Theme.control(24)
+                        Glyph { name: "check"; width: Theme.icon(15); height: Theme.icon(15); color: Theme.settingsMark; visible: UiSettings.theme === choice.modelData.id }
+                        SettingsAction {
+                            id: more
+                            objectName: "themeMore_" + choice.modelData.id
+                            glyph: "more"; quiet: true
+                            implicitWidth: Theme.control(28); implicitHeight: Theme.control(26)
                             visible: choice.isCustom
-                            hint: I18n.t("导出主题")
-                            onClicked: root.startExport(choice.modelData.id)
+                            hint: I18n.t("更多操作")
+                            Accessible.name: hint + " · " + choice.modelData.name
+                            onClicked: {
+                                actions.themeId = choice.modelData.id
+                                actions.parent = more
+                                actions.open()
+                            }
                         }
-                        ActionButton { objectName: "deleteTheme_" + choice.modelData.id; glyph: "trash"; quiet: true; destructive: true; implicitWidth: Theme.control(24); implicitHeight: Theme.control(24); visible: choice.isCustom; hint: I18n.t("删除主题"); onClicked: backend.removeTheme(choice.modelData.id) }
                     }
                 }
             }
         }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.line }
-        GridLayout {
+        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.settingsLine }
+        RowLayout {
             Layout.fillWidth: true
-            columns: width < Theme.control(510) ? 1 : 2
-            rowSpacing: 12
-            Text {
-                Layout.fillWidth: true
-                text: I18n.t("图标风格")
-                color: Theme.ink
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(14, visible)
-                font.weight: Font.DemiBold
-            }
+            SettingsLabel { text: I18n.t("图标风格") }
             IconStylePicker {
-                Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                Layout.preferredWidth: Theme.control(260)
-                Layout.maximumWidth: Theme.control(260)
+                Layout.preferredWidth: Math.min(Theme.control(260), root.width * 0.6)
             }
         }
     }

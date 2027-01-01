@@ -4,6 +4,12 @@
 - Wait for the user to explicitly accept the result before committing, pushing, changing the release version, triggering publication workflows, or publishing a release. A request to implement or revise a feature is not acceptance.
 - After the user accepts and authorizes release, update the applicable versions, commit and push to GitHub, verify the required CI builds succeed, then publish using the repository release workflow. Report any failed check without publishing an unverified release.
 
+## Signed macOS releases
+
+- For an authorized stable release, dispatch `build.yml` on main with `all_platforms=true`. Use the same clean commit on the trusted release Mac. Run `bash scripts/build-signed-macos.sh` there. It signs the app and DMG with Developer ID Application, submits them to Apple, staples the tickets and verifies Gatekeeper. This Mac uses the login Keychain and notarytool profile `umeko-notary`.
+- Check `security find-identity -v -p codesigning` and `xcrun notarytool history --keychain-profile umeko-notary >/dev/null` on this Mac. Use only the project team's identity. Never print, export, commit or pass private keys or passwords to another agent. Other machines do not inherit the Keychain.
+- Follow [the signed publication procedure](docs/macos-dmg.md) to stage and publish both signed macOS formats after CI passes. Ordinary CI Mac artifacts and plain `bash build.sh` use ad hoc signing. Never substitute those for a signed release. Stop on identity, notarization, provenance or verification failures.
+
 # Performance and interaction quality
 
 - Treat responsiveness as part of feature correctness. Session switching, scrolling, animations, input, and opening Widgets must remain responsive with large real histories, not only empty demo data.

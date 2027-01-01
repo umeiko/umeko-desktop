@@ -66,6 +66,38 @@ try:
     assert not backend.desktopPlugins.enabled('system-prompt')
     listing = find('desktopPluginInstalledList')
     assert listing.property('count') == len(backend.desktopPlugins.rows)
+    assert find('settingsTab_7').property('text') == '插件'
+    page = find('desktopPluginsPage')
+    details = find('desktopPluginDetails')
+    assert listing.mapToScene(QPointF(listing.width(), 0)).x() < details.mapToScene(QPointF()).x()
+    assert listing.height() > details.height() * 0.75
+    # Resizing or collapsing the list must leave the selected detail and editor intact.
+    click('desktopPluginRow_skill-manager')
+    assert not find('desktopPluginConfig').isVisible()
+    click('desktopPluginConfigToggle')
+    assert find('desktopPluginConfig').isVisible()
+    original_width = details.width()
+    handle = find('desktopPluginSplitHandle')
+    start = handle.mapToScene(handle.boundingRect().center()).toPoint()
+    end = start + QPoint(48, 0)
+    QTest.mousePress(window, Qt.LeftButton, Qt.NoModifier, start)
+    QTest.mouseMove(window, end, 80)
+    QTest.mouseRelease(window, Qt.LeftButton, Qt.NoModifier, end)
+    wait(lambda: details.width() < original_width - 15, 'Plugin split did not resize')
+    click('desktopPluginListToggle')
+    assert not listing.isVisible() and details.width() > original_width
+    assert page.property('selectedId') == 'skill-manager' and find('desktopPluginConfig').isVisible()
+    click('desktopPluginListToggle')
+    assert listing.isVisible()
+    click('desktopPluginCapabilities')
+    assert find('desktopPluginPermissionList').isVisible()
+    click('desktopPluginRow_file-tree')
+    assert page.property('selectedId') == 'file-tree' and not find('desktopPluginConfig').isVisible()
+    assert not find('desktopPluginPermissionList').isVisible()
+    click('desktopPluginMore')
+    assert find('desktopPluginIconCatalogButton').isVisible() and find('exportDesktopPluginSdkButton').isVisible()
+    QTest.keyClick(window, Qt.Key_Escape)
+    QTest.qWait(60)
     # Exercise both ends of the virtualized list, including disabled widgets.
     pending = {row['id'] for row in backend.desktopPlugins.rows}
     top = listing.property('originY')
@@ -78,8 +110,20 @@ try:
                 pending.remove(identifier)
     assert not pending, f'Missing built-in Widget artwork: {pending}'
     listing.setProperty('contentY', top)
-    search=find('desktopPluginSearch');search.setProperty('text','版本管理');QTest.qWait(50);assert find('desktopPluginInstalledList').property('count')==1
+    search = find('desktopPluginSearch')
+    search.setProperty('text', 'no matching plugin here')
+    QTest.qWait(60)
+    assert listing.property('count') == 0 and not find('desktopPluginGlobalSwitch').isVisible()
+    click('clearDesktopPluginSearch')
+    assert search.property('text') == '' and search.hasActiveFocus()
+    QTest.keyClick(window, Qt.Key_Down)
+    QTest.qWait(60)
+    assert page.property('selectedId') == backend.desktopPlugins.rows[1]['id']
+    search.setProperty('text', '版本管理')
+    QTest.qWait(60)
+    assert listing.property('count') == 1 and page.property('selectedId') == 'git-viewer'
     backend.setLanguage('en')
+    assert find('settingsTab_7').property('text') == 'Plugins'
     search.setProperty('text','Version Control')
     wait(lambda:find('desktopPluginInstalledList').property('count')==1,'English Widget search did not find Version Control')
     backend.setLanguage('zh')
@@ -96,6 +140,8 @@ try:
          'Widget list did not overflow the resized viewport')
     page = find('desktopPluginsPage')
     assert page.mapToItem(outer, QPointF(0, page.height())).y() <= outer.height() + 1
+    switch = find('desktopPluginGlobalSwitch')
+    assert switch.mapToItem(details, QPointF(switch.width(), 0)).x() <= details.width() + 1
     toolbar_y = toolbar.mapToScene(QPointF()).y()
     list_y = listing.property('contentY')
 

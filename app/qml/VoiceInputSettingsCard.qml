@@ -56,20 +56,12 @@ SectionCard {
 
         RowLayout {
             Layout.fillWidth: true; spacing: 10
-            ColumnLayout {
-                Layout.fillWidth: true; spacing: 4
-                Text {
-                    text: I18n.t("启用语音输入"); color: Theme.ink
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: root.hasModel
-                        ? I18n.t("再点一次麦克风可停止录音并保留草稿。直接点发送会等转写和纠错完成。")
-                        : I18n.t("请先在上方选择并保存语音转写模型，再开启语音输入。")
-                    color: Theme.muted; wrapMode: Text.Wrap
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
-                }
+            SettingsLabel {
+                text: I18n.t("启用语音输入")
+                font.pixelSize: Theme.settingsBodySize(); font.weight: Font.Medium
+                help: root.hasModel
+                    ? I18n.t("再点一次麦克风可停止录音并保留草稿。直接点发送会等转写和纠错完成。")
+                    : I18n.t("请先在上方选择并保存语音转写模型，再开启语音输入。")
             }
             Toggle {
                 id: voiceInputToggle
@@ -89,18 +81,18 @@ SectionCard {
             Layout.fillWidth: true; spacing: 10
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 4
-                Text {
-                    text: I18n.t("按住说话"); color: Theme.ink
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible)
+                SettingsLabel {
+                    text: I18n.t("按住说话")
+                    help: I18n.t("在聊天页按住快捷键说话，松开结束。")
                 }
                 Text {
                     Layout.fillWidth: true
                     objectName: "voiceShortcutHint"
                     textFormat: Text.PlainText
-                    text: voiceKeys.recording ? voiceKeys.recordingHint
-                        : I18n.t("在聊天页按住快捷键说话，松开结束。")
+                    visible: voiceKeys.recording
+                    text: voiceKeys.recordingHint
                     color: voiceKeys.hasError ? Theme.danger : Theme.muted; wrapMode: Text.Wrap
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                 }
             }
             VoiceShortcutEditor { id: voiceKeys }
@@ -113,12 +105,12 @@ SectionCard {
 
         Text {
             text: I18n.t("麦克风与测试"); color: Theme.ink
-            font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold
+            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold
         }
 
         RowLayout {
             Layout.fillWidth: true; spacing: 8
-            Picker {
+            SettingsPicker {
                 id: microphonePicker
                 objectName: "transcriptionMicrophonePicker"
                 Layout.fillWidth: true
@@ -136,7 +128,7 @@ SectionCard {
                 }
                 Accessible.name: I18n.t("麦克风")
             }
-            ActionButton {
+            SettingsAction {
                 objectName: "transcriptionRefreshMics"
                 text: I18n.t("刷新")
                 quiet: true
@@ -146,7 +138,7 @@ SectionCard {
 
         RowLayout {
             Layout.fillWidth: true; spacing: 10
-            ActionButton {
+            SettingsAction {
                 id: micTestButton
                 objectName: "transcriptionMicTestButton"
                 readonly property bool testing: !!backend && !!backend.voiceInput && backend.voiceInput.testingMic
@@ -180,39 +172,40 @@ SectionCard {
             visible: !!backend && !!backend.voiceInput && backend.voiceInput.testStatus.length > 0
             text: backend && backend.voiceInput ? I18n.t(backend.voiceInput.testStatus) : ""
             color: Theme.muted; wrapMode: Text.Wrap
-            font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
         }
 
         Rectangle {
             Layout.fillWidth: true; Layout.topMargin: 2; Layout.bottomMargin: 2
             height: 1; color: Theme.line
         }
-        Text {
-            text: I18n.t("文本纠错"); color: Theme.ink
-            font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold
-        }
-        Picker {
-            id: correctionPicker
-            objectName: "transcriptionCorrectionModel"
+        GridLayout {
             Layout.fillWidth: true
-            plainText: true
-            model: root.correctionChoices.map(row => row.label)
-            onModelChanged: Qt.callLater(root.syncCorrectionPicker)
-            onActivated: index => {
-                const choice = root.correctionChoices[index]
-                if (!choice) return
-                backend.saveMultimodalSettings(JSON.stringify({transcription: {
-                    correctionProviderId: choice.providerId, correctionModel: choice.model
-                }}))
-                Qt.callLater(root.syncCorrectionPicker)
+            columns: width >= Theme.control(450) ? 2 : 1
+            columnSpacing: 12; rowSpacing: 8
+            SettingsLabel {
+                text: I18n.t("文本纠错")
+                help: I18n.t("使用聊天模型纠正转写结果。修改后从下次录音生效。")
             }
-            Accessible.name: I18n.t("文本纠错")
-        }
-        Text {
-            Layout.fillWidth: true
-            text: I18n.t("使用聊天模型纠正转写结果。修改后从下次录音生效。")
-            color: Theme.muted; wrapMode: Text.Wrap
-            font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+            SettingsPicker {
+                id: correctionPicker
+                objectName: "transcriptionCorrectionModel"
+                Layout.fillWidth: true; Layout.minimumWidth: 0
+                Layout.preferredWidth: Theme.control(370)
+                Layout.maximumWidth: parent.columns === 1 ? parent.width : Math.min(Theme.control(370), parent.width * .62)
+                plainText: true
+                model: root.correctionChoices.map(row => row.label)
+                onModelChanged: Qt.callLater(root.syncCorrectionPicker)
+                onActivated: index => {
+                    const choice = root.correctionChoices[index]
+                    if (!choice) return
+                    backend.saveMultimodalSettings(JSON.stringify({transcription: {
+                        correctionProviderId: choice.providerId, correctionModel: choice.model
+                    }}))
+                    Qt.callLater(root.syncCorrectionPicker)
+                }
+                Accessible.name: I18n.t("文本纠错")
+            }
         }
     }
 }

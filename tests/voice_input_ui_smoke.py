@@ -19,7 +19,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 os.environ["UMEKO_LANGUAGE"] = "zh"
 
 from PySide6.QtCore import QEvent, QEventLoop, QMetaObject, QObject, QPointF, QTimer, Qt
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtGui import QKeyEvent, QKeySequence
 from PySide6.QtTest import QTest
 from app.integration import Completion
 from app.voice_input import CHUNK_SAMPLES, TARGET_SAMPLE_RATE
@@ -212,7 +212,8 @@ def main():
             assert window.property("page") == "settings" and key_button.property("recordingVoiceShortcut")
             assert backend.desktopSettings["voiceInputShortcut"] == "RightAlt"
             hint = find(window, "voiceShortcutHint")
-            assert "Ctrl+N" in hint.property("text") and "新建会话" in hint.property("text")
+            shortcut = QKeySequence.fromString("Ctrl+N").toString(QKeySequence.NativeText)
+            assert shortcut in hint.property("text") and "新建会话" in hint.property("text")
             QTest.keyClick(window, Qt.Key_A)
             assert "输入文字" in hint.property("text") and "保留" not in hint.property("text")
             QTest.keyClick(window, Qt.Key_Shift)

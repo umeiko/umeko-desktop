@@ -135,9 +135,9 @@ ColumnLayout {
                     Layout.fillWidth: true
                     text: I18n.t("从官方接口拉取的模型") + " (" + fetchedModels.count + ")"
                     color: Theme.ink; font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(15, visible); font.weight: Font.DemiBold
+                    font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold
                 }
-                ActionButton { glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: fetchModelsPopup.close() }
+                SettingsAction { glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: fetchModelsPopup.close() }
             }
             InputField {
                 id: fetchFilter
@@ -174,20 +174,20 @@ ColumnLayout {
                             Layout.fillWidth: true
                             text: upstream + (alreadyAdded ? " · " + I18n.t("已存在") : "")
                             color: alreadyAdded ? Theme.muted : Theme.ink
-                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
                             elide: Text.ElideRight
                         }
                         Text {
                             visible: vision || audioInput || videoInput
                             text: [vision ? I18n.t("图") : "", audioInput ? I18n.t("音") : "", videoInput ? I18n.t("视") : ""].filter(Boolean).join("/")
-                            color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+                            color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                         }
                     }
                 }
             }
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
-                ActionButton {
+                SettingsAction {
                     text: I18n.t("全选新增"); quiet: true
                     onClicked: {
                         for (let i = 0; i < fetchedModels.count; i++) {
@@ -195,15 +195,15 @@ ColumnLayout {
                         }
                     }
                 }
-                ActionButton {
+                SettingsAction {
                     text: I18n.t("取消全选"); quiet: true
                     onClicked: {
                         for (let i = 0; i < fetchedModels.count; i++) fetchedModels.setProperty(i, "checked", false)
                     }
                 }
                 Item { Layout.fillWidth: true }
-                ActionButton { text: I18n.t("取消"); quiet: true; onClicked: fetchModelsPopup.close() }
-                ActionButton { text: I18n.t("导入选中"); primary: true; onClicked: root.importSelectedFetchedModels() }
+                SettingsAction { text: I18n.t("取消"); quiet: true; onClicked: fetchModelsPopup.close() }
+                SettingsAction { text: I18n.t("导入选中"); primary: true; onClicked: root.importSelectedFetchedModels() }
             }
         }
     }
@@ -220,7 +220,7 @@ ColumnLayout {
             color: Theme.ink
             font.family: Theme.fontFamily
             font.weight: Font.DemiBold
-            font.pixelSize: Theme.font(14)
+            font.pixelSize: Theme.settingsBodySize()
         }
         Rectangle {
             implicitWidth: Math.max(implicitHeight, countLabel.implicitWidth + 12)
@@ -233,12 +233,12 @@ ColumnLayout {
                 text: entries.count
                 color: Theme.accent
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(11)
+                font.pixelSize: Theme.settingsMetaSize()
             }
         }
         HelpButton { help: I18n.t("一个供应商可以添加多个模型。模型 ID 填服务端名称，别名用于聊天选择和 API 代理服务；别名留空时使用模型 ID。") }
         Item { Layout.fillWidth: true }
-        ActionButton {
+        SettingsAction {
             visible: !root.fixedModels && !root.compact
             objectName: "fetchProviderModelsButton"
             text: root.fetchingModels ? I18n.t("拉取中…") : I18n.t("拉取可用模型")
@@ -247,7 +247,7 @@ ColumnLayout {
             quiet: true
             onClicked: root.fetchFromOfficial()
         }
-        ActionButton {
+        SettingsAction {
             visible: !root.fixedModels
             objectName: "addProviderModelButton"
             text: I18n.t("添加模型")
@@ -270,7 +270,7 @@ ColumnLayout {
         text: I18n.t("上下文长度以及图片、音频、视频输入会自动匹配模型，也可手动调整。")
         color: Theme.muted
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.font(11)
+        font.pixelSize: Theme.settingsMetaSize()
     }
 
     Repeater {
@@ -314,7 +314,7 @@ ColumnLayout {
                         Text {
                             text: I18n.t("模型 ID")
                             font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(12)
+                            font.pixelSize: Theme.settingsBodySize()
                             color: Theme.ink
                         }
                         InputField {
@@ -336,7 +336,7 @@ ColumnLayout {
                         Text {
                             text: I18n.t("别名")
                             font.family: Theme.fontFamily
-                            font.pixelSize: Theme.font(12)
+                            font.pixelSize: Theme.settingsBodySize()
                             color: Theme.ink
                         }
                         InputField {
@@ -352,7 +352,7 @@ ColumnLayout {
                     RowLayout {
                         Layout.alignment: Qt.AlignRight | Qt.AlignBottom
                         spacing: 3
-                        ActionButton {
+                        SettingsAction {
                             visible: !root.compact
                             objectName: (root.fixedModels ? "pluginModelSettings_" : "providerModelSettings_") + modelRow.index
                             glyph: "sliders"
@@ -363,7 +363,7 @@ ColumnLayout {
                             onClicked: reasoningDialog.edit(modelRow.index, modelRow.alias || modelRow.upstream,
                                 modelRow.reasoningLevelsJson, entries.get(modelRow.index), root.providerId, root.api)
                         }
-                        ActionButton {
+                        SettingsAction {
                             visible: !root.fixedModels
                             glyph: "trash"
                             implicitWidth: Theme.control(34)
@@ -379,6 +379,7 @@ ColumnLayout {
                 CheckBox {
                     visible: !root.compact
                     objectName: "providerApplyPatch_" + modelRow.index
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
                     text: I18n.t("应用补丁")
                     checked: modelRow.applyPatch
                     onToggled: entries.setProperty(modelRow.index, "applyPatch", checked)

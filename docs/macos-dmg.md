@@ -4,6 +4,48 @@ macOS Apple Silicon and Intel builds produce a **DMG** in addition to the ZIP. O
 
 The in-app updater uses the ZIP; installing from the DMG and updating from the app work side by side.
 
+## Developer ID builds
+
+Use a trusted Mac with the project set up, the Xcode command line tools and a
+[Developer ID Application identity](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
+in the login Keychain. Check that `security find-identity -v -p codesigning`
+lists it. A downloaded certificate needs its matching private key. Create the
+certificate request on this Mac or transfer the identity securely from the Mac
+that created it. Keep keys and credentials outside the repository.
+
+Save the notary credentials interactively once. For Apple ID authentication
+use an app-specific password and the developer team ID. The script uses only
+the profile name.
+
+```sh
+xcrun notarytool store-credentials umeko-notary
+```
+
+To build for direct distribution, run the following command from the root of
+a trusted source checkout. It signs the local app, runs the packaged smoke
+tests, submits the app archive and disk image to Apple, staples the tickets
+and verifies both with Gatekeeper. It writes the ZIP and DMG in
+`release-assets/`. It does not publish a GitHub release.
+
+```sh
+bash scripts/build-signed-macos.sh
+```
+
+If more than one Developer ID Application identity is present, set
+`UMEKO_MAC_SIGN_IDENTITY` to the desired certificate fingerprint from
+`security find-identity`. Set `UMEKO_MAC_NOTARY_PROFILE` for a different
+Keychain profile. Both settings apply throughout the signed build. A failed
+signing, notarization or verification step stops the process. To investigate
+a rejection, use `xcrun notarytool log <submission-id> --keychain-profile umeko-notary`.
+
+Ordinary development builds and CI without signing configuration retain ad hoc
+signatures. Signing this way requires a release host that holds the identity and
+notary profile. No secrets are stored in GitHub by the local build.
+
+Apple's [notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+requires stapling the app before creating the final updater ZIP. The DMG gets
+its own signature and ticket before its final verification and checksum.
+
 ## Packaging and verification
 
 `scripts/macos_dmg.py` copies the verified, signed `.app` with `ditto`, leaving the bundle as built. It writes Finder layout metadata with pinned build-only `ds-store==1.3.1` / `mac-alias==2.2.3`, adds a link to `/Applications`, and creates a compressed HFS+ image with Apple's `hdiutil`.

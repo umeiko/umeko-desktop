@@ -65,9 +65,9 @@ Popup {
             Layout.fillWidth: true
             Text {
                 Layout.fillWidth: true; text: I18n.t("联网工具设置")
-                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(19); font.weight: Font.DemiBold
+                color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsTitleSize(); font.weight: Font.DemiBold
             }
-            ActionButton { glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: root.close() }
+            SettingsAction { glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: root.close() }
         }
         ScrollView {
             id: scroll
@@ -83,27 +83,27 @@ Popup {
                 Text {
                     Layout.fillWidth: true; wrapMode: Text.Wrap
                     text: I18n.t("主智能体、Cowork 和子智能体共用这些设置，保存后下次请求生效。")
-                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
                 }
                 GridLayout {
                     Layout.fillWidth: true; columns: 2; columnSpacing: 12; rowSpacing: 6
                     Text {
                         text: I18n.t("代理模式")
-                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); font.weight: Font.DemiBold
+                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(); font.weight: Font.DemiBold
                     }
                     Text {
                         visible: auth.visible
                         text: I18n.t("代理认证")
-                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); font.weight: Font.DemiBold
+                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(); font.weight: Font.DemiBold
                     }
-                    Picker {
+                    SettingsPicker {
                         id: mode; objectName: "coworkWebProxyMode"
                         Layout.fillWidth: true; Layout.preferredWidth: 1
                         Layout.columnSpan: auth.visible ? 1 : 2
                         model: [I18n.t("跟随系统"), I18n.t("手动代理"), I18n.t("直连")]
                         Accessible.name: I18n.t("代理模式")
                     }
-                    Picker {
+                    SettingsPicker {
                         id: auth; objectName: "coworkWebProxyAuth"
                         Layout.fillWidth: true; Layout.preferredWidth: 1; visible: mode.currentIndex !== 2
                         model: root.network.settings.windowsAuth ? [I18n.t("自动"), "Basic", "NTLM", "Negotiate"] : [I18n.t("自动"), "Basic"]
@@ -116,7 +116,7 @@ Popup {
                     text: auth.currentIndex >= 2 ? I18n.t("默认使用当前 Windows 登录身份。仅对可信代理启用，也可在手动代理中指定域账号。")
                         : auth.currentIndex === 1 ? I18n.t("Basic 使用代理账号和密码。请仅对可信代理使用，建议使用 HTTPS 代理。")
                         : I18n.t("自动模式仅在有账号时发送凭据。手动代理可粘贴带账号密码的地址。")
-                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
                 }
                 ColumnLayout {
                     visible: mode.currentIndex === 1
@@ -152,6 +152,7 @@ Popup {
                     }
                     CheckBox {
                         id: forget
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
                         visible: root.network.settings.hasPassword && address.text === root.network.settings.proxy
                             && username.text === root.network.settings.username
                         text: I18n.t("清除已保存的代理密码")
@@ -160,22 +161,23 @@ Popup {
                 }
                 CheckBox {
                     id: proxyDns; objectName: "coworkWebProxyDns"
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
                     Layout.fillWidth: true; visible: mode.currentIndex !== 2
                     text: I18n.t("通过代理解析 HTTPS 域名")
                 }
                 Text {
                     visible: proxyDns.visible && proxyDns.checked; Layout.fillWidth: true; wrapMode: Text.Wrap
                     text: I18n.t("代理会收到 HTTPS 域名，并使用它自己的 DNS 解析。")
-                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     Text {
                         text: I18n.t("TLS 版本")
-                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); font.weight: Font.DemiBold
+                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(); font.weight: Font.DemiBold
                     }
                     Item { Layout.fillWidth: true }
-                    Picker {
+                    SettingsPicker {
                         id: tlsVersion; objectName: "coworkWebTlsVersion"
                         Layout.preferredWidth: 185
                         model: [I18n.t("自动协商"), I18n.t("仅 TLS 1.2")]
@@ -185,16 +187,16 @@ Popup {
                 Text {
                     Layout.fillWidth: true; wrapMode: Text.Wrap
                     text: I18n.t("仅在网关不兼容 TLS 1.3 时选用 TLS 1.2。证书校验始终开启。")
-                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
                 }
                 Text {
                     text: I18n.t("额外 CA 证书")
-                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); font.weight: Font.DemiBold
+                    color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(); font.weight: Font.DemiBold
                 }
                 Text {
                     Layout.fillWidth: true; wrapMode: Text.Wrap
                     text: I18n.t("联网工具使用系统信任的证书，也可追加企业 PEM 证书。")
-                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
                 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -203,16 +205,16 @@ Popup {
                         Layout.fillWidth: true
                         placeholderText: I18n.t("PEM 证书路径（可选）")
                     }
-                    ActionButton { text: I18n.t("选择文件"); glyph: "folder"; onClicked: certificate.open() }
+                    SettingsAction { text: I18n.t("选择文件"); glyph: "folder"; onClicked: certificate.open() }
                 }
                 RowLayout {
                     Layout.fillWidth: true
                     Text {
                         text: I18n.t("默认搜索范围")
-                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13); font.weight: Font.DemiBold
+                        color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(); font.weight: Font.DemiBold
                     }
                     Item { Layout.fillWidth: true }
-                    Picker {
+                    SettingsPicker {
                         id: search; objectName: "coworkWebSearch"
                         Layout.preferredWidth: 185
                         model: [I18n.t("自动"), I18n.t("网页"), I18n.t("论文")]
@@ -232,20 +234,20 @@ Popup {
             Text {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 text: I18n.t("联网设置已更改。保存会覆盖新设置。")
-                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
             }
-            ActionButton { text: I18n.t("重新加载"); onClicked: root.loadSettings() }
+            SettingsAction { text: I18n.t("重新加载"); onClicked: root.loadSettings() }
         }
         Text {
             visible: root.saveFailed; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
             text: root.network.result.message || ""
-            color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+            color: Theme.danger; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
         }
         RowLayout {
             Layout.fillWidth: true
             Item { Layout.fillWidth: true }
-            ActionButton { text: I18n.t("取消"); quiet: true; onClicked: root.close() }
-            ActionButton {
+            SettingsAction { text: I18n.t("取消"); quiet: true; onClicked: root.close() }
+            SettingsAction {
                 objectName: "coworkWebSave"
                 text: I18n.t("保存"); primary: true
                 enabled: !root.network.testing

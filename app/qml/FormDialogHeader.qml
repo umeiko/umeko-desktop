@@ -6,6 +6,7 @@ RowLayout {
     required property string title
     required property string artwork
     required property string closeName
+    property int titlePixelSize: Theme.font(17)
     property string subtitle: ""
     property color tint: Theme.accent
     signal dismissed()
@@ -31,7 +32,7 @@ RowLayout {
             text: root.title
             color: Theme.ink
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(17)
+            font.pixelSize: root.titlePixelSize
             font.weight: Font.DemiBold
             wrapMode: Text.Wrap
         }

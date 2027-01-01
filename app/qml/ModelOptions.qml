@@ -23,7 +23,7 @@ GridLayout {
             text: I18n.t("上下文长度")
             color: Theme.ink
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(12)
+            font.pixelSize: Theme.settingsBodySize()
         }
         HelpButton { help: I18n.t("自动优先使用供应商提供的上下文长度；未提供时按原始模型名匹配，未知名称使用 128000 token。输入整数、256K 或 1M 可自定义；K=1024，M=1048576。供应商上限为只读信息，可在模型映射中刷新。") }
         ContextWindowField {

@@ -26,20 +26,53 @@ ColumnLayout {
                 Image { anchors.centerIn: parent; width: Theme.icon(22); height: width; source: parent.preset ? "../icons/providers/" + parent.preset.icon : ""; fillMode: Image.PreserveAspectFit }
             }
             Glyph { visible: !modelData.presetId; name: "server"; width: Theme.icon(19); height: Theme.icon(19) }
-            Column { Layout.fillWidth: true; spacing: 5
-                Text { font.family: Theme.fontFamily; text: modelData.name; color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
-                Text { font.family: Theme.fontFamily; text: modelData.baseUrl; color: Theme.muted; font.pixelSize: Theme.font(10, visible); elide: Text.ElideRight; width: 400 }
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 4
+                Text {
+                    Layout.fillWidth: true
+                    text: modelData.name
+                    textFormat: Text.PlainText
+                    color: Theme.settingsInk
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.settingsBodySize(visible)
+                    elide: Text.ElideRight
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: modelData.baseUrl
+                    textFormat: Text.PlainText
+                    color: Theme.settingsMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.settingsBodySize(visible)
+                    elide: Text.ElideMiddle
+                }
             }
-            Text { font.family: Theme.fontFamily; text: I18n.modelCount(modelData.models.length); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
-            Text { font.family: Theme.fontFamily; text: modelData.api === "openai" ? I18n.t("OpenAI 格式") : I18n.t("Anthropic 格式"); color: Theme.muted; font.pixelSize: Theme.font(10, visible) }
+            ColumnLayout {
+                spacing: 4
+                Text {
+                    Layout.alignment: Qt.AlignRight
+                    text: I18n.modelCount(modelData.models.length)
+                    color: Theme.settingsInk
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.settingsMetaSize(visible)
+                }
+                Text {
+                    text: modelData.api === "openai" ? I18n.t("OpenAI 格式") : I18n.t("Anthropic 格式")
+                    color: Theme.settingsMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.settingsMetaSize(visible)
+                }
+            }
             ProviderProxy { providerId: modelData.id }
-            ActionButton { objectName: "editProvider_" + modelData.id; glyph: "edit"; quiet: true; hint: I18n.t("编辑供应商与模型"); onClicked: root.editProvider(modelData) }
-            ActionButton { glyph: "trash"; quiet: true; hint: I18n.t("移除供应商"); onClicked: backend.removeProvider(modelData.id) }
+            SettingsAction { objectName: "editProvider_" + modelData.id; glyph: "edit"; quiet: true; hint: I18n.t("编辑供应商与模型"); onClicked: root.editProvider(modelData) }
+            SettingsAction { glyph: "trash"; quiet: true; hint: I18n.t("移除供应商"); onClicked: backend.removeProvider(modelData.id) }
             }
             Flow { Layout.fillWidth: true; spacing: 7
                 Repeater { model: modelData.models
-                    Rectangle { required property var modelData; width: chip.implicitWidth + 18; height: 27; radius: 6; color: Theme.accentBg
-                        Text { font.family: Theme.fontFamily; id: chip; anchors.centerIn: parent; text: modelData.alias; color: Theme.accent; font.pixelSize: Theme.font(10, visible) }
+                    Rectangle { required property var modelData; width: Math.min(root.width, chip.implicitWidth + 18); height: Math.max(27, chip.implicitHeight + 8); radius: 6; color: Theme.settingsSelected
+                        Text { font.family: Theme.fontFamily; id: chip; anchors.centerIn: parent; width: Math.max(0, parent.width - 18); text: modelData.alias; textFormat: Text.PlainText; elide: Text.ElideRight; color: Theme.settingsInk; font.pixelSize: Theme.settingsMetaSize(visible) }
                     }
                 }
             }
@@ -57,7 +90,7 @@ ColumnLayout {
                     id: compatibilityLabel
                     text: parent.text; textFormat: Text.PlainText
                     color: parent.hovered ? Theme.accent : Theme.muted
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                     elide: Text.ElideRight
                 }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }

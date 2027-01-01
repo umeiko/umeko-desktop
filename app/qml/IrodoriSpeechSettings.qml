@@ -188,7 +188,7 @@ ColumnLayout {
                     text: "Irodori-TTS"
                     color: Theme.ink
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(14, visible)
+                    font.pixelSize: Theme.settingsBodySize(visible)
                     font.weight: Font.DemiBold
                 }
                 Rectangle {
@@ -203,7 +203,7 @@ ColumnLayout {
                         text: I18n.t("外部服务")
                         color: Theme.accent
                         font.family: Theme.fontFamily
-                        font.pixelSize: Theme.font(11, visible)
+                        font.pixelSize: Theme.settingsBodySize(visible)
                         font.weight: Font.DemiBold
                     }
                 }
@@ -214,7 +214,7 @@ ColumnLayout {
                         : root.state.ready ? I18n.t("已就绪") : I18n.t("待配置")
                     color: root.state.active || root.state.ready ? Theme.accent : Theme.muted
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(11, visible)
+                    font.pixelSize: Theme.settingsMetaSize(visible)
                 }
             }
 
@@ -225,20 +225,20 @@ ColumnLayout {
                 wrapMode: Text.Wrap
                 color: Theme.muted
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(11, visible)
+                font.pixelSize: Theme.settingsMetaSize(visible)
             }
 
             Flow {
                 Layout.fillWidth: true
                 spacing: 8
-                ActionButton {
+                SettingsAction {
                     objectName: "irodoriEnableButton"
                     primary: !root.state.active
                     text: root.state.active ? I18n.t("已启用 Irodori-TTS") : I18n.t("启用 Irodori-TTS")
                     enabled: !root.state.active && !!root.state.ready
                     onClicked: root.service.activate()
                 }
-                ActionButton {
+                SettingsAction {
                     objectName: "openSpeechLocalCapabilities"
                     text: I18n.t("本地能力管理")
                     quiet: true
@@ -247,12 +247,12 @@ ColumnLayout {
                             root.Window.window.openLocalCapabilities("speech-irodori-service")
                     }
                 }
-                ActionButton {
+                SettingsAction {
                     objectName: "openVoiceClone"
                     text: I18n.t("克隆音色")
                     onClicked: cloneLoader.active = true
                 }
-                ActionButton {
+                SettingsAction {
                     objectName: "irodoriStopServer"
                     visible: !!root.state.running
                     text: I18n.t("停止本地服务")
@@ -273,9 +273,9 @@ ColumnLayout {
             Text {
                 text: I18n.t("部署方式")
                 color: Theme.muted
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
             }
-            Picker {
+            SettingsPicker {
                 id: deployModePicker
                 objectName: "irodoriDeployModePicker"
                 Layout.fillWidth: true
@@ -301,7 +301,7 @@ ColumnLayout {
                     placeholderText: I18n.t("iro 可执行文件路径（可选，留空自动查找目录或 PATH 中的 iro）")
                     Accessible.name: I18n.t("iro 可执行文件路径")
                 }
-                ActionButton {
+                SettingsAction {
                     text: I18n.t("浏览…")
                     quiet: true
                     onClicked: binaryDialog.open()
@@ -317,7 +317,7 @@ ColumnLayout {
                     placeholderText: I18n.t("本地 Irodori-TTS 模型目录（含权重、DACVAE 编解码器、tokenizer 及可选 Fast-Decoder 24k）")
                     Accessible.name: I18n.t("本地模型目录")
                 }
-                ActionButton {
+                SettingsAction {
                     text: I18n.t("浏览…")
                     quiet: true
                     onClicked: modelDirDialog.open()
@@ -326,20 +326,21 @@ ColumnLayout {
 
             RowLayout {
                 Layout.fillWidth: true; spacing: 10
-                Text { text: I18n.t("推理设备"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible) }
-                Picker {
+                Text { text: I18n.t("推理设备"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible) }
+                SettingsPicker {
                     id: backendPicker
                     objectName: "irodoriBackendPicker"
                     Layout.preferredWidth: 110
                     model: ["CPU", "CUDA"]
                 }
                 Switch {
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
                     id: lowRamSwitch
                     objectName: "irodoriLowRamSwitch"
                     text: I18n.t("低内存模式")
                     checked: root.state.lowRam !== false
                 }
-                Text { text: I18n.t("空闲卸载(秒)"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible) }
+                Text { text: I18n.t("空闲卸载(秒)"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible) }
                 InputField {
                     id: idleUnloadField
                     objectName: "irodoriIdleUnloadSecs"
@@ -355,7 +356,7 @@ ColumnLayout {
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 color: root.discovered.ready ? Theme.accent : Theme.muted
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                 text: {
                     const parts = []
                     parts.push((root.discovered.binary ? "✓ " : "○ ") + "iro")
@@ -389,7 +390,7 @@ ColumnLayout {
         RowLayout {
             visible: root.draftDeployMode === "url"
             Layout.fillWidth: true; spacing: 8
-            Text { text: I18n.t("服务地址"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible) }
+            Text { text: I18n.t("服务地址"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible) }
             InputField {
                 id: serverUrlField
                 objectName: "irodoriServerUrl"
@@ -401,12 +402,12 @@ ColumnLayout {
 
         RowLayout {
             Layout.fillWidth: true; spacing: 8
-            ActionButton {
+            SettingsAction {
                 objectName: "irodoriSaveDeploy"
                 text: I18n.t("保存部署配置")
                 onClicked: root.saveDeploySettings()
             }
-            ActionButton {
+            SettingsAction {
                 objectName: "irodoriCheckConnection"
                 text: root.state.testing ? I18n.t("检测中…") : I18n.t("检测连通性")
                 quiet: true
@@ -416,7 +417,7 @@ ColumnLayout {
                         root.service.runTestAsync(true, "", "")
                 }
             }
-            ActionButton {
+            SettingsAction {
                 objectName: "irodoriTestSynth"
                 text: I18n.t("试听测试")
                 quiet: true
@@ -436,7 +437,7 @@ ColumnLayout {
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
             color: root.state.error ? Theme.danger : Theme.accent
-            font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
             text: root.state.error || root.previewStatus
         }
     }
@@ -452,8 +453,8 @@ ColumnLayout {
 
         ColumnLayout {
             Layout.fillWidth: true; spacing: 4
-            Text { text: I18n.t("合成语言"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible) }
-            Picker {
+            Text { text: I18n.t("合成语言"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible) }
+            SettingsPicker {
                 id: languagePicker
                 objectName: "irodoriLanguagePicker"
                 Layout.fillWidth: true
@@ -470,8 +471,8 @@ ColumnLayout {
 
         ColumnLayout {
             Layout.fillWidth: true; spacing: 4
-            Text { text: I18n.t("Irodori 模型"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible) }
-            Picker {
+            Text { text: I18n.t("Irodori 模型"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible) }
+            SettingsPicker {
                 id: modelPicker
                 objectName: "irodoriModelPicker"
                 Layout.fillWidth: true
@@ -487,10 +488,10 @@ ColumnLayout {
 
         ColumnLayout {
             Layout.fillWidth: true; spacing: 4
-            Text { text: I18n.t("推理步数"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible) }
+            Text { text: I18n.t("推理步数"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible) }
             RowLayout {
                 Layout.fillWidth: true; spacing: 6
-                Picker {
+                SettingsPicker {
                     id: stepsPicker
                     objectName: "irodoriStepsPicker"
                     Layout.fillWidth: true
@@ -527,8 +528,8 @@ ColumnLayout {
 
         ColumnLayout {
             Layout.fillWidth: true; spacing: 4
-            Text { text: I18n.t("声码解码器"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible) }
-            Picker {
+            Text { text: I18n.t("声码解码器"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible) }
+            SettingsPicker {
                 id: decoderPicker
                 objectName: "irodoriDecoderPicker"
                 Layout.fillWidth: true
@@ -552,6 +553,7 @@ ColumnLayout {
         spacing: 8
 
         Switch {
+            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
             id: expressiveSwitch
             objectName: "irodoriExpressiveToggle"
             text: I18n.t("启用表现力语气提示词模式")
@@ -569,7 +571,7 @@ ColumnLayout {
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
             color: Theme.muted
-            font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
             text: root.state.expressivePromptEnabled
                 ? I18n.t("已开启：首次调用 voice_gen 时自动注入 Irodori-TTS 情绪标签与 instructions 语气指令规范；可随时关闭恢复极速直出。")
                 : I18n.t("默认关闭（效率优先）：直接纯文本快速合成，不向 voice_gen 注入额外提示词，零额外 token 开销。")
@@ -593,7 +595,7 @@ ColumnLayout {
                 Text {
                     text: I18n.t("Irodori-TTS 语气与副语言标签速查")
                     color: Theme.ink
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); font.weight: Font.DemiBold
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible); font.weight: Font.DemiBold
                 }
 
                 Repeater {
@@ -605,13 +607,13 @@ ColumnLayout {
                         Text {
                             text: modelData.tag
                             color: Theme.accent
-                            font.family: "Consolas"; font.pixelSize: Theme.font(11, visible)
+                            font.family: "Consolas"; font.pixelSize: Theme.settingsMetaSize(visible)
                             Layout.preferredWidth: 165
                         }
                         Text {
                             text: I18n.language === "zh" ? modelData.labelZh : modelData.labelEn
                             color: Theme.ink
-                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                             Layout.preferredWidth: 80
                         }
                         Text {
@@ -620,7 +622,7 @@ ColumnLayout {
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: Theme.muted
-                            font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                            font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                         }
                     }
                 }
@@ -630,7 +632,7 @@ ColumnLayout {
                     wrapMode: Text.Wrap
                     text: I18n.t("附加自定义语气指令（可选，开启表现力模式时追加到提示词末尾）")
                     color: Theme.muted
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                 }
 
                 RowLayout {
@@ -642,7 +644,7 @@ ColumnLayout {
                         placeholderText: I18n.t("例如：默认保持播音腔，仅在感叹句末尾轻度强调")
                         Accessible.name: I18n.t("附加自定义语气指令")
                     }
-                    ActionButton {
+                    SettingsAction {
                         objectName: "irodoriSaveExpressiveExtra"
                         text: I18n.t("保存")
                         onClicked: root.savePatch({ expressivePromptExtra: expressiveExtraField.text })
@@ -672,17 +674,17 @@ ColumnLayout {
             Text {
                 text: I18n.t("自定义音色配置指引（支持 3 种方式）")
                 color: Theme.ink
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); font.weight: Font.DemiBold
+                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible); font.weight: Font.DemiBold
             }
             Text {
                 Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText
-                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible)
+                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                 text: I18n.t("1. 参考音频克隆（3–30 秒清晰 .wav，免填参考原文）：点击「克隆音色」录音或选择文件，自动生成便携 .irospk 音色包或上传至服务。\n2. 直接导入 .irospk 音色包：选择已预编码的 .irospk 文件（约 48 KB，加载 < 1 ms）。\n3. 零音频文本捏声线（voice_caption）：无需音频文件，用文字描述音色特征即可生成稳定角色声线。")
             }
 
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
-                Picker {
+                SettingsPicker {
                     id: voiceAddModePicker
                     objectName: "irodoriVoiceAddMode"
                     Layout.preferredWidth: 190
@@ -724,7 +726,7 @@ ColumnLayout {
                         ? I18n.t("本机 .irospk 文件绝对路径")
                         : I18n.t("本机 3–30 秒清晰 .wav 文件绝对路径")
                 }
-                ActionButton {
+                SettingsAction {
                     text: I18n.t("浏览…")
                     quiet: true
                     onClicked: voiceFileDialog.open()
@@ -733,7 +735,7 @@ ColumnLayout {
 
             RowLayout {
                 Layout.fillWidth: true; spacing: 8
-                ActionButton {
+                SettingsAction {
                     objectName: "irodoriSaveNewVoice"
                     text: root.state.busy ? I18n.t("处理中…") : I18n.t("保存为自定义音色")
                     enabled: !root.state.busy && newVoiceNameField.text.trim().length > 0 && (
@@ -795,7 +797,7 @@ ColumnLayout {
                                     text: modelData.name + (modelData.isDefault ? "  ·  " + I18n.t("默认") : "")
                                     textFormat: Text.PlainText; elide: Text.ElideRight
                                     color: Theme.ink; font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.font(12, visible); font.weight: Font.DemiBold
+                                    font.pixelSize: Theme.settingsMetaSize(visible); font.weight: Font.DemiBold
                                 }
                                 Text {
                                     Layout.fillWidth: true
@@ -804,24 +806,24 @@ ColumnLayout {
                                         : (modelData.mode === "irospk" ? ".irospk" : "WAV")
                                             + (modelData.durationSec > 0 ? " · " + modelData.durationSec.toFixed(1) + "s" : "")
                                     textFormat: Text.PlainText; elide: Text.ElideRight
-                                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible)
+                                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                                 }
                             }
-                            ActionButton {
+                            SettingsAction {
                                 objectName: "irodoriUseVoice_" + modelData.id
                                 visible: !modelData.isDefault
                                 text: I18n.t("设为默认")
                                 quiet: true
                                 onClicked: root.service.setDefaultVoice(modelData.id)
                             }
-                            ActionButton {
+                            SettingsAction {
                                 objectName: "irodoriPreviewVoice_" + modelData.id
                                 text: I18n.t("试听")
                                 quiet: true
                                 enabled: !root.state.testing
                                 onClicked: root.service.runTestAsync(false, modelData.id, "")
                             }
-                            ActionButton {
+                            SettingsAction {
                                 objectName: "irodoriDeleteVoice_" + modelData.id
                                 text: I18n.t("删除")
                                 quiet: true

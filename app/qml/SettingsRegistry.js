@@ -73,12 +73,19 @@ var ITEMS = [
       tab: 1, target: "proxyMappingsSection" },
 
     // --- 桌宠与陪伴 (tab 8) ---
-    { id: "pet-companion", title: "桌宠显示、形象与声线", titleEn: "Desktop pet appearance & voice", category: "桌宠与陪伴", categoryEn: "Pet & Companion",
-      keywords: "桌宠 小宠物 桌面伴侣 八奈见 小鞠 天爱星 鲸鱼娘 形象 皮肤 皮肤仓库 皮肤商店 声音 声线 音高 语速 pet yanami 推荐 推荐形象 导入 安装 recommended pets skin repository catalog import",
-      tab: 8 },
-    { id: "pet-soul", title: "小宠物人格注入、记忆与 Hook 规则", titleEn: "Pet persona, memory & hooks", category: "桌宠与陪伴", categoryEn: "Pet & Companion",
-      keywords: "人格 灵魂 soul user.md 记忆 手账 睡眠 整理 hook 定时 提醒 午饭 问候 勿扰",
-      tab: 8 },
+    { id: "pet-companion", title: "桌宠显示与形象", titleEn: "Desktop pet appearance", category: "桌宠与陪伴", categoryEn: "Pet & Companion",
+      keywords: "桌宠 小宠物 桌面伴侣 八奈见 小鞠 天爱星 鲸鱼娘 形象 皮肤 皮肤仓库 皮肤商店 动画 性能 大小 pet yanami 推荐 推荐形象 导入 安装 recommended pets skin repository catalog import",
+      tab: 8, section: 0 },
+    { id: "pet-sound", title: "桌宠声音与声线", titleEn: "Desktop pet voice", category: "桌宠与陪伴", categoryEn: "Pet & Companion",
+      keywords: "声音 声线 音高 语速 语音引擎 试听 pet voice sound pitch speed", tab: 8, section: 0, target: "desktopPetSpeechSoundSwitch" },
+    { id: "pet-soul", title: "小宠物人格注入与手账", titleEn: "Pet persona & journal", category: "桌宠与陪伴", categoryEn: "Pet & Companion",
+      keywords: "人格 灵魂 soul 手账 心智 角色 persona journal", tab: 8, section: 1 },
+    { id: "pet-memory", title: "桌宠独立记忆", titleEn: "Pet memory", category: "桌宠与陪伴", categoryEn: "Pet & Companion",
+      keywords: "记忆 user.md 画像 memory", tab: 8, section: 2 },
+    { id: "pet-hooks", title: "桌宠 Hook 规则", titleEn: "Pet hook rules", category: "桌宠与陪伴", categoryEn: "Pet & Companion",
+      keywords: "hook 定时 提醒 午饭 问候 勿扰 reminder", tab: 8, section: 3 },
+    { id: "pet-sleep", title: "桌宠睡眠整理", titleEn: "Pet sleep consolidation", category: "桌宠与陪伴", categoryEn: "Pet & Companion",
+      keywords: "睡眠 整理 记忆 sleep consolidate", tab: 8, section: 4 },
 
     // --- 消息接入 (tab 9) ---
     { id: "im-bot", title: "消息接入 (微信 / 飞书 / QQ)", titleEn: "Messaging channels (Weixin / Feishu / QQ)", category: "消息接入", categoryEn: "Messaging",
@@ -87,7 +94,7 @@ var ITEMS = [
 
     // --- 常规 (tab 10) ---
     { id: "running-input", title: "任务运行中发送消息", titleEn: "Send message while running", category: "常规", categoryEn: "General",
-      keywords: "回车 插队 排队 立即发送 afterTools sendNow afterTask",
+      keywords: "回车 插队 排队 立即发送 工具调用 任务完成后发送 中断输出 afterTools sendNow afterTask",
       tab: 10, target: "runningInputSettings" },
     { id: "composer-suggestions", title: "推荐后续提问", titleEn: "Follow-up suggestions", category: "常规", categoryEn: "General",
       keywords: "补全 联想 tab 建议 输入框",
@@ -203,18 +210,18 @@ var ITEMS = [
       keywords: "日志 log 保留 清理",
       tab: 4, target: "desktopBackgroundJobLogRetention" },
 
-    // --- 插件 (Widgets) (tab 7) ---
-    { id: "widgets-manager", title: "Widgets 插件管理与导入", titleEn: "Widgets & plugin manager", category: "插件 (Widgets)", categoryEn: "Plugins (Widgets)",
-      keywords: "插件 widget 导入 zip 导出 export sdk 开关 热重载 hot reload 自定义仓库 git market",
+    // --- 插件 (tab 7) ---
+    { id: "widgets-manager", title: "插件管理与导入", titleEn: "Manage and import plugins", category: "插件", categoryEn: "Plugins",
+      keywords: "插件 widget widgets 导入 zip 导出 export sdk 开关 热重载 hot reload 自定义仓库 git market",
       tab: 7 },
 
     // --- 外观 (tab 5) ---
     { id: "character", title: "形象与皮肤（主角色 / 桌面伴侣 / 皮肤商店）", titleEn: "Appearances & Skins (Characters / Companions / Store)", category: "外观", categoryEn: "Appearance",
       keywords: "形象 皮肤 皮肤商店 皮肤仓库 角色 头像 立绘 桌面伴侣 桌宠 八奈见 character skin store pet",
       tab: 5, target: "chooseCharacterButton" },
-    { id: "theme", title: "主题配色、界面皮肤商店与导入导出", titleEn: "Theme, Theme Store & import/export", category: "外观", categoryEn: "Appearance",
-      keywords: "深色 浅色 dark light 海盐蓝 柠檬黄 纯白 草绿 主题 界面皮肤 界面皮肤商店 皮肤仓库 导出 theme store marketplace export repository",
-      tab: 5, target: "openThemeStoreButton" },
+    { id: "theme", title: "管理主题、主题商店与导入导出", titleEn: "Theme, Theme Store & import/export", category: "外观", categoryEn: "Appearance",
+      keywords: "深色 浅色 dark light 海盐蓝 柠檬黄 纯白 草绿 主题 管理主题 主题商店 界面皮肤 界面皮肤商店 皮肤仓库 导入 导出 复制主题制作提示词 theme store marketplace import export repository prompt",
+      tab: 5, target: "manageThemesButton" },
     { id: "icon-style", title: "图标风格", titleEn: "Icon style", category: "外观", categoryEn: "Appearance",
       keywords: "图标 icon 单线 柔彩 彩色 全彩 自定义 图标包 outline soft tint full color custom pack",
       tab: 5, target: "iconStylePicker" },
@@ -226,7 +233,7 @@ var ITEMS = [
       tab: 5, target: "interfaceLanguage" },
     { id: "font", title: "界面字体与字体大小", titleEn: "Font family & size", category: "外观", categoryEn: "Appearance",
       keywords: "字体 字号 缩放 ttf otf font scale",
-      tab: 5, target: "fontScaleSlider" },
+      tab: 5, target: "fontSizeRow" },
     { id: "line-spacing", title: "聊天行距", titleEn: "Chat line spacing", category: "外观", categoryEn: "Appearance",
       keywords: "行距 紧凑 标准 宽松 spacing",
       tab: 5, target: "lineSpacing_standard" },

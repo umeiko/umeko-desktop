@@ -24,7 +24,7 @@ def finder_layout(path, application):
         store['Applications']['Iloc'] = (440, 160)
 
 
-def create_dmg(application, output, volume):
+def create_dmg(application, output, volume, *, signing=None):
     if sys.platform != 'darwin': raise RuntimeError('DMG creation requires macOS')
     application, output = Path(application).resolve(), Path(output).resolve()
     if not application.is_dir() or application.suffix != '.app': raise ValueError('A verified .app bundle is required')
@@ -38,6 +38,8 @@ def create_dmg(application, output, volume):
         image = Path(temporary)/'install.dmg'
         run('/usr/bin/hdiutil', 'create', '-fs', 'HFS+', '-volname', volume, '-srcfolder', staging,
             '-format', 'UDZO', '-imagekey', 'zlib-level=9', image)
+        if signing:
+            signing.prepare_dmg(image)
         run('/usr/bin/hdiutil', 'verify', image)
         mount = Path(temporary)/'verify'; mount.mkdir()
         attached = False

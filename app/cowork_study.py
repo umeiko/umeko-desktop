@@ -341,8 +341,8 @@ class CoworkStudy(QObject):
     def openBriefingScheduleWidget(self):
         plugins = self.b.desktopPlugins
         if not plugins.enabled('scheduled-tasks'):
-            self._notify('请先在「设置 → 插件 (Widgets)」中启用「定时任务」',
-                         'Enable the Scheduled Tasks widget in Settings → Plugins (Widgets) first')
+            self._notify('请先在「设置 → 插件」中启用「定时任务」',
+                         'Enable the Scheduled Tasks widget in Settings → Plugins first')
             return False
         if not plugins.openPage('scheduled-tasks'):
             self._notify('当前会话暂无法打开定时任务面板', 'Could not open Scheduled Tasks right now')
@@ -421,8 +421,8 @@ class CoworkStudy(QObject):
         plugins = getattr(self.b, '_desktop_plugins', None)
         if plugins is None or not plugins.enabled('scheduled-tasks'):
             if not silent:
-                self._notify('请先在「设置 → 插件 (Widgets)」中启用「定时任务」',
-                             'Enable the Scheduled Tasks widget in Settings → Plugins (Widgets) first')
+                self._notify('请先在「设置 → 插件」中启用「定时任务」',
+                             'Enable the Scheduled Tasks widget in Settings → Plugins first')
             return False
         self._connect_schedule_signal()
         plugins.synchronize()
@@ -532,8 +532,8 @@ class CoworkStudy(QObject):
         if self.workspaceType != 'briefing' or not identifier or not record or record.history_only:
             return False
         if not self.b.desktopPlugins.enabled('scheduled-tasks'):
-            self._notify('请先在「设置 → 插件 (Widgets)」中启用「定时任务」',
-                         'Enable the Scheduled Tasks widget in Settings → Plugins (Widgets) first')
+            self._notify('请先在「设置 → 插件」中启用「定时任务」',
+                         'Enable the Scheduled Tasks widget in Settings → Plugins first')
             return False
         time_text = str(local_time or '').strip()
         if not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', time_text):

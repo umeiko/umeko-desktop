@@ -16,7 +16,7 @@ SectionCard {
         width: parent.width; spacing: 14
         RowLayout {
             Layout.fillWidth: true; spacing: 8
-            Text { text: I18n.t("插件会话模型"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(14, visible); font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: Text.Wrap }
+            Text { text: I18n.t("插件会话模型"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: Text.Wrap }
             HelpButton { help: I18n.t("应用级插件取得的独立会话使用这里的模型。更换后在下一次输入时生效；工作区、工具和权限保持不变。") }
         }
         Repeater {
@@ -31,15 +31,15 @@ SectionCard {
                     Layout.preferredWidth: root.nameColumnWidth
                     Layout.maximumWidth: root.nameColumnWidth
                     spacing: 2
-                    Text { objectName: "pluginSessionName_" + row.modelData.plugin + "_" + row.modelData.profile; text: row.modelData.pluginName; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible); elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
-                    Text { text: I18n.t("会话配置：%1").arg(row.modelData.profile); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                    Text { objectName: "pluginSessionName_" + row.modelData.plugin + "_" + row.modelData.profile; text: row.modelData.pluginName; color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible); elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                    Text { text: I18n.t("会话配置：%1").arg(row.modelData.profile); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible); elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     spacing: 4
-                    Text { text: I18n.t("模型"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible) }
-                    Picker {
+                    Text { text: I18n.t("模型"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible) }
+                    SettingsPicker {
                         id: picker
                         objectName: "pluginSessionModel_" + row.modelData.plugin + "_" + row.modelData.profile
                         Layout.fillWidth: true
@@ -63,8 +63,8 @@ SectionCard {
                     Layout.preferredWidth: root.effortColumnWidth
                     Layout.maximumWidth: root.effortColumnWidth
                     spacing: 4
-                    Text { text: I18n.t("思考强度"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible) }
-                    Picker {
+                    Text { text: I18n.t("思考强度"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible) }
+                    SettingsPicker {
                         id: reasoningPicker
                         objectName: "pluginSessionReasoning_" + row.modelData.plugin + "_" + row.modelData.profile
                         Layout.fillWidth: true

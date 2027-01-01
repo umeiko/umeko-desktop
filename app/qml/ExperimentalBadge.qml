@@ -2,6 +2,7 @@ import QtQuick
 
 Rectangle {
     property alias text: label.text
+    property alias font: label.font
     implicitWidth: label.implicitWidth + 12
     implicitHeight: label.implicitHeight + 6
     radius: 4

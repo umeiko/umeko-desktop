@@ -6,7 +6,7 @@ Column {
     id: root
     objectName: "hookSettings"
     width: parent ? parent.width : 0
-    spacing: Theme.space(16)
+    spacing: Theme.space(12)
     property var view: ({hooks: [], files: []})
     property var pendingHook: null
     property string error: ""
@@ -14,13 +14,13 @@ Column {
     readonly property bool sourceError: view.files.some(file => !!file.error)
     readonly property bool compact: width < Theme.control(580)
     readonly property var triggers: [
-        { event: "SessionStart", label: I18n.t("会话开始时"), icon: "chat" },
-        { event: "UserPromptSubmit", label: I18n.t("提交消息时"), icon: "send" },
-        { event: "PreToolUse", label: I18n.t("工具调用前"), icon: "terminal" },
-        { event: "PostToolUse", label: I18n.t("工具调用后"), icon: "check" },
-        { event: "Stop", label: I18n.t("回复结束时"), icon: "tool-reply" },
-        { event: "PreCompact", label: I18n.t("上下文压缩前"), icon: "layers" },
-        { event: "SessionEnd", label: I18n.t("会话结束时"), icon: "archive" }
+        { event: "SessionStart", label: I18n.t("会话开始时") },
+        { event: "UserPromptSubmit", label: I18n.t("提交消息时") },
+        { event: "PreToolUse", label: I18n.t("工具调用前") },
+        { event: "PostToolUse", label: I18n.t("工具调用后") },
+        { event: "Stop", label: I18n.t("回复结束时") },
+        { event: "PreCompact", label: I18n.t("上下文压缩前") },
+        { event: "SessionEnd", label: I18n.t("会话结束时") }
     ]
 
     function eventLabel(event) {
@@ -60,41 +60,21 @@ Column {
         textFormat: Text.PlainText
         color: Theme.ink
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.font(12, visible)
+        font.pixelSize: Theme.settingsBodySize(visible)
         wrapMode: Text.Wrap
         Layout.fillWidth: true
     }
     component Caption: LabelText {
-        font.pixelSize: Theme.font(11, visible)
-    }
-    component HookHelp: HelpButton {
-        Accessible.description: help
-        focusPolicy: Qt.StrongFocus
-        // Keep Escape local to the open help bubble instead of leaving Settings.
-        Keys.onShortcutOverride: event => {
-            if (pinned && event.key === Qt.Key_Escape) event.accepted = true
-        }
-        Keys.onEscapePressed: event => {
-            if (pinned) clicked()
-            else event.accepted = false
-        }
+        font.pixelSize: Theme.settingsMetaSize(visible)
     }
     component Rule: Rectangle {
         width: parent.width
         height: 1
-        color: Qt.alpha(Theme.ink, 0.12)
+        color: Theme.settingsLine
     }
-    component SolidAction: ActionButton {
-        id: button
+    component SolidAction: SettingsAction {
         primary: !destructive
         implicitHeight: Theme.control(34)
-        textColor: destructive ? Theme.danger : Theme.bg
-        glyphColor: textColor
-        background: Rectangle {
-            radius: Theme.control(6)
-            color: button.destructive ? Qt.alpha(Theme.danger, 0.1) : Theme.ink
-            opacity: button.down ? 0.74 : button.hovered ? 0.88 : 1
-        }
     }
     RowLayout {
         width: parent.width
@@ -103,10 +83,10 @@ Column {
             objectName: "eventHooksTitle"
             Layout.fillWidth: false
             text: I18n.t("事件钩子")
-            font.pixelSize: Theme.font(18, visible)
+            font.pixelSize: Theme.settingsTitleSize(visible)
             font.weight: Font.DemiBold
         }
-        HookHelp {
+        HelpButton {
             objectName: "eventHooksHelp"
             Accessible.name: I18n.t("事件钩子")
             help: I18n.t("在会话开始、调用工具或回复结束时，自动运行你审核过的命令。")
@@ -114,7 +94,7 @@ Column {
                   + "\n\n" + I18n.t("钩子在工作区执行。助手只能起草或修改停用的钩子，启用前请检查来源、完整命令和脚本。")
         }
         Item { Layout.fillWidth: true }
-        ActionButton {
+        SettingsAction {
             objectName: "disableAllHooksButton"
             text: I18n.t("全部禁用")
             visible: !!root.view.hasApprovals
@@ -122,7 +102,7 @@ Column {
             destructive: true
             onClicked: { root.pendingHook = null; confirmDialog.open() }
         }
-        ActionButton {
+        SettingsAction {
             objectName: "refreshHooksButton"
             glyph: "refresh"
             quiet: true
@@ -131,7 +111,7 @@ Column {
             Accessible.name: hint
             onClicked: root.refresh()
         }
-        ActionButton {
+        SettingsAction {
             objectName: "hookSourcesButton"
             visible: !!root.view.files.length
             glyph: "file-json"
@@ -191,14 +171,14 @@ Column {
                         visible: !!text
                     }
                 }
-                ActionButton {
+                SettingsAction {
                     glyph: "copy"
                     quiet: true
                     hint: I18n.t("复制路径")
                     Accessible.name: hint
                     onClicked: backend.copy(modelData.path)
                 }
-                ActionButton {
+                SettingsAction {
                     glyph: "external-link"
                     quiet: true
                     text: root.compact ? "" : I18n.t("打开配置")
@@ -220,15 +200,17 @@ Column {
                 required property var modelData
                 required property int index
                 width: root.width
+                readonly property var rules: root.view.hooks.filter(hook => hook.event === eventGroup.modelData.event)
                 AbstractButton {
                     id: quickAdd
                     objectName: "newHook_" + eventGroup.modelData.event
                     width: parent.width
-                    height: Theme.control(58)
-                    horizontalPadding: Theme.space(12)
+                    height: Math.max(Theme.control(58), contentItem.implicitHeight + 12)
+                    horizontalPadding: Theme.space(4)
                     hoverEnabled: true
                     text: eventGroup.modelData.label
                     Accessible.name: I18n.t("新建钩子") + " · " + text
+                    Accessible.description: eventGroup.modelData.event
                     onClicked: {
                         trigger.currentIndex = eventGroup.index
                         draftDialog.open()
@@ -239,26 +221,37 @@ Column {
                     }
                     contentItem: RowLayout {
                         spacing: Theme.space(14)
-                        Glyph {
-                            name: eventGroup.modelData.icon
-                            color: Theme.ink
-                            width: Theme.icon(18); height: width
-                        }
                         LabelText {
                             text: quickAdd.text
-                            font.pixelSize: Theme.font(13, visible)
+                            Layout.preferredWidth: Theme.control(150)
+                            Layout.fillWidth: !eventCode.visible
+                            font.pixelSize: Theme.settingsBodySize(visible)
                             font.weight: Font.Medium
                         }
-                        LabelText {
+                        Caption {
+                            id: eventCode
+                            visible: !root.compact && (quickAdd.hovered || quickAdd.visualFocus)
+                            text: eventGroup.modelData.event
+                            color: Theme.settingsMuted
+                            font.family: Theme.monoFont
+                        }
+                        Caption {
                             Layout.fillWidth: false
-                            visible: quickAdd.hovered || quickAdd.visualFocus
+                            visible: eventGroup.rules.length > 0
+                            text: I18n.t("已启用") + "  " + eventGroup.rules.filter(rule => rule.enabled).length
+                                  + " / " + eventGroup.rules.length
+                            color: Theme.settingsMuted
+                        }
+                        Caption {
+                            Layout.fillWidth: false
+                            visible: !root.compact && (quickAdd.hovered || quickAdd.visualFocus)
                             text: I18n.t("新建钩子")
                         }
                         Glyph { name: "plus"; width: Theme.icon(16); height: width; color: Theme.ink }
                     }
                 }
                 Repeater {
-                    model: root.view.hooks.filter(hook => hook.event === eventGroup.modelData.event)
+                    model: eventGroup.rules
                     delegate: HookRow {}
                 }
                 Rule {}
@@ -313,7 +306,7 @@ Column {
         readonly property var hook: modelData
         objectName: "hookCard_" + hook.id
         width: root.width
-        leftPadding: Theme.space(root.compact ? 12 : 44)
+        leftPadding: Theme.space(12)
         bottomPadding: Theme.space(12)
         spacing: Theme.space(8)
         RowLayout {
@@ -329,12 +322,14 @@ Column {
             LabelText {
                 text: row.hook.id
                 font.weight: Font.DemiBold
-                font.pixelSize: Theme.font(13, visible)
+                font.pixelSize: Theme.settingsBodySize(visible)
                 elide: Text.ElideRight
                 wrapMode: Text.NoWrap
             }
             LabelText {
                 objectName: "hookTimeout_" + row.hook.id
+                color: Theme.settingsMuted
+                font.pixelSize: Theme.settingsBodySize()
                 visible: !root.compact
                 Layout.fillWidth: false
                 Layout.maximumWidth: row.width * 0.38
@@ -342,12 +337,12 @@ Column {
                 elide: Text.ElideMiddle
                 wrapMode: Text.NoWrap
             }
-            ActionButton {
+            SettingsAction {
                 objectName: "hookEnabled_" + row.hook.id
                 text: row.hook.enabled ? I18n.t("禁用") : I18n.t("审核并启用")
                 onClicked: row.hook.enabled ? root.manage("disable", row.hook) : root.requestEnable(row.hook)
             }
-            ActionButton {
+            SettingsAction {
                 objectName: "hookDetails_" + row.hook.id
                 glyph: row.expanded ? "chevron-down" : "chevron-right"
                 hint: row.expanded ? I18n.t("收起详情") : I18n.t("查看详情")
@@ -373,14 +368,14 @@ Column {
         RowLayout {
             width: parent.width - parent.leftPadding
             visible: row.expanded
-            ActionButton {
+            SettingsAction {
                 text: I18n.t("打开配置")
                 glyph: "external-link"
                 quiet: true
                 onClicked: root.manage("open", row.hook)
             }
             Item { Layout.fillWidth: true }
-            ActionButton {
+            SettingsAction {
                 visible: ["user", "workspace"].includes(row.hook.source)
                 objectName: "hookRemove_" + row.hook.id
                 glyph: "trash"
@@ -415,10 +410,10 @@ Column {
                 Layout.leftMargin: popup.padding
                 Layout.topMargin: popup.padding
                 text: popup.title
-                font.pixelSize: Theme.font(17, visible)
+                font.pixelSize: Theme.settingsTitleSize(visible)
                 font.weight: Font.DemiBold
             }
-            HookHelp {
+            HelpButton {
                 Layout.topMargin: popup.padding
                 visible: !!popup.helpText
                 Accessible.name: popup.title
@@ -429,7 +424,7 @@ Column {
         footer: RowLayout {
             spacing: Theme.space(8)
             Item { Layout.fillWidth: true }
-            ActionButton {
+            SettingsAction {
                 text: I18n.t("取消")
                 quiet: true
                 Layout.bottomMargin: popup.padding
@@ -495,12 +490,12 @@ Column {
                 spacing: Theme.space(8)
                 RowLayout {
                     LabelText { text: I18n.t("钩子标识"); Layout.fillWidth: false }
-                    HookHelp {
+                    HelpButton {
                         Accessible.name: I18n.t("钩子标识")
                         help: I18n.t("标识只能使用英文字母、数字、下划线和短横线，最多 64 个字符。") + "\n" + I18n.t("例如 check-project")
                     }
                 }
-                InputField {
+                SettingsField {
                     id: identifier
                     objectName: "hookDraftId"
                     Layout.fillWidth: true
@@ -515,18 +510,18 @@ Column {
                     rowSpacing: Theme.space(8)
                     LabelText { text: I18n.t("触发时机") }
                     LabelText { text: I18n.t("保存位置") }
-                    Picker { id: trigger; objectName: "hookDraftTrigger"; Layout.fillWidth: true; model: root.triggers.map(item => item.label) }
-                    Picker { id: scope; Layout.fillWidth: true; model: [I18n.t("当前工作区"), I18n.t("个人配置")] }
+                    SettingsPicker { id: trigger; objectName: "hookDraftTrigger"; Layout.fillWidth: true; model: root.triggers.map(item => item.label) }
+                    SettingsPicker { id: scope; Layout.fillWidth: true; model: [I18n.t("当前工作区"), I18n.t("个人配置")] }
                 }
                 RowLayout {
                     visible: draftDialog.toolEvent
                     LabelText { text: I18n.t("工具名称匹配（可选）"); Layout.fillWidth: false }
-                    HookHelp {
+                    HelpButton {
                         Accessible.name: I18n.t("工具名称匹配（可选）")
                         help: I18n.t("正则表达式，例如 ^(edit|write)$，留空匹配所有工具")
                     }
                 }
-                InputField {
+                SettingsField {
                     id: matcher
                     objectName: "hookDraftTool"
                     visible: draftDialog.toolEvent
@@ -536,7 +531,7 @@ Column {
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.space(6)
                     LabelText { text: I18n.t("命令") }
-                    Picker { id: shell; Layout.preferredWidth: Theme.control(144); model: ["Bash", "PowerShell"] }
+                    SettingsPicker { id: shell; Layout.preferredWidth: Theme.control(144); model: ["Bash", "PowerShell"] }
                 }
                 ScrollView {
                     Layout.fillWidth: true
@@ -549,7 +544,7 @@ Column {
                         selectByMouse: true
                         wrapMode: TextEdit.Wrap
                         font.family: Theme.monoFont
-                        font.pixelSize: Theme.font(12, visible)
+                        font.pixelSize: Theme.settingsBodySize(visible)
                         color: Theme.ink
                         padding: Theme.space(12)
                         background: Rectangle {

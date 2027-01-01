@@ -60,20 +60,20 @@ ColumnLayout {
     function choose(preset) { clearCatalog(); syncModelsCheckbox.checked = true; apiKey.clear(); accountAlias.clear(); site.currentIndex = 0; selected = preset; returnToTop(); apiKey.forceActiveFocus() }
     RowLayout {
         Layout.fillWidth: true; spacing: 10
-        ActionButton {
+        SettingsAction {
             objectName: "commonProviderBack"
             visible: root.showBack && !!root.selected
             glyph: "arrow-left"; quiet: true; hint: I18n.t("返回")
             onClicked: root.back()
         }
-        Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: root.selected ? I18n.t(root.selected.label) : I18n.t("添加常见供应商"); color: Theme.ink; font.pixelSize: Theme.font(18, visible); font.weight: Font.DemiBold }
-        ActionButton { visible: root.showClose; glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: root.cancelled() }
+        Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: root.selected ? I18n.t(root.selected.label) : I18n.t("添加常见供应商"); color: Theme.ink; font.pixelSize: Theme.settingsTitleSize(visible); font.weight: Font.DemiBold }
+        SettingsAction { visible: root.showClose; glyph: "x"; quiet: true; hint: I18n.t("关闭"); onClicked: root.cancelled() }
     }
     ColumnLayout {
         visible: !root.selected; Layout.fillWidth: true; spacing: 8
         Repeater {
             model: backend.commonProviders
-            ActionButton {
+            SettingsAction {
                 id: vendorButton
                 required property var modelData
                 objectName: "commonProvider_" + modelData.id
@@ -86,7 +86,7 @@ ColumnLayout {
                         width: 34; height: 34; radius: 8; color: "white"
                         Image { anchors.centerIn: parent; width: 24; height: 24; source: "../icons/providers/" + vendorButton.modelData.icon; fillMode: Image.PreserveAspectFit }
                     }
-                    Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: I18n.t(vendorButton.modelData.label); color: Theme.ink; font.pixelSize: Theme.font(13, visible) }
+                    Text { font.family: Theme.fontFamily; Layout.fillWidth: true; text: I18n.t(vendorButton.modelData.label); color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible) }
                     Glyph { name: "chevron-right"; width: Theme.icon(16); height: width }
                 }
             }
@@ -94,7 +94,7 @@ ColumnLayout {
     }
     ColumnLayout {
         visible: !!root.selected; Layout.fillWidth: true; spacing: 14
-        Picker {
+        SettingsPicker {
             id: site
             objectName: "commonProviderRegion"
             visible: !!(root.selected && root.selected.international)
@@ -107,7 +107,7 @@ ColumnLayout {
         }
         Flow {
             Layout.fillWidth: true; spacing: 6
-            Text { font.family: Theme.fontFamily; objectName: "commonProviderKeyHint"; width: Math.min(implicitWidth, parent.width); text: root.keyHint(); color: Theme.muted; font.pixelSize: Theme.font(12, visible); wrapMode: Text.Wrap }
+            Text { font.family: Theme.fontFamily; objectName: "commonProviderKeyHint"; width: Math.min(implicitWidth, parent.width); text: root.keyHint(); color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible); wrapMode: Text.Wrap }
             Button {
                 id: keyLink
                 objectName: "commonProviderKeyLink"
@@ -119,7 +119,7 @@ ColumnLayout {
                 background: Rectangle { color: "transparent"; radius: 2; border.color: keyLink.activeFocus ? Theme.accent : "transparent" }
                 contentItem: Row {
                     id: keyLinkRow; spacing: 3
-                    Text { font.family: Theme.fontFamily; id: linkLabel; text: keyLink.text; color: Theme.accent; font.pixelSize: Theme.font(12, visible); font.underline: true; anchors.verticalCenter: parent.verticalCenter }
+                    Text { font.family: Theme.fontFamily; id: linkLabel; text: keyLink.text; color: Theme.accent; font.pixelSize: Theme.settingsMetaSize(visible); font.underline: true; anchors.verticalCenter: parent.verticalCenter }
                     Glyph { name: "external-link"; color: Theme.accent; width: Theme.icon(12); height: width; anchors.verticalCenter: parent.verticalCenter }
                 }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -137,7 +137,7 @@ ColumnLayout {
                 background: Rectangle { color: "transparent"; radius: 2; border.color: benefitLink.activeFocus ? Theme.accent : "transparent" }
                 contentItem: Row {
                     id: benefitLinkRow; spacing: 3
-                    Text { font.family: Theme.fontFamily; id: benefitLinkLabel; text: benefitLink.text; color: Theme.accent; font.pixelSize: Theme.font(12, visible); font.underline: true; anchors.verticalCenter: parent.verticalCenter }
+                    Text { font.family: Theme.fontFamily; id: benefitLinkLabel; text: benefitLink.text; color: Theme.accent; font.pixelSize: Theme.settingsMetaSize(visible); font.underline: true; anchors.verticalCenter: parent.verticalCenter }
                     Glyph { name: "external-link"; color: Theme.accent; width: Theme.icon(12); height: width; anchors.verticalCenter: parent.verticalCenter }
                 }
                 HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -146,7 +146,7 @@ ColumnLayout {
         }
         ColumnLayout {
             Layout.fillWidth: true; spacing: 7
-            Text { font.family: Theme.fontFamily; text: "API Key"; color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
+            Text { font.family: Theme.fontFamily; text: "API Key"; color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible) }
             InputField { id: apiKey; objectName: "commonProviderKey"; onTextChanged: root.clearCatalog(); Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: I18n.t("输入 API Key"); onAccepted: if (addButton.enabled) addButton.clicked() }
             Text {
                 objectName: "commonProviderKeyIssue"
@@ -156,22 +156,22 @@ ColumnLayout {
                 wrapMode: Text.Wrap
                 color: Theme.danger
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(12, visible)
+                font.pixelSize: Theme.settingsMetaSize(visible)
             }
         }
         ColumnLayout {
             Layout.fillWidth: true; spacing: 7
-            Text { font.family: Theme.fontFamily; text: I18n.t("账号别名（可选）"); color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
+            Text { font.family: Theme.fontFamily; text: I18n.t("账号别名（可选）"); color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible) }
             InputField { id: accountAlias; objectName: "commonProviderAlias"; Layout.fillWidth: true; maximumLength: 60; placeholderText: I18n.t("例如：工作号"); onAccepted: if (addButton.enabled) addButton.clicked() }
         }
-        Text { font.family: Theme.fontFamily; objectName: "commonProviderNamePreview"; visible: accountAlias.text.trim().length > 0; Layout.fillWidth: true; text: root.effectivePreset ? root.effectivePreset.name + (accountAlias.text.trim() ? "(" + accountAlias.text.trim() + ")" : "") : ""; color: Theme.muted; font.pixelSize: Theme.font(11, visible); elide: Text.ElideRight }
+        Text { font.family: Theme.fontFamily; objectName: "commonProviderNamePreview"; visible: accountAlias.text.trim().length > 0; Layout.fillWidth: true; text: root.effectivePreset ? root.effectivePreset.name + (accountAlias.text.trim() ? "(" + accountAlias.text.trim() + ")" : "") : ""; color: Theme.muted; font.pixelSize: Theme.settingsMetaSize(visible); elide: Text.ElideRight }
         ColumnLayout {
             visible: root.kimi
             Layout.fillWidth: true
             spacing: 6
             RowLayout {
                 Layout.fillWidth: true
-                ActionButton {
+                SettingsAction {
                     objectName: "previewKimiModels"
                     text: I18n.t(root.pendingCatalog ? "正在刷新…" : "刷新模型 ID")
                     glyph: "refresh"
@@ -186,7 +186,7 @@ ColumnLayout {
                     text: I18n.modelCount(root.catalog.length)
                     color: Theme.muted
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.font(12, visible)
+                    font.pixelSize: Theme.settingsBodySize(visible)
                 }
             }
             Text {
@@ -198,7 +198,7 @@ ColumnLayout {
                 wrapMode: Text.Wrap
                 color: root.catalogError ? Theme.danger : Theme.muted
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(12, visible)
+                font.pixelSize: Theme.settingsMetaSize(visible)
             }
         }
         RowLayout {
@@ -208,14 +208,14 @@ ColumnLayout {
                 objectName: "commonProviderSyncModels"
                 checked: true
                 text: I18n.t(root.kimi ? "添加时同步模型 ID，以后每天自动刷新" : "自动从官方接口同步可用模型（失败时使用预置）")
-                font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+                font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible)
             }
         }
         RowLayout {
             Layout.fillWidth: true; Layout.topMargin: 4
             Item { Layout.fillWidth: true }
-            ActionButton { text: I18n.t("取消"); quiet: true; onClicked: root.cancelled() }
-            ActionButton {
+            SettingsAction { text: I18n.t("取消"); quiet: true; onClicked: root.cancelled() }
+            SettingsAction {
                 id: addButton; objectName: "confirmCommonProvider"; text: I18n.t("添加并使用"); primary: true
                 enabled: !root.submitting && !root.pendingCatalog && !root.keyIssue && !!root.selected && apiKey.text.trim().length > 0
                 onClicked: {

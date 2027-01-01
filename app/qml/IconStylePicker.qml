@@ -4,7 +4,7 @@ import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
 
-Picker {
+SettingsValuePicker {
     id: control
     objectName: "iconStylePicker"
     readonly property var styles: ["line", "color", "full", "custom"]
@@ -13,8 +13,6 @@ Picker {
     model: [I18n.t("单线"), I18n.t("柔彩"), I18n.t("全彩"), I18n.t("自定义")]
     currentIndex: selectedIndex
     enabled: !packs || !packs.busy
-    implicitHeight: Theme.control(40)
-    font.pixelSize: Theme.font(13)
     Accessible.name: I18n.t("图标风格")
     displayText: !enabled ? I18n.t("正在导入图标包…")
         : selectedIndex === 3 && packs && packs.name ? model[3] + " · " + packs.name : model[selectedIndex]
@@ -72,10 +70,6 @@ Picker {
             Layout.preferredWidth: Theme.icon(15)
             Layout.preferredHeight: Layout.preferredWidth
         }
-    }
-    contentItem: StyleRow {
-        styleId: control.styles[control.selectedIndex]
-        label: control.displayText
     }
     delegate: ItemDelegate {
         id: choice

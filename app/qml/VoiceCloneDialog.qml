@@ -87,13 +87,13 @@ PidPopup {
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.font(13, visible)
+        font.pixelSize: Theme.settingsBodySize(visible)
         color: Theme.ink
     }
     contentItem: ColumnLayout {
         spacing: 16
         RowLayout {
-            Copy { text: I18n.t("克隆音色"); font.pixelSize: Theme.font(19, visible); font.weight: Font.DemiBold }
+            Copy { text: I18n.t("克隆音色"); font.pixelSize: Theme.settingsTitleSize(visible); font.weight: Font.DemiBold }
             Copy { Layout.fillWidth: false; text: root.engine + I18n.t("  ·  本地处理"); color: Theme.muted }
         }
         RowLayout {
@@ -108,7 +108,7 @@ PidPopup {
                     color: index === root.step ? Theme.accentBg : Theme.sidebar
                     Text {
                         anchors.centerIn: parent; color: index === root.step ? Theme.accent : Theme.muted
-                        font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible)
+                        font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible)
                         text: (index + 1) + "   " + modelData
                     }
                 }
@@ -119,7 +119,7 @@ PidPopup {
             Layout.fillWidth: true; spacing: 6
             Repeater {
                 model: [I18n.t("参考音频 (WAV)"), I18n.t("导入 .irospk"), I18n.t("文本捏声线")]
-                delegate: ActionButton {
+                delegate: SettingsAction {
                     required property int index
                     required property string modelData
                     objectName: "voiceCloneIrodoriMode_" + index
@@ -151,7 +151,7 @@ PidPopup {
                             : !root.installed ? I18n.t("请先安装并启用 %1，再下载克隆权重。安装后将切换当前语音合成供应商。").arg(root.engine)
                             : I18n.t("仅首次使用需要下载额外权重。你提供的样本和生成的音色都只保存在本机。")
                     }
-                    ActionButton {
+                    SettingsAction {
                         objectName: "voiceCloneInstall"
                         hint: root.needsClone ? "" : I18n.t(root.blocker?.message || "")
                         enabled: (root.needsClone || !root.blocker?.blocked) && !!root.provider?.available && !root.manager.busy
@@ -170,9 +170,9 @@ PidPopup {
                     RowLayout {
                         Layout.fillWidth: true; spacing: 8
                         InputField { id: irospkPathField; objectName: "cloneIrospkPath"; Layout.fillWidth: true; placeholderText: I18n.t("本机 .irospk 文件绝对路径") }
-                        ActionButton { text: I18n.t("浏览…"); quiet: true; onClicked: irospkDialog.open() }
+                        SettingsAction { text: I18n.t("浏览…"); quiet: true; onClicked: irospkDialog.open() }
                     }
-                    CheckBox { id: irospkConsent; objectName: "cloneIrospkConsent"; text: I18n.t("这是我的声音，或我已获得声音所有者的授权") }
+                    CheckBox { id: irospkConsent; objectName: "cloneIrospkConsent"; text: I18n.t("这是我的声音，或我已获得声音所有者的授权"); font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible) }
                 }
                 ColumnLayout {
                     visible: root.irodori && root.irodoriMode === 2 && root.step === 0
@@ -198,7 +198,7 @@ PidPopup {
                             id: sample
                             anchors.centerIn: parent; width: parent.width - 36; spacing: 12
                             Copy { text: I18n.t("推荐朗读"); color: Theme.muted }
-                            Copy { text: root.phrase; font.pixelSize: Theme.font(16, visible); lineHeight: 1.25 }
+                            Copy { text: root.phrase; font.pixelSize: Theme.settingsBodySize(visible); lineHeight: 1.25 }
                             RowLayout {
                                 ProgressBar { Layout.fillWidth: true; from: 0; to: root.state.limit; value: root.state.seconds }
                                 Copy { Layout.fillWidth: false; text: root.state.seconds.toFixed(1) + " / " + root.state.limit + " s" }
@@ -206,17 +206,17 @@ PidPopup {
                         }
                     }
                     RowLayout {
-                        ActionButton {
+                        SettingsAction {
                             objectName: "voiceCloneRecord"
                             text: root.state.recording ? I18n.t("停止录音") : root.state.source ? I18n.t("重新录音") : I18n.t("开始录音")
                             enabled: !root.state.busy
                             onClicked: { root.silence(); root.state.recording ? root.service.stop() : root.service.record() }
                         }
-                        ActionButton {
+                        SettingsAction {
                             text: I18n.t("选择音频文件"); enabled: !root.state.recording && !root.state.busy
                             onClicked: { root.silence(); files.open() }
                         }
-                        ActionButton { visible: !!root.state.source; text: player.playing ? I18n.t("停止") : I18n.t("试听样本"); onClicked: root.listen(root.state.source) }
+                        SettingsAction { visible: !!root.state.source; text: player.playing ? I18n.t("停止") : I18n.t("试听样本"); onClicked: root.listen(root.state.source) }
                     }
                     Copy { text: I18n.t("支持 WAV、MP3、M4A 和 FLAC。音频仅用于本机克隆。"); color: Theme.muted }
                 }
@@ -225,7 +225,7 @@ PidPopup {
                     Copy { text: I18n.t(root.irodori ? "音色名称" : "音色名称和样本语言") }
                     RowLayout {
                         InputField { id: title; objectName: "cloneVoiceName"; Layout.fillWidth: true; maximumLength: root.serviceMode ? 60 : 40; placeholderText: I18n.t("例如，清晨旁白") }
-                        Picker {
+                        SettingsPicker {
                             id: language
                             visible: !root.irodori || root.serviceMode
                             Layout.preferredWidth: 120
@@ -237,16 +237,16 @@ PidPopup {
                     }
                     Copy { visible: !root.irodori; text: root.qwen ? I18n.t("样本原文（可选，填写准确原文可提升还原度）") : I18n.t("样本原文（需与录音逐字一致）") }
                     InputField { visible: !root.irodori; id: transcript; objectName: "cloneVoiceText"; Layout.fillWidth: true; maximumLength: 500; placeholderText: I18n.t("输入录音中实际说的内容") }
-                    ActionButton { visible: !root.irodori; text: I18n.t("填入推荐朗读内容"); quiet: true; onClicked: transcript.text = root.phrase }
+                    SettingsAction { visible: !root.irodori; text: I18n.t("填入推荐朗读内容"); quiet: true; onClicked: transcript.text = root.phrase }
                     Copy { visible: root.irodori && !root.serviceMode; color: Theme.muted; text: I18n.t("Irodori 直接使用参考录音，无需填写原文。保存后录音将保留在本机。") }
                     Copy { visible: root.serviceMode; text: I18n.t("Irodori-TTS 无需提供参考音频原文，可直接生成便携 .irospk 音色包。"); color: Theme.muted }
-                    CheckBox { id: rights; objectName: "cloneVoiceConsent"; text: I18n.t("这是我的声音，或我已获得声音所有者的授权") }
+                    CheckBox { id: rights; objectName: "cloneVoiceConsent"; text: I18n.t("这是我的声音，或我已获得声音所有者的授权"); font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible) }
                 }
                 ColumnLayout {
                     visible: root.step === 2; Layout.fillWidth: true; spacing: 18
-                    Copy { text: title.text; font.pixelSize: Theme.font(18, visible); font.weight: Font.DemiBold }
+                    Copy { text: title.text; font.pixelSize: Theme.settingsTitleSize(visible); font.weight: Font.DemiBold }
                     Copy { text: I18n.t("试听内容  ·  你好，很高兴认识你。"); color: Theme.muted }
-                    ActionButton { text: player.playing ? I18n.t("停止播放") : I18n.t("试听新音色"); onClicked: root.listen(root.state.preview) }
+                    SettingsAction { text: player.playing ? I18n.t("停止播放") : I18n.t("试听新音色"); onClicked: root.listen(root.state.preview) }
                     Copy { text: I18n.t("保存后将启用语音合成并设为默认音色。选择 Umeko 语音合成的小宠物也会使用此声音。"); color: Theme.muted }
                 }
                 Copy { visible: root.state.busy; text: root.step === 1 ? I18n.t("正在本机克隆音色并生成试听，请稍候…") : I18n.t("正在读取音频…"); color: Theme.accent }
@@ -264,13 +264,13 @@ PidPopup {
         }
         RowLayout {
             Layout.fillWidth: true
-            ActionButton { text: I18n.t("取消"); quiet: true; onClicked: root.close() }
+            SettingsAction { text: I18n.t("取消"); quiet: true; onClicked: root.close() }
             Item { Layout.fillWidth: true }
-            ActionButton {
+            SettingsAction {
                 text: I18n.t("上一步"); visible: root.step > 0; enabled: !root.state.busy
                 onClicked: { root.silence(); root.service.discardPreview(); root.step--; rights.checked = false }
             }
-            ActionButton {
+            SettingsAction {
                 primary: true; objectName: "voiceCloneNext"; visible: root.ready
                 hint: I18n.t(root.blocker?.message || "")
                 text: (root.irodori && root.irodoriMode !== 0)

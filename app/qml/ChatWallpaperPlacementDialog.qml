@@ -65,16 +65,12 @@ PidPopup {
             RowLayout {
                 Layout.fillWidth: true
                 Text {
-                    Layout.fillWidth: true
                     text: I18n.t("大小与位置"); color: Theme.ink
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(19); font.weight: Font.DemiBold
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsTitleSize(); font.weight: Font.DemiBold
                 }
+                HelpButton { help: I18n.t("拖动图片移动，滚轮或角点缩放，拖动圆形手柄旋转。") }
+                Item { Layout.fillWidth: true }
                 ActionButton { glyph: "x"; quiet: true; hint: I18n.t("关闭"); Accessible.name: hint; onClicked: root.close() }
-            }
-            Text {
-                Layout.fillWidth: true
-                text: I18n.t("拖动图片移动，滚轮或角点缩放，拖动圆形手柄旋转。")
-                color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12); wrapMode: Text.Wrap
             }
             Rectangle {
                 id: scene
@@ -194,7 +190,7 @@ PidPopup {
                 Text {
                     Layout.fillWidth: true
                     text: root.zoom + "%  ·  " + Math.round(root.angle) + "°"
-                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12)
+                    color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize()
                 }
                 ActionButton { objectName: "cancelWallpaperPlacement"; text: I18n.t("取消"); quiet: true; onClicked: root.close() }
                 ActionButton {

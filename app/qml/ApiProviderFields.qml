@@ -40,16 +40,16 @@ ColumnLayout {
         columns: width < Theme.control(500) ? 1 : 2
         columnSpacing: 16; rowSpacing: 10
         ColumnLayout { Layout.fillWidth: true; spacing: 5
-            Text { font.family: Theme.fontFamily; text: I18n.t("供应商名称"); color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
+            Text { font.family: Theme.fontFamily; text: I18n.t("供应商名称"); color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible) }
             InputField { id: providerName; objectName: "providerName"; Layout.fillWidth: true; placeholderText: I18n.t("例如：我的模型服务") }
         }
         ColumnLayout { Layout.preferredWidth: Theme.control(220); Layout.fillWidth: parent.columns === 1; spacing: 5
-            Text { font.family: Theme.fontFamily; text: I18n.t("API 协议"); color: Theme.ink; font.pixelSize: Theme.font(12, visible) }
-            Picker { id: providerProtocol; Layout.fillWidth: true; Layout.preferredHeight: providerName.implicitHeight; model: [I18n.t("OpenAI 兼容"), I18n.t("Anthropic 兼容")] }
+            Text { font.family: Theme.fontFamily; text: I18n.t("API 协议"); color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible) }
+            SettingsPicker { id: providerProtocol; Layout.fillWidth: true; Layout.preferredHeight: providerName.implicitHeight; model: [I18n.t("OpenAI 兼容"), I18n.t("Anthropic 兼容")] }
         }
     }
     ColumnLayout { Layout.fillWidth: true; spacing: 5
-        RowLayout { Text { font.family: Theme.fontFamily; text: "Base URL"; color: Theme.ink; font.pixelSize: Theme.font(12, visible) } HelpButton { help: I18n.t("OpenAI 兼容地址需包含服务的版本路径，例如 /v1；Anthropic 地址可填根路径或 /v1。") } }
+        RowLayout { Text { font.family: Theme.fontFamily; text: "Base URL"; color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible) } HelpButton { help: I18n.t("OpenAI 兼容地址需包含服务的版本路径，例如 /v1；Anthropic 地址可填根路径或 /v1。") } }
         InputField {
             id: providerUrl
             objectName: "providerUrl"
@@ -65,7 +65,7 @@ ColumnLayout {
         }
     }
     ColumnLayout { Layout.fillWidth: true; spacing: 5
-        RowLayout { Text { font.family: Theme.fontFamily; text: "API Key"; color: Theme.ink; font.pixelSize: Theme.font(12, visible) } HelpButton { help: I18n.t("密钥使用系统凭据保护保存。编辑供应商时留空可保持已有密钥。") } }
+        RowLayout { Text { font.family: Theme.fontFamily; text: "API Key"; color: Theme.ink; font.pixelSize: Theme.settingsBodySize(visible) } HelpButton { help: I18n.t("密钥使用系统凭据保护保存。编辑供应商时留空可保持已有密钥。") } }
         InputField {
             id: providerKey
             objectName: "providerKey"
@@ -88,7 +88,7 @@ ColumnLayout {
             color: Theme.danger
             wrapMode: Text.Wrap
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(12, visible)
+            font.pixelSize: Theme.settingsMetaSize(visible)
         }
     }
     Rectangle { Layout.fillWidth: true; Layout.topMargin: 4; implicitHeight: 1; color: Theme.line }

@@ -4,7 +4,6 @@ import QtQuick.Layouts
 SectionCard {
     id: root
     objectName: "cuaPermissions"
-    padding: 20
     property var results: ({})
     property bool checking: false
     property bool openFailed: false
@@ -38,7 +37,7 @@ SectionCard {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.font(12)
+        font.pixelSize: Theme.settingsMetaSize()
         color: Theme.muted
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
@@ -52,43 +51,16 @@ SectionCard {
         readonly property bool granted: access === "granted"
         readonly property color tone: granted ? (Theme.dark ? "#69d6a0" : "#198354")
             : access === "missing" ? (Theme.dark ? "#edb65c" : "#a9630b") : Theme.muted
-        spacing: 12
-        Rectangle {
-            implicitWidth: Theme.icon(20)
-            implicitHeight: implicitWidth
-            radius: width / 2
-            color: row.granted ? row.tone : Qt.alpha(row.tone, 0.09)
-            border.width: row.granted ? 0 : 1
-            border.color: Qt.alpha(row.tone, 0.5)
-            Glyph {
-                visible: row.granted
-                anchors.centerIn: parent
-                width: Theme.icon(14)
-                height: width
-                name: "check-bold"
-                color: Theme.dark ? "#122c21" : "white"
-            }
-            Rectangle {
-                visible: !row.granted
-                anchors.centerIn: parent
-                width: Theme.icon(8)
-                height: 2
-                radius: 1
-                color: row.tone
-            }
+        spacing: 4
+        Caption {
+            Layout.fillWidth: false
+            text: row.title
+            font.pixelSize: Theme.settingsBodySize()
+            font.weight: Font.Medium
+            color: Theme.settingsInk
         }
-        ColumnLayout {
-            spacing: 4
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            Caption {
-                text: row.title
-                font.pixelSize: Theme.font(13)
-                font.weight: Font.Medium
-                color: Theme.ink
-            }
-            Caption { text: row.detail }
-        }
+        HelpButton { help: row.detail; Accessible.name: row.title }
+        Item { Layout.fillWidth: true }
         Caption {
             objectName: "cuaPermissionState_" + row.permission
             Layout.fillWidth: false
@@ -99,13 +71,11 @@ SectionCard {
                 : row.access === "unsupported" ? I18n.t("不支持")
                 : row.access === "checking" ? I18n.t("检查中…") : I18n.t("无法检测")
         }
-        ActionButton {
+        SettingsAction {
             objectName: "cuaPermissionOpen_" + row.permission
             visible: row.access !== "unsupported"
             text: root.compact ? "" : I18n.t("前往设置")
             glyph: "external-link"
-            textColor: Theme.accent
-            glyphColor: Theme.accent
             quiet: true
             hint: I18n.t("前往设置") + " · " + row.title
             Accessible.name: hint
@@ -118,12 +88,19 @@ SectionCard {
         spacing: 12
         RowLayout {
             Caption {
+                Layout.fillWidth: false
                 text: I18n.t("macOS 权限")
                 color: Theme.ink
-                font.pixelSize: Theme.font(14)
+                font.pixelSize: Theme.settingsBodySize()
                 font.weight: Font.DemiBold
             }
-            ActionButton {
+            HelpButton {
+                visible: root.missing
+                Accessible.name: I18n.t("macOS 权限")
+                help: I18n.t("请在系统设置中允许 Umeko。若更新后开关已打开却仍未授权，请移除旧授权条目，重新添加当前应用并重启 Umeko。")
+            }
+            Item { Layout.fillWidth: true }
+            SettingsAction {
                 objectName: "cuaPermissionsRefresh"
                 quiet: true
                 glyph: "refresh"
@@ -147,10 +124,9 @@ SectionCard {
                 : I18n.t("仅在截取窗口或按图定位点击时需要。")
         }
         Caption {
-            visible: root.missing || root.openFailed
-            color: root.openFailed ? Theme.danger : Theme.muted
-            text: root.openFailed ? I18n.t("无法打开系统设置，请在「隐私与安全性」中手动查看对应权限。")
-                : I18n.t("请在系统设置中允许 Umeko。若更新后开关已打开却仍未授权，请移除旧授权条目，重新添加当前应用并重启 Umeko。")
+            visible: root.openFailed
+            color: Theme.danger
+            text: I18n.t("无法打开系统设置，请在「隐私与安全性」中手动查看对应权限。")
         }
     }
 }

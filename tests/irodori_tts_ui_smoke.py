@@ -235,7 +235,10 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
             unused.bind(('127.0.0.1', 0))
             url_field.setProperty('text', f'http://127.0.0.1:{unused.getsockname()[1]}')
             assert QMetaObject.invokeMethod(check_btn, 'clicked')
-            until(lambda: not backend.irodoriTts.state['testing'] and '无法连接' in backend.irodoriTts.state['error'])
+            # On macOS the bound port can time out instead of refusing immediately.
+            # Allow the health check's five-second network timeout to reach QML.
+            until(lambda: not backend.irodoriTts.state['testing'] and '无法连接' in backend.irodoriTts.state['error'],
+                  timeout_ms=7000)
         assert backend.store.data['multimodal']['speech'] == original
         assert generation_config(backend.store.data)['speech'] == tool
 

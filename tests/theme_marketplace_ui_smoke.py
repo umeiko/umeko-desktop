@@ -112,7 +112,7 @@ def _build_local_bare_theme_repo(base: Path):
 
 
 def run_locale_smoke(language: str, save_shots: bool):
-    from PySide6.QtCore import QObject, QUrl
+    from PySide6.QtCore import QObject, QUrl, Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QSystemTrayIcon
     from app import git_install
@@ -189,15 +189,18 @@ def run_locale_smoke(language: str, save_shots: bool):
         QTest.qWait(120)
         wait(lambda: find('settingsSearchResult_theme') is not None, 'theme search hit')
         trigger('settingsSearchResult_theme')
-        wait(lambda: window.property('settingsTab') == 5 and find('openThemeStoreButton') is not None, 'appearance tab')
+        wait(lambda: window.property('settingsTab') == 5 and find('manageThemesButton') is not None, 'appearance tab')
 
+        trigger('manageThemesButton')
         # Verify Theme Store button is distinct from Pet/Character Skin Store button
         assert find('appearanceOpenSkinStore') is not None
         assert find('openThemeStoreButton') is not None
         assert find('openThemeStoreButton') is not find('appearanceOpenSkinStore')
 
         # Open Frontend Interface Skin Marketplace (Theme Store)
-        trigger('openThemeStoreButton')
+        store_action = find('openThemeStoreButton')
+        assert store_action.isVisible()
+        QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, store_action.mapToScene(store_action.boundingRect().center()).toPoint())
         wait(lambda: find('themeStoreDialog') is not None and find('themeStoreDialog').property('visible'), 'theme store open')
         wait(lambda: find('themeStoreGrid') is not None and find('themeStoreGrid').property('count') >= 8, 'curated skins loaded')
         if language == 'en':
@@ -254,8 +257,9 @@ def run_locale_smoke(language: str, save_shots: bool):
         assert sakura_style['tokens']['radiusScale'] == 1.25
         assert sakura_style['tokens']['surfaceStyle'] == 'tinted'
         assert sakura_style['tokens']['density'] == 'comfortable'
-        theme_card = find('appearanceCharactersSection')
-        assert theme_card is not None and theme_card.property('background').property('radius') == round(12 * 1.25)
+        # Sections use flat dividers. Test the live radius on a themed settings control.
+        store_button = find('appearanceOpenSkinStore')
+        assert store_button is not None and store_button.property('background').property('radius') == 8  # Qt rounds 6 × 1.25 up
 
         # Switch back to midnight-slate via 1-click Apply button
         trigger('themeStoreApply_midnight-slate')
@@ -342,7 +346,7 @@ def run_locale_smoke(language: str, save_shots: bool):
         trigger('themeVariantLight')
         QTest.qWait(60)
         assert window.color().name().lower() == '#f4f7fb'
-        assert find('themeVariantLight').property('primary') is True
+        assert find('themeVariantLight').property('checked') is True
         trigger('themeVariantDark')
         wait(lambda: window.color().name().lower() == '#0f141e', 'dark variant live applied')
         assert probe.property('sDark') is True

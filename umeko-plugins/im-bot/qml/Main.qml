@@ -36,7 +36,8 @@ Rectangle {
     readonly property int selected: agents.findIndex(a => a.id === chosen)
     readonly property bool waiting: !info.phase || !!snapshot.refreshing
     readonly property color good: c.dark ? "#50d498" : "#087e55"
-    color: c.surface
+    readonly property bool wide: width >= size(580)
+    color: wide ? Umeko.Theme.settingsBg : c.surface
     clip: true
 
     function tr(zh, en) { return sdk.language === "en" ? en : zh }
@@ -135,26 +136,33 @@ Rectangle {
         Layout.fillWidth: true
         color: root.c.ink
         font.family: Umeko.Theme.fontFamily
-        font.pixelSize: root.size(13)
+        font.pixelSize: Umeko.Theme.settingsBodySize()
         wrapMode: Text.Wrap
         textFormat: Text.PlainText
     }
     component Note: LabelText {
-        font.pixelSize: root.size(12)
+        font.pixelSize: Umeko.Theme.settingsMetaSize()
         color: root.c.muted
         lineHeight: 1.25
     }
     Rectangle {
         id: tabs
-        anchors { top: parent.top; left: parent.left; right: parent.right; margins: 14 }
+        anchors { top: parent.top; left: parent.left; right: parent.right; margins: root.wide ? 0 : 14 }
         height: Math.max(40, root.size(32))
         radius: 10
-        color: root.c.bg
+        color: root.wide ? "transparent" : root.c.bg
+        Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: 1
+            color: Umeko.Theme.settingsLine
+            visible: root.wide
+        }
         RowLayout {
             objectName: "imBotTabs"
             anchors.fill: parent
-            anchors.margins: 3
-            spacing: 2
+            anchors.margins: root.wide ? 0 : 3
+            spacing: root.wide ? root.size(24) : 2
             Repeater {
                 model: ["weixin", "feishu", "qqbot", "custom"]
                 Button {
@@ -163,8 +171,8 @@ Rectangle {
                     objectName: "imBotTab_" + modelData
                     readonly property string phase: (root.channels[modelData] || {}).phase || "idle"
                     readonly property bool selected: modelData === root.channel
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 1
+                    Layout.fillWidth: !root.wide
+                    Layout.preferredWidth: root.wide ? implicitWidth + 8 : 1
                     Layout.fillHeight: true
                     padding: 0
                     hoverEnabled: true
@@ -172,16 +180,23 @@ Rectangle {
                     Accessible.name: text
                     Accessible.role: Accessible.PageTab
                     background: Rectangle {
-                        color: tab.selected ? root.c.surface : tab.hovered ? root.c.hover : "transparent"
-                        border.color: tab.selected ? root.c.line : "transparent"
-                        radius: 8
+                        color: root.wide ? "transparent" : tab.selected ? root.c.surface : tab.hovered ? root.c.hover : "transparent"
+                        border.color: tab.visualFocus ? Umeko.Theme.settingsMark : !root.wide && tab.selected ? root.c.line : "transparent"
+                        radius: 6
+                        Rectangle {
+                            visible: root.wide && tab.selected
+                            anchors.bottom: parent.bottom
+                            width: parent.width
+                            height: 2
+                            color: Umeko.Theme.settingsMark
+                        }
                     }
                     contentItem: Text {
                         text: tab.text
                         font.family: Umeko.Theme.fontFamily
-                        font.pixelSize: Math.min(17, root.size(12))
+                        font.pixelSize: Umeko.Theme.settingsBodySize()
                         font.weight: tab.selected ? Font.DemiBold : Font.Medium
-                        color: tab.selected ? root.c.accent : root.c.muted
+                        color: root.wide ? (tab.selected || tab.hovered ? Umeko.Theme.settingsInk : Umeko.Theme.settingsMuted) : tab.selected ? root.c.accent : root.c.muted
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                         fontSizeMode: Text.HorizontalFit
@@ -199,6 +214,7 @@ Rectangle {
                     onClicked: root.switchChannel(modelData)
                 }
             }
+            Item { visible: root.wide; Layout.fillWidth: true }
         }
     }
     Flickable {
@@ -211,8 +227,8 @@ Rectangle {
         HoverHandler { id: hover }
         ColumnLayout {
             id: body
-            x: 18; y: 16
-            width: view.width - 36
+            x: root.wide ? 0 : 18; y: root.wide ? 24 : 16
+            width: view.width - x * 2
             spacing: 16
             RowLayout {
                 spacing: 12
@@ -240,9 +256,18 @@ Rectangle {
                 }
                 ColumnLayout {
                     spacing: 3
-                    LabelText { text: root.title; font.pixelSize: root.size(17); font.weight: Font.DemiBold }
-                    Note { text: root.linked ? root.info.account || "" : root.weixin ? "ClawBot"
-                        : root.custom ? root.tr("本地适配器", "Local adapter") : root.channel === "feishu" ? "Feishu Bot" : "QQ Bot" }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        LabelText { Layout.fillWidth: false; text: root.title; font.weight: Font.DemiBold }
+                        Umeko.HelpButton {
+                            visible: root.linked
+                            help: root.weixin ? root.tr("可给 ClawBot 发文字、图片和文件。关闭侧栏后仍会运行。", "Send ClawBot text, images or files. IMBot stays connected when this panel closes.")
+                                : root.tr("只接收配对账号的私聊。关闭侧栏后仍会运行。", "Only direct chats from the paired account are accepted. Closing this panel keeps the bot online.")
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    Note { visible: root.linked && !!text; text: root.info.account || "" }
                 }
                 Rectangle {
                     readonly property color tint: root.online && root.phase !== "retrying" ? root.good : root.connecting ? root.c.accent : root.c.muted
@@ -252,7 +277,7 @@ Rectangle {
                     Text {
                         id: status
                         anchors.centerIn: parent
-                        font.pixelSize: root.size(11)
+                        font.pixelSize: Umeko.Theme.settingsMetaSize()
                         color: parent.tint
                         text: root.phase === "retrying" ? root.tr("重连中", "Retrying")
                             : root.phase === "paused" ? root.tr("已暂停", "Paused")
@@ -263,11 +288,54 @@ Rectangle {
                 }
             }
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.c.line }
-            ColumnLayout {
-                spacing: 6
+            GridLayout {
+                Layout.fillWidth: true
+                columns: root.wide ? 2 : 1
+                columnSpacing: 12; rowSpacing: 8
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 4
+                    Umeko.SettingsLabel {
+                        text: root.tr("回复的全局智能体", "Replying Super Agent")
+                        font.weight: Font.Medium
+                        help: root.tr("私聊与桌面共用该智能体的会话和工作区。", "Direct chats share this agent’s desktop conversation and workspace.")
+                    }
+                    Note {
+                        visible: !root.running && !root.connecting && (root.waiting || !root.agents.length)
+                        text: root.waiting ? root.tr("正在获取智能体…", "Loading agents…")
+                            : root.tr("请先创建一个全局智能体。", "Create a Super Agent first.")
+                    }
+                }
                 RowLayout {
-                    LabelText { text: root.tr("回复的全局智能体", "Replying Super Agent"); font.weight: Font.Medium }
-                    Umeko.ActionButton {
+                    Layout.fillWidth: !root.wide
+                    Layout.alignment: Qt.AlignRight
+                    spacing: 8
+                    Umeko.SettingsPicker {
+                        id: picker
+                        objectName: "imBotAgents"
+                        Layout.fillWidth: !root.wide
+                        Layout.preferredWidth: root.size(230)
+                        Layout.minimumWidth: 80
+                        visible: root.agents.length > 0 || root.running
+                        enabled: !root.running && !root.connecting && !root.waiting
+                        plainText: true
+                        model: root.agents.map(a => a.name)
+                        currentIndex: root.selected
+                        displayText: root.selected < 0 ? root.tr("选择智能体", "Choose an agent") : root.agents[root.selected].name
+                        onActivated: index => {
+                            const next = Object.assign({}, root.choices)
+                            next[root.channel] = root.agents[index].id
+                            root.choices = next
+                        }
+                    }
+                    Umeko.SettingsAction {
+                        objectName: "imBotOpenAgents"
+                        visible: !root.agents.length && !root.waiting && !root.snapshot.unavailable && !root.running
+                        Layout.fillWidth: !root.wide
+                        text: root.tr("打开全局智能体", "Open Super Agent")
+                        primary: true
+                        onClicked: root.sdk.openSuperAgents()
+                    }
+                    Umeko.SettingsAction {
                         objectName: "imBotRefresh"
                         visible: !root.connecting && !root.running
                         glyph: "refresh"; quiet: true
@@ -277,36 +345,6 @@ Rectangle {
                         onClicked: root.call("refresh")
                     }
                 }
-                Umeko.Picker {
-                    id: picker
-                    objectName: "imBotAgents"
-                    Layout.fillWidth: true
-                    visible: root.agents.length > 0 || root.running
-                    enabled: !root.running && !root.connecting && !root.waiting
-                    plainText: true
-                    model: root.agents.map(a => a.name)
-                    currentIndex: root.selected
-                    displayText: root.selected < 0 ? root.tr("选择智能体", "Choose an agent") : root.agents[root.selected].name
-                    onActivated: index => {
-                        const next = Object.assign({}, root.choices)
-                        next[root.channel] = root.agents[index].id
-                        root.choices = next
-                    }
-                }
-                Note {
-                    visible: !root.running && !root.connecting
-                    text: root.waiting ? root.tr("正在获取智能体…", "Loading agents…")
-                        : root.agents.length ? root.tr("私聊与桌面共用该智能体的会话和工作区。", "Direct chats share this agent’s desktop conversation and workspace.")
-                        : root.tr("请先创建一个全局智能体。", "Create a Super Agent first.")
-                }
-                Umeko.ActionButton {
-                    objectName: "imBotOpenAgents"
-                    visible: !root.agents.length && !root.waiting && !root.snapshot.unavailable && !root.running
-                    Layout.fillWidth: true
-                    text: root.tr("打开全局智能体", "Open Super Agent")
-                    primary: true
-                    onClicked: root.sdk.openSuperAgents()
-                }
             }
 
             ColumnLayout {
@@ -315,11 +353,13 @@ Rectangle {
                 spacing: 9
                 RowLayout {
                     Layout.fillWidth: true
-                    LabelText {
+                    Umeko.SettingsLabel {
                         font.weight: Font.Medium
                         text: root.custom ? root.tr("适配器入口", "Adapter entry file") : root.tr("应用凭据", "App credentials")
+                        help: root.custom ? "" : root.channel === "feishu" ? root.tr("启用自建应用的机器人能力。连接后，选择长连接订阅 im.message.receive_v1 并发布应用。", "Enable the bot in your custom app. Once connected, subscribe to im.message.receive_v1 over a persistent connection and publish the app.")
+                        : root.tr("使用 QQ 开放平台的机器人凭据，确认当前账号可向机器人发起单聊。", "Use your bot’s QQ Open Platform credentials. Check that your account can message the bot.")
                     }
-                    Umeko.ActionButton {
+                    Umeko.SettingsAction {
                         objectName: "imBotCredentialsLink"
                         visible: root.credentialsUrl !== ""
                         quiet: true
@@ -342,7 +382,7 @@ Rectangle {
                         placeholderText: root.tr("本地 .mjs 绝对路径", "Absolute .mjs path")
                         maximumLength: 4096
                     }
-                    Umeko.ActionButton {
+                    Umeko.SettingsAction {
                         glyph: "folder"
                         hint: root.tr("选择文件", "Choose file")
                         Accessible.name: hint
@@ -366,9 +406,8 @@ Rectangle {
                     placeholderText: root.custom ? root.tr("App Secret（可选）", "App Secret (optional)") : "App Secret"
                 }
                 Note {
-                    text: root.custom ? root.tr("仅加载可信代码。适配器和依赖以本机权限运行，可访问文件和凭据。", "Load trusted code only. The adapter and its dependencies run with your local permissions and can access files and credentials.")
-                        : root.channel === "feishu" ? root.tr("启用自建应用的机器人能力。连接后，选择长连接订阅 im.message.receive_v1 并发布应用。", "Enable the bot in your custom app. Once connected, subscribe to im.message.receive_v1 over a persistent connection and publish the app.")
-                        : root.tr("使用 QQ 开放平台的机器人凭据，确认当前账号可向机器人发起单聊。", "Use your bot’s QQ Open Platform credentials. Check that your account can message the bot.")
+                    visible: root.custom
+                    text: root.tr("仅加载可信代码。适配器和依赖以本机权限运行，可访问文件和凭据。", "Load trusted code only. The adapter and its dependencies run with your local permissions and can access files and credentials.")
                 }
             }
             ColumnLayout {
@@ -423,14 +462,14 @@ Rectangle {
                     inputMethodHints: Qt.ImhDigitsOnly
                     onAccepted: if (acceptableInput) root.call("pin", {code: text})
                 }
-                Umeko.ActionButton {
+                Umeko.SettingsAction {
                     visible: pin.visible
                     Layout.fillWidth: true
                     text: root.tr("验证", "Verify"); primary: true
                     enabled: pin.acceptableInput
                     onClicked: root.call("pin", {code: pin.text})
                 }
-                Umeko.ActionButton {
+                Umeko.SettingsAction {
                     objectName: "imBotCancel"
                     text: root.tr("取消", "Cancel"); quiet: true
                     Layout.alignment: Qt.AlignHCenter
@@ -457,14 +496,14 @@ Rectangle {
                         LabelText {
                             objectName: "imBotCode"
                             text: root.info.code || ""
-                            font.pixelSize: Math.min(28, root.size(22))
+                            font.pixelSize: Umeko.Theme.settingsTitleSize()
                             font.letterSpacing: 2
                             font.weight: Font.DemiBold
                             color: root.c.accent
                             fontSizeMode: Text.HorizontalFit
                             wrapMode: Text.NoWrap
                         }
-                        Umeko.ActionButton {
+                        Umeko.SettingsAction {
                             glyph: "copy"; quiet: true
                             hint: root.tr("复制配对码", "Copy code")
                             Accessible.name: hint
@@ -474,7 +513,7 @@ Rectangle {
                     Note {
                         text: root.tr("5 分钟内有效。仅绑定首个发送正确配对码的账号，请勿分享。", "Valid for 5 minutes. Only the first account that sends the correct code is linked. Keep it private.")
                     }
-                    Umeko.ActionButton {
+                    Umeko.SettingsAction {
                         objectName: "imBotNewCode"
                         text: root.tr("重新生成", "New code")
                         glyph: "refresh"
@@ -511,7 +550,7 @@ Rectangle {
                 }
             }
             Note { text: root.warning(); visible: !!text; color: root.c.danger }
-            Umeko.ActionButton {
+            Umeko.SettingsAction {
                 objectName: "imBotConnect"
                 visible: !root.connecting && !root.confirming && root.phase !== "storage"
                          && (root.agents.length > 0 || root.linked || root.phase === "offline")
@@ -530,10 +569,8 @@ Rectangle {
                 }
             }
             Note {
-                visible: !root.connecting && !root.pairing && !root.confirming && (root.linked || root.agents.length > 0)
+                visible: !root.connecting && !root.pairing && !root.confirming && (root.phase === "paused" || (!root.linked && root.agents.length > 0))
                 text: root.phase === "paused" ? root.tr("可更换回复的智能体。恢复后会继续接收等待中的消息。", "You can switch agents. Resuming may deliver pending messages.")
-                    : root.linked && !root.weixin ? root.tr("只接收配对账号的私聊。关闭侧栏后仍会运行。", "Only direct chats from the paired account are accepted. Closing this panel keeps the bot online.")
-                    : root.linked ? root.tr("可给 ClawBot 发文字、图片和文件。关闭侧栏后仍会运行。", "Send ClawBot text, images or files. IMBot stays connected when this panel closes.")
                     : !root.weixin ? root.tr("连接后需私聊配对。消息和附件内容可能发送给所选模型的供应商。", "Pair by direct message after connecting. Messages and attachments may be sent to the model provider.")
                     : root.tr("仅接收扫码账号的私聊。消息和附件内容可能发送给所选模型的供应商。", "Only direct messages from the linked account are accepted. Messages and attachment contents may be sent to the model provider.")
             }
@@ -541,7 +578,7 @@ Rectangle {
                 visible: root.confirming
                 text: root.tr("断开后将清除本机登录凭证，保留会话历史和附件。", "This removes the local login and keeps chat history and attachments.")
             }
-            Umeko.ActionButton {
+            Umeko.SettingsAction {
                 objectName: "imBotDisconnect"
                 visible: root.linked || root.phase === "storage"
                 Layout.fillWidth: true
@@ -552,7 +589,7 @@ Rectangle {
                     root.confirming = !root.confirming
                 }
             }
-            Umeko.ActionButton {
+            Umeko.SettingsAction {
                 visible: root.confirming
                 Layout.fillWidth: true; quiet: true
                 text: root.tr("取消", "Cancel")

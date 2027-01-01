@@ -13,7 +13,7 @@ ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 temporary=tempfile.TemporaryDirectory(prefix='umeko-desktop-settings-');base=Path(temporary.name)
 os.environ.update(UMEKO_DATA_DIR=str(base/'profile'),PI_CODING_AGENT_DIR=str(base/'agent'),UMEKO_LANGUAGE='zh',QT_QPA_PLATFORM='offscreen',QT_QUICK_BACKEND='software')
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtGui import QKeyEvent, QKeySequence
 from PySide6.QtQml import QQmlExpression
 from PySide6.QtTest import QTest
 from app.git_for_windows import find_git_bash
@@ -180,6 +180,10 @@ try:
     assert not find('desktopAutoOpenSubmissions').property('checked')
     assert find('desktopChatWidthHints').property('checked')
     window.setProperty('settingsTab',12);QTest.qWait(150)
+    wake_cap, voice_cap = find('quickWakeKeyCap'), find('voiceShortcutKeyCap')
+    assert wake_cap.height() == voice_cap.height() and wake_cap.property('color') == voice_cap.property('color')
+    assert abs(wake_cap.mapToScene(wake_cap.boundingRect().topRight()).x()
+               - voice_cap.mapToScene(voice_cap.boundingRect().topRight()).x()) <= 1
     click('voiceShortcutButton')
     hint = find('voiceShortcutHint')
     scale = backend.fontScale
@@ -194,7 +198,8 @@ try:
         assert backend.fontScale == scale and window.property('settingsTab') == 12
     assert Store(store.directory).data['desktop']['voiceInputShortcut'] == 'RightAlt'
     QTest.keyClick(window, Qt.Key_Slash, Qt.ControlModifier)
-    wait(lambda: find('voiceShortcutButton').property('text') == 'Ctrl+/', 'Punctuation chord was not recorded')
+    native_chord = QKeySequence.fromString('Ctrl+/').toString(QKeySequence.NativeText)
+    wait(lambda: find('voiceShortcutButton').property('text') == native_chord, 'Punctuation chord was not recorded')
     assert Store(store.directory).data['desktop']['voiceInputShortcut'] == 'Ctrl+/'
     click('voiceShortcutButton')
     QTest.keyClick(window, Qt.Key_F8)

@@ -56,7 +56,7 @@ ColumnLayout {
                 text: "tokens"
                 color: Theme.muted
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.font(11)
+                font.pixelSize: Theme.settingsMetaSize()
             }
             RestoreAutomatic {
                 objectName: root.objectName + "_reset"
@@ -73,7 +73,7 @@ ColumnLayout {
         text: I18n.t("供应商上限：") + root.providerTokens + " tokens"
         color: Theme.muted
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.font(10)
+        font.pixelSize: Theme.settingsMetaSize()
     }
     RowLayout {
         visible: root.saved
@@ -85,7 +85,7 @@ ColumnLayout {
             text: root.exceeds ? I18n.t("超过探测上限") : root.automatic ? root.source : I18n.t("手动设置")
             color: root.exceeds ? Theme.danger : Theme.muted
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(11)
+            font.pixelSize: Theme.settingsMetaSize()
         }
         ActionButton {
             objectName: root.objectName + "_detect"

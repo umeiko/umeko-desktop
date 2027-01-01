@@ -14,7 +14,7 @@ os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 os.environ.setdefault('QSG_RHI_BACKEND', 'software')
 
 from tests.test_preview_channel import qt_application, isolated_test_module
-from PySide6.QtCore import QMetaObject, Qt, QUrl
+from PySide6.QtCore import Q_ARG, QMetaObject, Qt, QUrl
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem, QQuickWindow  # Register visual-parent wrappers.
 from PySide6.QtTest import QSignalSpy
@@ -33,7 +33,7 @@ class SessionSettingsDisplayTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='umeko-session-settings-')
         self.addCleanup(self.temporary.cleanup)
-        self.directory = Path(self.temporary.name)
+        self.directory = Path(self.temporary.name).resolve()
         self.environment = patch.dict(os.environ, {
             'UMEKO_DATA_DIR': str(self.directory / 'profile'),
             'PI_CODING_AGENT_DIR': str(self.directory / 'agent'),
@@ -156,8 +156,7 @@ ApplicationWindow {
         self.assertEqual(slider.property('value'), levels.index(record.reasoning_effort))
         self.assertEqual(self.find('reasoningSelectedLabel').property('text'),
                          {'low': 'Low', 'high': 'High', 'max': 'Max', 'off': 'Close'}[record.reasoning_effort])
-        for value in ('ask', 'auto'):
-            self.assertEqual(self.find('toolPermission_' + value).property('checked'), value == permission)
+        self.assertEqual(self.find('toolPermissionPicker').property('currentIndex'), ('ask', 'auto').index(permission))
         usage = self.find('contextUsageIndicator')
         self.assertTrue(usage.property('known'))
         self.assertAlmostEqual(usage.property('fraction'), record.context_usage['percent'] / 100)
@@ -178,7 +177,7 @@ ApplicationWindow {
         # Permission mode is global. Exercise its public setter between the
         # session transitions, then verify that switching preserves the choice.
         permission_changed = QSignalSpy(c.changed)
-        QMetaObject.invokeMethod(self.find('toolPermission_ask'), 'clicked', Qt.DirectConnection)
+        QMetaObject.invokeMethod(self.find('toolPermissionPicker'), 'activated', Qt.DirectConnection, Q_ARG(int, 0))
         self.assertEqual(permission_changed.count(), 1)
         self.assertEqual(c.config['agent']['toolPermissionMode'], 'ask')
         self.assert_display(first, 'ask')

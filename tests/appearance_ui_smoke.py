@@ -214,6 +214,10 @@ with ExitStack() as mocks:
 
         # Both data-directory entry points use the same picker and confirmation.
         # Exercise the appearance shortcut without moving the running profile.
+        assert not find("appearanceDataDirectoryPath").isVisible()
+        find("appearanceDirectoryDetails").setProperty("checked", True)
+        settle()
+        assert find("appearanceDataDirectoryPath").isVisible()
         assert_row(["openUserDataDirectory", "migrateUserDataDirectory"])
         target = Path(sandbox.name).resolve() / "迁移目标"
         target.mkdir()
@@ -231,6 +235,8 @@ with ExitStack() as mocks:
 
         popup = window.findChild(QObject, "interfaceFontMenu")
         signal(popup, "open")
+        assert find("loadInterfaceFont").isEnabled()
+        assert_inside(find("loadInterfaceFont"), find("loadInterfaceFont").parentItem())
         search = find("interfaceFontSearch")
         results = find("interfaceFontResults")
         assert search.hasActiveFocus()
@@ -267,18 +273,22 @@ with ExitStack() as mocks:
         assert not backend.config["fontFamily"]
 
         # Invoke QML controls/signals directly; never synthesize mouse or key events.
-        for percentage in (75, 100, 125):
+        for percentage in (75, 100, 125, 150):
             signal("fontPreset_" + str(percentage), "clicked")
             assert abs(backend.fontScale - percentage / 100) < .001
             assert abs(find("fontScaleSlider").property("value") - percentage / 100) < .001
             assert find("fontScaleValue").property("value") == percentage
             assert find("fontScaleLabel").property("text") == str(percentage) + "%"
-            assert [find("fontPreset_" + str(p)).property("checked") for p in (75, 100, 125)] == [p == percentage for p in (75, 100, 125)]
+            assert [find("fontPreset_" + str(p)).property("checked") for p in (75, 100, 125, 150)] == [p == percentage for p in (75, 100, 125, 150)]
+        assert not find("fontScaleSlider").isVisible()
+        find("fontScaleDetails").setProperty("checked", True)
+        settle()
         slider = find("fontScaleSlider")
+        assert slider.isVisible()
         slider.setProperty("value", 1.13)
         signal(slider, "moved")
         assert abs(backend.fontScale - 1.13) < .001
-        assert not any(find("fontPreset_" + str(p)).property("checked") for p in (75, 100, 125))
+        assert not any(find("fontPreset_" + str(p)).property("checked") for p in (75, 100, 125, 150))
         spin = find("fontScaleValue")
         assert spin.property("editable")
         editor = spin.property("contentItem")
@@ -396,7 +406,6 @@ with ExitStack() as mocks:
 
         # Font changes reach four visible UI regions, then restore system default.
         picker = find("interfaceFontFamily")
-        assert find("loadInterfaceFont").isEnabled()
         assert set(QFontDatabase.families()).issubset(backend.availableFonts)
         invalid = Path(sandbox.name) / "invalid.ttf"
         invalid.write_bytes(b"not a font")
@@ -482,12 +491,13 @@ assert sys.argv[2] in restore_fonts(Path(sys.argv[1]))
             assert_inside(composer, find("chatPage"))
             window.setProperty("page", "settings")
             settle()
-            assert_row(["fontPreset_75", "fontPreset_100", "fontPreset_125", "fontScaleSlider", "fontScaleValue"])
+            assert_row(["fontPreset_75", "fontPreset_100", "fontPreset_125", "fontPreset_150"])
+            assert_row(["fontScaleSlider", "fontScaleValue"])
             assert_row(["lineSpacing_compact", "lineSpacing_standard", "lineSpacing_relaxed"])
             appearance = find("appearanceSettings")
             scroll = find("settingsScroll")
             assert appearance.width() <= scroll.width() + 2
-            for name in ("fontScaleValue", "fontScaleLabel", "interfaceFontFamily", "loadInterfaceFont"):
+            for name in ("fontScaleValue", "fontScaleLabel", "interfaceFontFamily"):
                 control = find(name)
                 assert_inside(control, control.parentItem())
         assert not warnings, "\n".join(warnings)

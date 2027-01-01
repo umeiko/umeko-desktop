@@ -4,6 +4,8 @@ import QtQuick.Controls
 Menu {
     id: root
     property bool desiredOpen: false
+    property color surfaceColor: Theme.surface
+    property color borderColor: Theme.line
     // Desktop popups use a separate window and are bounded by the screen.
     property bool constrainToWindow: true
     property bool positionFromAnchor: false
@@ -65,6 +67,6 @@ Menu {
                 radius: 10 + spread; color: Theme.dark ? "#04000000" : "#02000000"; antialiasing: true
             }
         }
-        Rectangle { anchors.fill: parent; radius: 10; color: Theme.surface; border.color: Theme.line }
+        Rectangle { anchors.fill: parent; radius: 10; color: root.surfaceColor; border.color: root.borderColor }
     }
 }

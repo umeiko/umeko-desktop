@@ -75,11 +75,11 @@ Popup {
     }
     contentItem: ColumnLayout {
         spacing: 13
-        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.preview.id ? I18n.t("确认安装 Git 插件") : I18n.t("从 Git 安装插件"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(16, visible); font.weight: Font.DemiBold }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.preview.id ? I18n.t("确认安装 Git 插件") : I18n.t("从 Git 安装插件"); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold }
         TextField { id: urlField; objectName: "gitPluginUrlField"; Layout.fillWidth: true; placeholderText: "https://example.org/team/repo.git#main:plugins/demo"; placeholderTextColor: Theme.muted; visible: !root.preview.id; enabled: !root.inspecting && !root.preview.id; color: Theme.ink; selectByMouse: true; onAccepted: root.begin(); background: Rectangle { radius: 8; color: Theme.bg; border.color: urlField.activeFocus ? Theme.accent : Theme.line } }
-        Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: !root.preview.id; text: I18n.t("支持 https://、ssh://、git@，可追加 #分支 与子目录"); color: Theme.muted; wrapMode: Text.Wrap; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible) }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: !root.preview.id; text: I18n.t("支持 https://、ssh://、git@，可追加 #分支 与子目录"); color: Theme.muted; wrapMode: Text.Wrap; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible) }
         BusyIndicator { Layout.alignment: Qt.AlignHCenter; visible: root.inspecting || root.confirming; running: visible }
-        Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: root.inspecting || root.confirming; text: root.inspecting && root.manager && root.manager.gitProgressToken === root.token && root.manager.gitProgressText ? I18n.t(root.manager.gitProgressText) : (root.confirming ? I18n.t("正在安装 Git 插件…") : I18n.t("正在检查 Git 插件…")); color: Theme.muted; wrapMode: Text.Wrap; font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible) }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: root.inspecting || root.confirming; text: root.inspecting && root.manager && root.manager.gitProgressToken === root.token && root.manager.gitProgressText ? I18n.t(root.manager.gitProgressText) : (root.confirming ? I18n.t("正在安装 Git 插件…") : I18n.t("正在检查 Git 插件…")); color: Theme.muted; wrapMode: Text.Wrap; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible) }
         ProgressBar {
             id: gitProgress
             objectName: "gitInstallProgressBar"
@@ -98,7 +98,7 @@ Popup {
             color: Theme.muted
             horizontalAlignment: Text.AlignRight
             font.family: Theme.fontFamily
-            font.pixelSize: Theme.font(10, visible)
+            font.pixelSize: Theme.settingsMetaSize(visible)
         }
         ScrollView {
             id: details
@@ -111,14 +111,14 @@ Popup {
                 id: previewColumn
                 width: details.availableWidth - 12
                 spacing: 7
-            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: I18n.t("名称") + "  " + (root.preview.name || root.preview.id); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible); font.weight: Font.DemiBold; wrapMode: Text.Wrap }
-            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: I18n.t("插件 ID") + "  " + root.preview.id + "\n" + I18n.t("版本") + "  " + (root.preview.version || ""); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap }
-            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: I18n.t("来源") + "  " + (root.preview.sourceUrl || "") + (root.preview.commit ? "\n" + I18n.t("提交") + "  " + String(root.preview.commit).slice(0, 12) : "") + (root.preview.subdir ? "\n" + I18n.t("子目录") + "  " + root.preview.subdir : ""); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); wrapMode: Text.Wrap }
-            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.preview.replacing ? I18n.t("已存在同 ID 插件，确认后将覆盖") : I18n.t("确认后将安装为停用状态"); color: root.preview.replacing ? Theme.danger : Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap }
-                Text { Layout.fillWidth: true; text: (root.preview.permissions || []).length ? I18n.t("申请的权限") + "\n" + root.preview.permissions.join(" · ") : I18n.t("此插件未申请额外系统权限"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible); wrapMode: Text.Wrap; textFormat: Text.PlainText }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: I18n.t("名称") + "  " + (root.preview.name || root.preview.id); color: Theme.ink; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold; wrapMode: Text.Wrap }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: I18n.t("插件 ID") + "  " + root.preview.id + "\n" + I18n.t("版本") + "  " + (root.preview.version || ""); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible); wrapMode: Text.Wrap }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: I18n.t("来源") + "  " + (root.preview.sourceUrl || "") + (root.preview.commit ? "\n" + I18n.t("提交") + "  " + String(root.preview.commit).slice(0, 12) : "") + (root.preview.subdir ? "\n" + I18n.t("子目录") + "  " + root.preview.subdir : ""); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible); wrapMode: Text.Wrap }
+            Text { textFormat: Text.PlainText; Layout.fillWidth: true; text: root.preview.replacing ? I18n.t("已存在同 ID 插件，确认后将覆盖") : I18n.t("确认后将安装为停用状态"); color: root.preview.replacing ? Theme.danger : Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible); wrapMode: Text.Wrap }
+                Text { Layout.fillWidth: true; text: (root.preview.permissions || []).length ? I18n.t("申请的权限") + "\n" + root.preview.permissions.join(" · ") : I18n.t("此插件未申请额外系统权限"); color: Theme.muted; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible); wrapMode: Text.Wrap; textFormat: Text.PlainText }
             }
         }
-        Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: !!root.errorText; text: I18n.t(root.errorText); color: Theme.danger; wrapMode: Text.Wrap; font.family: Theme.fontFamily; font.pixelSize: Theme.font(11, visible) }
+        Text { textFormat: Text.PlainText; Layout.fillWidth: true; visible: !!root.errorText; text: I18n.t(root.errorText); color: Theme.danger; wrapMode: Text.Wrap; font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible) }
         RowLayout { Layout.fillWidth: true; Item { Layout.fillWidth: true }
             ActionButton { objectName: "cancelGitInstallButton"; enabled: !root.confirming; text: I18n.t("取消"); onClicked: root.cancelImport() }
             ActionButton { objectName: "confirmGitPluginButton"; visible: !!root.preview.id && !root.confirming; primary: true; text: I18n.t("确认安装"); onClicked: root.confirmImport() }

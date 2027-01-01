@@ -17,6 +17,12 @@ release-assets/
 !/scripts/umeko-windows.spec
 artifacts/
 .private/
+# Apple signing identities and App Store Connect private keys
+*.p12
+*.pfx
+*.certSigningRequest
+*.cer
+*.p8
 runtime/downloads/
 runtime/node/
 /.pi/mcp.json

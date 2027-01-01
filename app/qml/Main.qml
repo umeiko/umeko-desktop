@@ -1085,14 +1085,17 @@ ApplicationWindow {
         height: window.titleBarHeight
         z: 20
 
-        Rectangle { anchors.fill: parent; color: Theme.bg }
+        readonly property real settingsWidth: window.page === "settings" && settingsLoader.item && window.sidebarLayoutCollapsed ?
+            settingsLoader.item.navWidth : 0
+        Rectangle { anchors.fill: parent; color: header.settingsWidth ? Theme.settingsBg : Theme.bg }
         Rectangle {
             anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-            width: sidebar.width; visible: width > 0.5; color: Theme.sidebarFill
+            width: header.settingsWidth || sidebar.width; visible: width > 0.5
+            color: header.settingsWidth ? Theme.settingsSide : Theme.sidebarFill
             Rectangle { width: 1; anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom; color: Theme.line }
         }
         Rectangle {
-            x: window.macChromeLayout ? sidebar.width : 0
+            x: header.settingsWidth || (window.macChromeLayout ? sidebar.width : 0)
             width: Math.max(0, parent.width - x)
             anchors.bottom: parent.bottom
             height: 1; color: Theme.line; opacity: 0.7
@@ -1140,7 +1143,7 @@ ApplicationWindow {
             id: headerTitleRow
             clip: true
             width: Math.max(0, workspacePageTitleText.rightEdge - x)
-            x: Math.max(sidebarToggle.x + sidebarToggle.width + 10, sidebar.width + 16)
+            x: Math.max(sidebarToggle.x + sidebarToggle.width + 10, (header.settingsWidth || sidebar.width) + 16)
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
             Text {
@@ -1149,7 +1152,7 @@ ApplicationWindow {
                 text: window.page === "workbench" ? (backend.language === "en" ? "Workbenches" : "工作台") :
                       window.groupPageOpen || window.page === "chat" ? (backend.cowork.active ? (backend.language === "en" ? "Cowork" : "协同办公") : I18n.t("工作空间")) : I18n.t("偏好设置")
                 color: coworkHeaderOverview.containsMouse && coworkHeaderOverview.enabled ? Theme.ink : Theme.muted
-                font.pixelSize: Theme.font(11, visible)
+                font.pixelSize: window.page === "settings" ? Theme.settingsMetaSize(visible) : Theme.font(11, visible)
                 anchors.verticalCenter: parent.verticalCenter
                 MouseArea {
                     id: coworkHeaderOverview
@@ -1180,7 +1183,7 @@ ApplicationWindow {
                 id: headerTitleDivider
                 visible: window.page !== "chat" || !window.coworkEmpty
                 font.family: Theme.fontFamily; text: "/"; color: Theme.line
-                font.pixelSize: Theme.font(12, visible); anchors.verticalCenter: parent.verticalCenter
+                font.pixelSize: window.page === "settings" ? Theme.settingsMetaSize(visible) : Theme.font(12, visible); anchors.verticalCenter: parent.verticalCenter
             }
             TextMetrics {
                 id: headerTitleMetrics
@@ -1207,7 +1210,7 @@ ApplicationWindow {
                             I18n.t("内核与高级"),
                             I18n.t("外观"),
                             I18n.t("关于与更新"),
-                            I18n.t("插件 (Widgets)"),
+                            I18n.t("插件"),
                             I18n.t("桌宠与陪伴"),
                             I18n.t("消息接入"),
                             I18n.t("常规"),
@@ -1222,8 +1225,9 @@ ApplicationWindow {
                     const title = window.sidebarSwitching ? window.pendingSidebarTitle : backend.sessionTitle
                     return title || I18n.t("新会话")
                 }
-                color: Theme.ink; font.pixelSize: Theme.font(11, visible)
-                readonly property real rightEdge: subagentIndicator.visible ? subagentIndicator.x - 16
+                color: Theme.ink; font.pixelSize: window.page === "settings" ? Theme.settingsMetaSize(visible) : Theme.font(11, visible)
+                readonly property real rightEdge: settingsReturn.visible ? settingsReturn.x - 12
+                                                : subagentIndicator.visible ? subagentIndicator.x - 16
                                                 : headerUpdateReady.visible ? headerUpdateReady.x - 16
                                                 : windowControls.visible ? windowControls.x - 16
                                                 : header.width - 16
@@ -1250,6 +1254,20 @@ ApplicationWindow {
             }
         }
 
+        ActionButton {
+            id: settingsReturn
+            objectName: "settingsBackButton"
+            labelPixelSize: Theme.settingsMetaSize(visible)
+            visible: window.page === "settings"
+            text: I18n.t("返回会话")
+            glyph: "arrow-left"
+            quiet: true
+            height: parent.height - 4
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.right: headerUpdateReady.visible ? headerUpdateReady.left : windowControls.visible ? windowControls.left : parent.right
+            anchors.rightMargin: 10
+            onClicked: if (settingsLoader.item) settingsLoader.item.back()
+        }
         Row {
             id: windowControls
             visible: !window.macChromeLayout
@@ -2483,7 +2501,7 @@ ApplicationWindow {
             }
             Item {
                 objectName: "sidebarSearchPane"
-                anchors.fill: parent; anchors.bottomMargin: searchVersion.height + 12
+                anchors.fill: parent
                 visible: window.searchVisible
                 ConversationSearch {
                     id: searchPane; anchors.fill: parent
@@ -2492,12 +2510,6 @@ ApplicationWindow {
                     onNewChatRequested: window.startChat()
                     onResultRequested: row => { window.closeConversationSearch(false); chatCover.begin(); backend.chatSearch.open(row) }
                 }
-            }
-            AppUpdateBadge {
-                id: searchVersion; objectName: "searchAppVersion"
-                visible: window.searchVisible
-                anchors.left: parent.left; anchors.leftMargin: 26
-                anchors.bottom: parent.bottom; anchors.bottomMargin: 6
             }
         }
     }
@@ -2555,14 +2567,7 @@ ApplicationWindow {
         Rectangle { width: 2; height: parent.height; anchors.horizontalCenter: parent.horizontalCenter; color: parent.containsMouse || parent.pressed ? Theme.accent : "transparent"; opacity: 0.5 }
     }
 
-    AppUpdateBadge {
-        id: collapsedVersion; objectName: "collapsedAppVersion"
-        visible: window.sidebarLayoutCollapsed && !sidebar.visible
-        anchors.left: parent.left; anchors.leftMargin: 12
-        anchors.bottom: parent.bottom; anchors.bottomMargin: 4
-    }
     Item {
-        anchors.bottomMargin: collapsedVersion.visible ? collapsedVersion.height + 8 : 0
         id: mainArea; objectName: "mainArea"
         TapHandler { acceptedButtons: Qt.LeftButton; onPressedChanged: if (pressed && window.searchVisible) window.closeConversationSearch(false) }
         anchors.left: sidebar.right; anchors.right: parent.right; anchors.top: header.bottom; anchors.bottom: parent.bottom

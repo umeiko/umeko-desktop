@@ -52,9 +52,9 @@ ColumnLayout {
     onModelIdChanged: clearEntry()
     Text {
         text: I18n.t("音色"); color: Theme.ink
-        font.family: Theme.fontFamily; font.pixelSize: Theme.font(13, visible); font.weight: Font.DemiBold
+        font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible); font.weight: Font.DemiBold
     }
-    Picker {
+    SettingsPicker {
         id: modelPicker; objectName: "speechVoiceModel"
         Layout.fillWidth: true; visible: root.models.length > 1
         plainText: true; model: root.models
@@ -73,15 +73,15 @@ ColumnLayout {
                 Text {
                     Layout.fillWidth: true; text: row.voiceLabel
                     textFormat: Text.PlainText; elide: Text.ElideRight
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(12, visible); color: Theme.ink
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsBodySize(visible); color: Theme.ink
                 }
                 Text {
                     Layout.fillWidth: true; text: modelData.id; visible: text !== row.voiceLabel
                     textFormat: Text.PlainText; elide: Text.ElideRight
-                    font.family: Theme.fontFamily; font.pixelSize: Theme.font(10, visible); color: Theme.muted
+                    font.family: Theme.fontFamily; font.pixelSize: Theme.settingsMetaSize(visible); color: Theme.muted
                 }
             }
-            ActionButton {
+            SettingsAction {
                 objectName: "editSpeechVoice_" + index
                 glyph: "edit"; quiet: true; hint: I18n.t("编辑音色")
                 Accessible.name: hint
@@ -92,7 +92,7 @@ ColumnLayout {
                     voiceName.forceActiveFocus()
                 }
             }
-            ActionButton {
+            SettingsAction {
                 objectName: "removeSpeechVoice_" + index
                 glyph: "trash"; quiet: true; hint: I18n.t("移除音色")
                 Accessible.name: hint
@@ -114,13 +114,13 @@ ColumnLayout {
             placeholderText: I18n.t("音色名称"); Accessible.name: placeholderText
             onAccepted: root.applyEntry()
         }
-        ActionButton {
+        SettingsAction {
             objectName: "addSpeechVoice"
             text: I18n.t(root.editingId ? "应用修改" : "添加音色")
             glyph: root.editingId ? "check" : "plus"
             enabled: root.canAdd; onClicked: root.applyEntry()
         }
-        ActionButton {
+        SettingsAction {
             visible: !!root.editingId; quiet: true
             glyph: "x"; hint: I18n.t("取消"); Accessible.name: hint
             onClicked: root.clearEntry()

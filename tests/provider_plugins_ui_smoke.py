@@ -172,8 +172,11 @@ try:
     assert field
     field.setProperty("text", "Fixture User")
     click("loginPlugin_" + provider_id)
-    deadline = time.monotonic() + 5
-    while provider_id in backend.providerPlugins.busy and time.monotonic() < deadline: QTest.qWait(20)
+    # The first login may still be persisting the test account in the macOS keychain.
+    deadline = time.monotonic() + (30 if sys.platform == "darwin" else 5)
+    while provider_id in backend.providerPlugins.busy and time.monotonic() < deadline:
+        QTest.qWait(20)
+    assert provider_id not in backend.providerPlugins.busy, "Fixture login did not complete"
     QTest.qWait(200)
     assert len(backend.providerPlugins.rows[0]["models"]) == 1
     settings = window.findChild(QObject, "settingsPage")
