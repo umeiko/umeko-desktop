@@ -22,7 +22,7 @@ from .legacy_local_assets import remove_legacy_asset, scan_generation_assets
 from .local_library_migration import clean_source, move_library, validate_library_target
 from .local_provider_deployment import DEFAULT_VOICE, LocalProviderDeployment, PROVIDERS, STARTUP_SPEECH
 from .multimodal_settings import IRODORI_CAPABILITY, is_irodori_provider
-from .voice_models import CLONE_ASSETS, QWEN_DEFAULT_ASSET
+from .voice_models import CLONE_ASSETS, QWEN_DEFAULT_ASSET, QWEN_VOICE_PREFIX
 from .update_proxy import system_proxy
 from .windows_job import assign_subprocess, run_managed
 
@@ -438,6 +438,9 @@ class LocalCapabilities(QObject):
             bangdream.ASSET: [[key, en, zh] for key, (en, zh) in bangdream.VOICES.items()],
             irodori.SAKIKO: [[irodori.SAKIKO, irodori.SAKIKO_VOICE['name'], irodori.SAKIKO_VOICE['nameZh']]],
         }
+        for row in self._rows.values():
+            if row['id'].startswith(QWEN_VOICE_PREFIX):
+                speakers[row['id']] = [[row['id'].removeprefix(QWEN_VOICE_PREFIX), row['names'][1], row['names'][0]]]
         return [{**updates.managed_copy(row), 'speakers': speakers.get(row['id'], []),
                  'optional': self._deployment.optional(row),
                  'defaultVoice': row['id'] in (DEFAULT_VOICE, QWEN_DEFAULT_ASSET),

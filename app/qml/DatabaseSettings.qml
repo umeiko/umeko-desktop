@@ -93,7 +93,7 @@ Item {
                 spacing: 12
                 RowLayout {
                     spacing: 4
-                    Title { Layout.fillWidth: false; text: I18n.t("安装数据库组件") }
+                    Title { Layout.maximumWidth: implicitWidth; text: I18n.t("安装数据库组件") }
                     HelpButton { help: I18n.t("安装后，即可在本地对话中查询表格和参考文档。") }
                     Item { Layout.fillWidth: true }
                     Note { Layout.fillWidth: false; text: root.sizeText(root.componentSize()) }
@@ -205,7 +205,7 @@ Item {
                 spacing: Theme.space(20)
                 RowLayout {
                     spacing: 4
-                    Title { id: defaultTitle; Layout.fillWidth: false; text: I18n.t("新对话默认启用数据库") }
+                    Title { id: defaultTitle; Layout.maximumWidth: implicitWidth; text: I18n.t("新对话默认启用数据库") }
                     HelpButton { help: I18n.t("已有对话的设置保持不变。") }
                     Item { Layout.fillWidth: true }
                     Toggle {
@@ -265,7 +265,7 @@ Item {
                 RowLayout {
                     objectName: "databaseSourcesSection"
                     spacing: 4
-                    Title { Layout.fillWidth: false; text: I18n.t("资料库") }
+                    Title { Layout.maximumWidth: implicitWidth; text: I18n.t("资料库") }
                     HelpButton { help: I18n.t("在对话侧栏管理会话、项目和全局资料。") }
                     Item { Layout.fillWidth: true }
                     SettingsAction {
@@ -297,7 +297,7 @@ Item {
         RowLayout {
             width: parent.width
             spacing: 4
-            Title { Layout.fillWidth: false; text: I18n.t("本地引擎") }
+            Title { Layout.maximumWidth: implicitWidth; text: I18n.t("本地引擎") }
             HelpButton { help: I18n.t("本地数据库引擎当前仅支持 Windows x64。") }
             Item { Layout.fillWidth: true }
             Note {

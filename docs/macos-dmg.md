@@ -55,3 +55,38 @@ Packaging verifies the image, mounts it read-only without opening Finder, verifi
 Release metadata carries size/hash records for both the archive and the disk image. The publisher requires the DMG and its checksum for each macOS architecture, validates every artifact before creating a Release, and checks GitHub's upload digests. Complete releases have 19 assets; retention also recognizes historical 15-asset releases.
 
 The `.app` keeps the project's signing/notarization status; the DMG simply packages that app for delivery. macOS builds and mount checks run on the macOS CI runners. Linux tests cover Finder metadata, the failure cleanup path, update selection and the release metadata logic.
+
+## Publishing a signed Apple Silicon build
+
+For v0.10.4 and newer, the publisher requires signed Apple Silicon files in a
+GitHub draft targeting the exact tested commit. The signed build also signs the
+nested CUA helper and recalculates the component digest. The project signing
+team is C44APAHF3X. The private key and notary credentials stay on the Mac.
+
+After release authorization, use the same clean main commit locally and for
+`build.yml` with `all_platforms=true`. Run `bash scripts/build-signed-macos.sh`
+on the trusted Apple Silicon Mac. After the required CI jobs and local checks
+pass, set RUN to the verified build run ID. From the repository root, stage
+only the signed ZIP, DMG and build report. Review any existing draft before retrying.
+
+```bash
+set -euo pipefail
+: "${RUN:?Set RUN to the verified GitHub build ID}"
+test -z "$(git status --porcelain)"
+sha=$(git rev-parse HEAD)
+test "$(gh run view "$RUN" --json headSha --jq .headSha)" = "$sha"
+gh run watch "$RUN" --exit-status
+tag=v$(.venv/bin/python -c 'from app.project_info import VERSION; print(VERSION)')
+base="release-assets/Umeko-${tag#v}-macos-arm64-${sha:0:7}"
+report="release-assets/Umeko-$tag-macos-arm64.json"
+cp release-assets/build.json "$report"
+gh release create "$tag" --draft --target "$sha" --title "$tag" --notes "Pending signed build verification" "$report" "$base.zip" "$base.dmg"
+gh workflow run publish.yml --ref main -f build_run="$RUN" -f tag="$tag" -f platforms=all
+```
+
+The publisher verifies CI artifacts, checks the signed draft against that
+commit, validates the team and stapled tickets on macOS, and generates final
+checksums before publishing. Verify the final tag, asset digests and download
+links. Keep previous releases unless cleanup was explicitly requested.
+For a separately authorized same-version replacement stage a draft named
+`signed-<tag>` instead and use the replacement option in the workflow.

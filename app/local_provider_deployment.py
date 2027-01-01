@@ -344,7 +344,7 @@ class LocalProviderDeployment:
         default = self.manager._rows.get(QWEN_DEFAULT_ASSET, {})
         if (QWEN_BASE not in offered or not self.manager.paths('qwen3-tts-base').get('talker')
                 or default.get('state') != 'installed'):
-            raise ValueError('请先安装 Qwen3-TTS Base 和默认音色八奈见杏菜')
+            raise ValueError('请先安装 Qwen3-TTS Base 和默认音色八奈见杏菜（普通话）')
         base = {QWEN_DEFAULT_VOICE: self.voice_entry(default)}
         for entry in previous.get(QWEN_BASE, []):
             base.setdefault(entry['id'], entry)

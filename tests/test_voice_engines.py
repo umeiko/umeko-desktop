@@ -145,12 +145,28 @@ class VoiceTests(unittest.TestCase):
             speechVoiceLists={QWEN_BASE: [{'id': 'clone_test'}]})
         self.b.saveMultimodalSettings = Mock(return_value=True)
         result = deploy.finish('account', prepared)
-        self.assertEqual((result['model'], result['voice']), (QWEN_BASE, 'yanami-anna'))
+        self.assertEqual((result['model'], result['voice']), (QWEN_BASE, 'yanami-anna-zh'))
         self.assertEqual(result['registeredVoices'], [QWEN_DEFAULT_VOICE, 'clone_test'])
         saved = json.loads(self.b.providerPlugins.saveGenerationModels.call_args.args[2])
         self.assertEqual(saved['models'], [QWEN_BASE])
         self.assertEqual(saved['speechVoiceLists'][QWEN_BASE], [self.anna, {'id': 'clone_test'}])
-        self.assertEqual(self.anna['nameZh'], '八奈见杏菜')
+        self.assertEqual(self.anna['nameZh'], '八奈见杏菜（普通话）')
+
+    def test_previous_yanami_choice_survives_mandarin_default(self):
+        rows = self.install_qwen_base()
+        deploy = self.manager._deployment
+        old = next(r for r in rows if r['id'] == 'qwen3-tts-voice-yanami-anna')
+        self.assertTrue(deploy.optional(old))
+        old.update(state='installed', paths=old['variants']['all']['paths'])
+        self.manager._rows[old['id']] = old
+        original = deploy.voice_entry(old)
+        self.b.providerPlugins._record.return_value = dict(api='plugin', generationModels=[QWEN_BASE],
+            speechVoiceLists={QWEN_BASE: [original]})
+        self.b.store.data['multimodal']['speech'].update(providerId='one', model=QWEN_BASE, voice='yanami-anna')
+        self.b.saveMultimodalSettings = Mock(return_value=True)
+        result = deploy.finish('one', dict(capability='speech-qwen3', voice=QWEN_DEFAULT_VOICE))
+        self.assertEqual(result['voice'], 'yanami-anna')
+        self.assertEqual(result['registeredVoices'], ['yanami-anna-zh', 'yanami-anna'])
 
     def test_customvoice_is_opt_in_and_keeps_existing_preset(self):
         self.install_qwen_base()

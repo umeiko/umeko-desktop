@@ -82,7 +82,8 @@
 | `tts-yanami-anna` | 在 Umeko Local TTS 的「可选音色」中下载八奈见杏菜（约 264 MB）并部署。音色 ID 为 `yanami_anna`，使用 GPT-SoVITS 共享组件，无需安装 Qwen3-TTS |
 | `speech-irodori` | **推荐一键安装 Haidass Irodori-TTS v5**，默认安装中文 RF、编解码器和分词器（约 5.19 GB）。日语 MeanFlow 权重 `irodori-ja` 可单独下载（约 4.78 GB）。仅在用户要求时安装。参见[语音合成引擎](speech-engine.md) |
 | `irodori-sakiko` | Irodori 可选的丰川祥子参考音色（.irospk）。部署后可按新文本合成，音色 ID 为 `irodori-sakiko`。详见[语音合成引擎](speech-engine.md) |
-| `speech-qwen3` | 首次启用 Haidass Qwen3-TTS 时默认使用八奈见杏菜（`yanami-anna`）。必需组件包括引擎、0.6B Base Q4_K_M、12 Hz 编解码器 Q8_0 和音色包 `qwen3-tts-voice-yanami-anna`，约 921 MB。保留已有的音色选择和语音转写配置 |
+| `speech-qwen3` | 首次启用 Haidass Qwen3-TTS 时默认使用八奈见杏菜（普通话，`yanami-anna-zh`）。必需组件包括引擎、0.6B Base Q4_K_M、12 Hz 编解码器 Q8_0 和音色包 `qwen3-tts-voice-yanami-anna-zh`，约 921 MB。保留已有的音色选择和语音转写配置 |
+| `qwen3-tts-voice-yanami-anna` | 原版八奈见杏菜（`yanami-anna`）仍可单独安装，与普通话版共用 Base 模型和编解码器 |
 | `qwen3-tts-voice-fujian-xiaoge` | 可选音色「福建小哥」（`fujian-xiaoge`），与八奈见杏菜共用 `qwen3-tts-0.6b-base` 模型和编解码器 |
 | `qwen3-tts-custom` | 可选的 0.6B CustomVoice Q4_K_M 主模型（约 605 MB）。部署后可在 `qwen3-tts-0.6b-customvoice` 中选择 Vivian 等九种官方音色 |
 | `qwen3-tts-bangdream` | 在 Haidass Qwen3-TTS 的「可选音色」中下载并部署 BanG Dream! 1.7B Q4_K_M（约 1.18 GB，按需下载）。在语音生成中选择 `qwen3-tts-1.7b-bangdream`，即可使用丰川祥子（`mujica_sakiko`）、丰川祥子（月之森）（`mujica_sakiko_tsuki`）、千早爱音（`mygo_anon`）、高松灯（`mygo_tomori`）等 49 种音色，共用一份模型和 12Hz 编解码器 |

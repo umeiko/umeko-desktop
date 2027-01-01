@@ -49,7 +49,7 @@ RowLayout {
     readonly property var terms: query.toLowerCase().trim().split(/\s+/).filter(Boolean)
     function speakerMatch(group) {
         if (!terms.length || !group) return null
-        for (const asset of group.extras) {
+        for (const asset of group.required.concat(group.extras)) {
             const names = (asset.speakers || []).filter(speaker => {
                 const keywords = speaker.join(" ").toLowerCase()
                 return terms.some(t => keywords.includes(t))
@@ -61,6 +61,7 @@ RowLayout {
     function matches(group) {
         if (!terms.length) return true
         const text = [group.id, library.packageNames[group.id], descriptions[group.id], sectionFor(group.id).title]
+        if (group.id === "speech-qwen3") text.push("qwen3tts")
         for (const asset of group.required.concat(group.extras))
             text.push(asset.id, ...(asset.names || []), ...(asset.speakers || []))
         const keywords = text.join(" ").toLowerCase()

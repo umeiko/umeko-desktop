@@ -34,6 +34,7 @@ assert run['head_repository']['full_name']==REPO and run['event'] in ('push','wo
 assert run['path']=='.github/workflows/build.yml'
 require_verified_jobs(api('actions/runs/'+RUN+'/jobs?filter=all&per_page=100')['jobs'],platforms)
 commit=run['head_sha']
+releases=api('releases')
 base=Path('.release');incoming=base/'input';publish=base/'publish'
 publish.mkdir(parents=True,exist_ok=True)
 artifact_names = ['Umeko-'+target for target in sorted(platforms)] + ['Umeko-provider-development']
@@ -76,7 +77,13 @@ for metadata in incoming.rglob('build.json'):
         digest = hashlib.sha256(disk.read_bytes()).hexdigest()
         assert digest == image['sha256'] and check.read_text().split() == [digest, disk.name]
         for file in [disk,check]: shutil.copy2(file,publish/file.name)
-        sizes.append((target+' (DMG)',image['bytes']))
+        if target == 'macos-arm64' and tuple(map(int, version.split('.'))) >= (0, 10, 4):
+            from signed_release import use_signed_packages
+            zip_bytes, dmg_bytes = use_signed_packages(REPO, TAG, report, publish, releases)
+            sizes[-1] = (target, zip_bytes)
+            sizes.append((target+' (DMG)', dmg_bytes))
+        else:
+            sizes.append((target+' (DMG)',image['bytes']))
 assert seen==platforms
 for name in ['umeko-provider-sdk-0.2.1.zip','develop-umeko-provider.zip']:
     matches=list(incoming.rglob(name));assert len(matches)==1
@@ -85,7 +92,6 @@ files=sorted(publish.iterdir(),key=lambda p:p.name.casefold())
 assert len(files)==asset_count(platforms)-1+component_asset_count
 (publish/'SHA256SUMS.txt').write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.name+'\n' for p in files),encoding='ascii',newline='\n')
 files=sorted(publish.iterdir(),key=lambda p:p.stat().st_size)
-releases=api('releases')
 release=next((r for r in releases if r['tag_name']==TAG),None)
 if release and not release['draft'] and os.environ.get('REPLACE_EXISTING_RELEASE')=='true':
     from replace_release_assets import replace_published_release
@@ -98,7 +104,7 @@ if release and not release['draft'] and os.environ.get('REPLACE_EXISTING_RELEASE
     with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as out:
         out.write('Replaced ['+TAG+']('+published['html_url']+') from verified build '+RUN+f'. All {len(files)} server-side asset digests verified.\n')
     raise SystemExit(0)
-if release is None:
+if release is None or release['draft']:
     notes=base/'notes.md'
     notes.write_text(
         release_notes((Path(__file__).resolve().parents[1]/'docs/releases'/('v'+version+'.md')).read_text(encoding='utf-8'), REPO, TAG, [f.name for f in files], platforms=platforms) + '\n'
@@ -107,7 +113,11 @@ if release is None:
     payload=base/'create-release.json'
     payload.write_text(json.dumps({'tag_name':TAG,'target_commitish':commit,'name':TAG,
                                   'draft':True,'prerelease':minimal,'body':notes.read_text(encoding='utf-8')}),encoding='utf-8')
-    release=json.loads(gh('api','--method','POST',f'repos/{REPO}/releases','--input',payload))
+    if release is None:
+        release=json.loads(gh('api','--method','POST',f'repos/{REPO}/releases','--input',payload))
+    else:
+        assert release['target_commitish']==commit
+        gh('release', 'edit', TAG, '--repo', REPO, '--notes-file', notes)
 assert release['target_commitish']==commit
 rid=release['id']
 for file in files:
@@ -149,10 +159,10 @@ if not minimal:
 assert api('git/ref/tags/'+TAG)['object']['sha']==commit
 refresh_readmes(REPO, TAG, published['assets'], api, gh, platforms=platforms)
 from release_retention import prune_releases
-if platforms == select_platforms('all', version):
+if platforms == select_platforms('all', version) and os.environ.get('PRUNE_PATCHES') == 'true':
     prune_releases(REPO, TAG, api, gh, verified_assets={row['name']: row['digest'] for row in actual['assets']})
 else:
-    print('Retaining older releases for platforms outside this build',flush=True)
+    print('Retaining older releases',flush=True)
 print('Published:',published['html_url'],flush=True)
 with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as out:
     out.write('Published ['+TAG+']('+published['html_url']+') from verified build ['+RUN+'](https://github.com/'+REPO+'/actions/runs/'+RUN+f'). All {len(files)} server-side asset digests verified.\n')

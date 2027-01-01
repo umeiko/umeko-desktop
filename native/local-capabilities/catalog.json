@@ -888,6 +888,27 @@
       }
     },
     {
+      "id": "qwen3-tts-voice-yanami-anna-zh",
+      "capability": "speech-qwen3",
+      "version": "0.1.0",
+      "kind": "weights",
+      "names": [
+        "八奈见杏菜（普通话）",
+        "Yanami Anna (Mandarin)"
+      ],
+      "variants": {
+        "all": {
+          "url": "https://github.com/Haidass/Haidass_rs/releases/download/Qwen3-TTS-GGUF-weights/yanami-anna-zh.qvoice",
+          "sha256": "7f52662bac6a4a0db83bc339fe0c048a19aa1cb85f72b3fda143a3dd5343fdf8",
+          "bytes": 10227,
+          "format": "file",
+          "paths": {
+            "voice": "yanami-anna-zh.qvoice"
+          }
+        }
+      }
+    },
+    {
       "id": "qwen3-tts-voice-yanami-anna",
       "capability": "speech-qwen3",
       "version": "0.1.0",

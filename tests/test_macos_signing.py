@@ -106,3 +106,24 @@ class SigningTests(unittest.TestCase):
             self.assertEqual(targets, ['Umeko.app', 'Umeko.dmg'])
             self.assertEqual([c.args[-1] for c in run.call_args_list if 'validate' in c.args], targets)
             self.assertEqual([c.args[-1] for c in run.call_args_list if '--assess' in c.args], targets)
+
+
+class SignedPublicationTests(unittest.TestCase):
+    def test_signed_build_must_match_ci(self):
+        import signed_release
+        report = dict(platform='macos-arm64', archive='app.zip', diskImage=dict(name='app.dmg'),
+                      build=dict(commit='abc', version='0.10.4', architecture='arm64', dirty=False,
+                                 node=dict(version='24')), gui='passed', pi='passed', terminal='passed')
+        signed_release.verify_metadata(report, report)
+        for changed in (dict(commit='def'), dict(dirty=True), dict(version='0.10.3'), dict(architecture='x64')):
+            with self.assertRaises(ValueError):
+                signed_release.verify_metadata(dict(report, build={**report['build'], **changed}), report)
+        with self.assertRaises(ValueError):
+            signed_release.verify_metadata(dict(report, terminal='failed'), report)
+
+    def test_missing_or_published_draft_cannot_fall_back_to_ci(self):
+        import signed_release
+        for draft in ([], [dict(tag_name='v0.10.4', draft=False)], [
+                dict(tag_name='v0.10.4', draft=True, target_commitish='other')]):
+            with self.assertRaisesRegex(ValueError, 'Missing signed'):
+                signed_release.use_signed_packages('repo', 'v0.10.4', dict(build=dict(commit='abc')), Path(), draft)

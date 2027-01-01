@@ -64,6 +64,31 @@ def build_engine(bundle: Path):
         (cwd / bundle.name).replace(bundle)
 
 
+def sign_macos_helper(bundle, variant, fingerprint):
+    """Sign the nested executable before sealing the offline archive in the catalog."""
+    prefix = variant["prefix"] + "/"
+    helper = prefix + variant["paths"]["helper"]
+    manifest = prefix + variant["paths"]["manifest"]
+    with tempfile.TemporaryDirectory(dir=bundle.parent) as temp:
+        binary = Path(temp) / "umeko-cua-macos"
+        output = Path(temp) / bundle.name
+        with zipfile.ZipFile(bundle) as source:
+            binary.write_bytes(source.read(helper))
+            binary.chmod(0o755)
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", fingerprint, "--options", "runtime",
+                            "--timestamp", binary], check=True)
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", binary], check=True)
+            signed = binary.read_bytes()
+            info = json.loads(source.read(manifest))
+            info.update(helperSha256=hashlib.sha256(signed).hexdigest(), helperBytes=len(signed))
+            updated = {helper: signed, manifest: json.dumps(info, indent=2).encode()}
+            with zipfile.ZipFile(output, "w") as target:
+                for part in source.infolist():
+                    data = updated[part.filename] if part.filename in updated else source.read(part)
+                    target.writestr(part, data)
+        output.replace(bundle)
+
+
 def catalog_entry(source: Path, bundle: Path, target: str = "windows-x64") -> dict:
     node_platform, helper = PLATFORMS[target]
     arch = target.rsplit("-", 1)[1]

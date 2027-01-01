@@ -31,6 +31,13 @@ if args.cua_bundle or args.with_cua:
     if not args.cua_bundle:
         build_engine(bundle)
     entry = catalog_entry(args.cua_bundle or bundle, bundle, platform)
+    if sys.platform == "darwin":
+        from macos_signing import configured_signing
+        signing = configured_signing()
+        if signing:
+            from cua_bundle import sign_macos_helper
+            sign_macos_helper(bundle, entry["variants"][platform], signing.fingerprint)
+            entry = catalog_entry(bundle, bundle, platform)
     environment["UMEKO_CUA_CATALOG_ENTRY"] = json.dumps(entry)
 else:
     for bundle in output.glob("umeko-cua-*.zip"):

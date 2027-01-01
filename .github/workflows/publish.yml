@@ -8,7 +8,7 @@ on:
         type: string
       tag:
         description: Version tag matching the selected build manifests
-        default: v0.7.20
+        default: v0.10.4
         required: true
         type: string
       platforms:
@@ -20,6 +20,10 @@ on:
         description: Explicitly overwrite the existing same-version assets and retarget its tag
         default: false
         type: boolean
+      prune_patches:
+        description: Remove superseded patch releases after a complete verified publication
+        default: false
+        type: boolean
 permissions:
   contents: write
   actions: read
@@ -28,17 +32,21 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    runs-on: ${{ inputs.platforms == 'windows' && 'ubuntu-24.04' || 'macos-15' }}
+    timeout-minutes: 35
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_BUILD_RUN: ${{ inputs.build_run }}
       RELEASE_TAG: ${{ inputs.tag }}
       RELEASE_PLATFORM_MODE: ${{ inputs.platforms }}
       REPLACE_EXISTING_RELEASE: ${{ inputs.replace_existing }}
+      PRUNE_PATCHES: ${{ inputs.prune_patches }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
       - name: Verify trusted build, upload assets and publish
         run: python3 scripts/publish-release.py

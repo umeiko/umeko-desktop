@@ -4,6 +4,8 @@ Open **Settings → Local & Environment → Local capabilities** and choose **Ma
 
 [![Local capability categories, search, component status and storage controls](/images/capabilities-en.png)](/images/capabilities-en.png)
 
+Search for **Qwen3-TTS** or **Mandarin** under Speech. New Haidass Qwen3-TTS installations use Yanami Anna (Mandarin) by default. The original voice remains available as an optional download. Upgrades keep your selected voice. To switch, deploy the Mandarin voice and select it in Multimodal → Speech generation.
+
 ## From download to first use {#install}
 
 1. Open a package and check its engine, weights, versions and sizes. The engine runs the model. Weights supply model data. Start with required components and add voices or other optional items later.

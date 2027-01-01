@@ -122,8 +122,7 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         window.resize(1180, 820)
         QTest.qWait(150)
 
-        # Populate LocalCapabilities with Irodori-TTS + ASR + missing legacy GPT-SoVITS / Qwen3-TTS
-        # to verify Irodori is #1 AND uninstalled legacy TTS engines are hidden on fresh installs (I7).
+        # A fresh install offers both Irodori and Qwen3-TTS, with Irodori first.
         backend.store.data['providers'].append({
             'id': 'local-v5', 'api': 'plugin', 'pluginId': 'haidass-irodori-tts', 'models': [],
             'name': 'Haidass Irodori-TTS v5', 'localCapability': 'speech-irodori',
@@ -149,9 +148,9 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
                 {'id': 'tts-engine', 'capability': 'speech-output', 'kind': 'engines',
                  'version': '0.1.0', 'names': ['GPT-SoVITS', 'GPT-SoVITS'],
                  'state': 'missing', 'paths': {}, 'removable': False},
-                {'id': 'qwen3-tts-base', 'capability': 'speech-qwen3', 'kind': 'weights',
-                 'version': '0.1.0', 'names': ['Qwen3-TTS', 'Qwen3-TTS'],
-                 'state': 'missing', 'paths': {}, 'removable': False},
+                *[dict(row, state='missing', paths={}, removable=False) for row in
+                  json.loads((ROOT / 'native/local-capabilities/catalog.json').read_text(encoding='utf-8'))['assets']
+                  if row['capability'] == 'speech-qwen3'],
             ],
         }, None)
         QTest.qWait(100)
@@ -160,7 +159,7 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
                       if row['id'].startswith('speech-') and row['id'] != 'speech-input']
         assert speech_ids == ['speech-irodori', 'speech-output', 'speech-qwen3', 'speech-irodori-service'], speech_ids
 
-        # 1. Verify Local Capabilities shows speech-irodori as #1 in speech section and hides uninstalled legacy TTS
+        # 1. Verify recommendation, discovery and the default voice in the real QML list.
         window.openLocalCapabilities('')
         until(lambda: window.findChild(QObject, 'localCapabilitiesDialog') is not None
               and window.findChild(QObject, 'localCapabilitiesDialog').property('opened'), message='LocalCapabilities did not open')
@@ -179,7 +178,19 @@ with patch.object(LocalCapabilities, 'refresh', lambda self: None), \
         assert 'Haidass Irodori-TTS v5（推荐）' in local.property('text')
         assert '外部服务' in iro_pkg.property('text') and '推荐' not in iro_pkg.property('text')
         assert find(overlay, 'localCapabilityPackage_speech-output') is None
-        assert find(overlay, 'localCapabilityPackage_speech-qwen3') is None
+        assert require(overlay, 'localCapabilityPackage_speech-qwen3').isVisible()
+        search = require(overlay, 'localCapabilitySearch')
+        for term in ('qwen3tts', '普通话'):
+            search.setProperty('text', term)
+            until(lambda: find(overlay, 'localCapabilityPackage_speech-irodori') is None)
+            assert require(overlay, 'localCapabilityPackage_speech-qwen3').isVisible()
+        dialog.setProperty('packageId', 'speech-qwen3')
+        mandarin = 'qwen3-tts-voice-yanami-anna-zh'
+        until(lambda: find(overlay, 'downloadAsset_' + mandarin) is not None)
+        components = dialog.property('components').toVariant()
+        assert components[0]['id'] == mandarin and components[0]['defaultVoice'] and not components[0]['optional']
+        assert next(a for a in components if a['id'] == 'qwen3-tts-voice-yanami-anna')['optional']
+        search.setProperty('text', '')
         dialog.setProperty('packageId', 'speech-irodori-service')
         QTest.qWait(120)
         manager._deployment.uninstall('speech-irodori-service')
